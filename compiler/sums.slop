@@ -118,7 +118,7 @@ fn check_local_arm(mut self:Compiler,arm:usize,want:Type,transfer:Bool)->Unit = 
 // A named place keeps ownership. Only a fresh value or an explicit
 // move gives the selected arm responsibility for its payload.
 fn borrowed_subject(in self:Compiler,value:usize)->Bool =
- owner(inferred_type(value)) && (path_parts(value)>0 || indexed_path(value)) &&
+ local_owner(inferred_type(value)) && (path_parts(value)>0 || indexed_path(value)) &&
  !is_fact(child(value,0),EmptyConstructor) && !is_fact(child(value,0),GenericCase)
 
 fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
@@ -130,7 +130,7 @@ fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
  let subject=inferred_type(value)
  let d=sum_id(subject)
  need(d!=0,value,"match requires a tagged union")
- let transfer=owner(subject)
+ let transfer=local_owner(subject)
  let lent=borrowed_subject(value)
  if local && result!=TUnknown {
   need(value_type(result) || (transfer && owner(result)),id,"match expression requires a plain value")
@@ -208,7 +208,10 @@ fn emit_sum(mut self:Compiler,d:usize,named:Bool)->Unit = {
  }
  write("} data; }")
  close_layout(t,named)
- if applied then emit_arithmetic_result(d) else if owns_fields(d) { emit_sum_owner(d) }
+ if applied then {
+  emit_arithmetic_result(d)
+  if union_result(t) { emit_sum_owner(d) }
+ } else if owns_fields(d) { emit_sum_owner(d) }
  for i in 1..(if applied || template_of(d)!=0 then 1 else arity(d)) {
   let v=child(d,i)
   let payload=arity(v)==2

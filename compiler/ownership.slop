@@ -15,6 +15,38 @@ fn named_call(in self:Compiler,id:usize,name:Bytes)->Bool =
 fn owner_result(in self:Compiler,t:Type)->Bool =
  result_key(t) && owner(child_type(type_id(t),1))
 
+// A named Result with an owning union in Ok has the same match and
+// cleanup rules as the union itself. It is still not a storable field,
+// vector element or parameter.
+fn union_result(in self:Compiler,t:Type)->Bool =
+ owner_result(t) && sum_id(child_type(type_id(t),1))!=0
+
+fn local_owner(in self:Compiler,t:Type)->Bool = owner(t) || union_result(t)
+
+// Use the specialized signature, including any omitted receiver.
+// Constructors already have their own transfer rules.
+fn takes_argument(in self:Compiler,id slot:usize)->Bool = {
+ let d=template_of(id)
+ let mut takes=false
+ if d!=0 && is_kind(d,KFunction) {
+  let params=child(instance(id),1)
+  let mut end=arity(id)
+  for i in 0..arity(params) {
+   let g=child(params,arity(params)-1-i)
+   let start=end-(arity(g)-1)
+   if start<=slot && slot<end { takes=takes_parameter(g,param_type(g)) }
+   end=start
+  }
+ }
+ takes
+}
+
+// A generic body can forward either specialization with move(x).
+// A copyable argument keeps the same plain value in its caller.
+fn copy_forward(in self:Compiler,id:usize)->Bool =
+ named_call(id,"move") && !compiler_mode() && enclosing(id)!=0 && arity(id)==2 &&
+ is_kind(child(id,1),KVariable) && value_type(binding_type(spelling(child(id,1),0)))
+
 // An owner crosses a return boundary only as a fresh value or an explicit
 // move. Forwarding a Result through ? is also a transfer into one owner.
 fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
@@ -25,14 +57,15 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
   if t==TByteLoan || vector_loan(t) || record_loan(t) || slice_loan(t) {
    report(source_span(NodeId(value)),"compile","cannot move a borrowed owner","",spelling(arg,0),"",0)
   }
-  need(owner(t),arg,"move requires an owner")
-  check(arg,t)
+  need(local_owner(t),arg,"move requires an owner")
+  check_local(arg,KVariable)
   annotate(value,t)
  } else if is_kind(value,KVariable) && binding_type(spelling(value,0))==TUnknown then {
   resolve_bare(value)
   if callable_template(spelling(value,0))!=0 then check_generic(value,want)
   else check_local(value,KVariable)
- } else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
+ } else if takes_item(value) then check_method(value)
+ else if is_kind(value,KProject) && takes_item(child(value,0)) then take_item_field(value)
  else if vector_new(value) then check_vector_new(value)
  else if generic_call(value) then check_generic(value,want)
  // File inputs already resolved private operations. On stdin, give
@@ -42,10 +75,28 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
  else if is_kind(value,KTry) then check_try(value,want)
  else error_at(value,move_hint(value))
  let actual=inferred_type(value)
- need(owner(actual) && (!compiler_mode() || vector(actual)),value,"expected an owned value")
+ need(local_owner(actual) && (!compiler_mode() || vector(actual)),value,"expected an owned value")
  if want!=TUnknown && !same_type(actual,want) {
   report(source_span(NodeId(value)),"type_mismatch","owner type mismatch",diagnostic_type(want),diagnostic_type(actual),"",0)
  }
+}
+
+// A freshly removed record can give up its only owned field. Nothing
+// else in the temporary needs cleanup and no named record is left partial.
+fn take_item_field(mut self:Compiler,id:usize)->Unit = {
+ let base=child(id,0)
+ check_method(base)
+ let d=type_id(inferred_type(base))
+ let member=child(id,1)
+ need(d!=0 && is_kind(d,KRecord),member,"expected a record")
+ field_access(d,member,false)
+ let t=field_type(d,text(member))
+ need(owner(t),member,"expected an owned field")
+ for i in 1..record_end(d) {
+  need(spelling(child(d,i),0)==text(member) || !owner(member_type(d,i)),member,
+    "cannot leave other owned fields behind")
+ }
+ annotate(id,t)
 }
 
 fn generic_call(in self:Compiler,id:usize)->Bool =
@@ -55,12 +106,12 @@ fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
  if !compiler_mode() && is_kind(value,KVariable) && binding_type(spelling(value,0))==TUnknown && callback_id(want)==0 {
   resolve_bare(value)
  }
- if owner(want) || vector_new(value) || named_call(value,"move") ||
+ if owner(want) || vector_new(value) || (named_call(value,"move") && !copy_forward(value)) ||
     ((is_kind(value,KCall) || (is_kind(value,KVariable) && binding_type(spelling(value,0))==TUnknown)) &&
       owner(return_type(spelling(value,0)))) then take_owner(value,want)
  else if generic_call(value) then check_generic(value,want)
  else if is_kind(value,KTry) then check_try(value,want)
- else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
+ else if takes_item(value) then check_method(value)
  else if !compiler_mode() && is_kind(value,KSlice) then {
   check_local(value,KSlice)
   if vector_view(inferred_type(value)) { need(!changing,value,"a view must be immutable") }
@@ -151,10 +202,11 @@ fn check_transfers(mut self:Compiler,scope slot expr:usize,binding:Bool)->Unit =
    let mut same=false
    for i in 0..slot {
     let prior=child(scope,i)
-    if is_binding(node_kind(prior)) && owner(inferred_type(prior)) && spelling(prior,0)==spelling(source,0) { same=true }
+    if is_binding(node_kind(prior)) && local_owner(inferred_type(prior)) && spelling(prior,0)==spelling(source,0) { same=true }
    }
    if !same && !arm_owner(scope,spelling(source,0)) {
-    report(source_span(NodeId(expr)),"compile","move requires an owner from this block","",spelling(source,0),"",0)
+    if parameter_move(expr,spelling(source,0)) then match_move(expr)
+    else report(source_span(NodeId(expr)),"compile","move requires an owner from this block","",spelling(source,0),"",0)
    }
   }
   if !is_kind(site,KReturn) || !binds_name(site,spelling(source,0)) {
@@ -287,7 +339,7 @@ fn borrowed_receiver(in self:Compiler,id:usize)->Bool = {
 
 fn check_owners(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if !compiler_mode() && k==KMatch && owner(inferred_type(child(id,0))) then {
+ if !compiler_mode() && k==KMatch && local_owner(inferred_type(child(id,0))) then {
   let value=child(id,0)
   if borrowed_subject(value) {
    for i in 1..arity(id) { forbid_access(child(id,i),value,DuringCall) }
@@ -309,10 +361,20 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    if implicit { forbid_access(arg,0,DuringCall) }
    let range=lent_range(arg)
    if range || lent_slot(arg) || is_kind(arg,KBorrowMut) then {
-    for j in i+1..arity(id) { check_disjoint(id,j,if range then child(arg,0) else arg) }
+    for j in i+1..arity(id) {
+     let next=child(id,j)
+     if range && lent_range(next) && overlaps(child(arg,0),child(next,0)) then {
+      if !separate_ranges(id,arg,next) {
+       report(source_span(NodeId(next)),"loan_conflict",
+        "overlapping access to a mutable argument. Slop cannot prove these ranges are disjoint (use the same split point for both ranges)",
+        "",place_root(child(arg,0)),"",0)
+      }
+     } else check_disjoint(id,j,if range then child(arg,0) else arg)
+    }
    } else if view_type(inferred_type(arg)) then {
     for j in i+1..arity(id) { forbid_access(child(id,j),view_source(arg),DuringCall) }
-   } else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
+   } else if !compiler_mode() && owner(inferred_type(arg)) && takes_argument(id,i) then match_move(arg)
+   else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
    else if (path_parts(arg)>0 || indexed_path(arg)) && owner(inferred_type(arg)) {
     for j in i+1..arity(id) { forbid_access(child(id,j),arg,DuringCall) }
    }
@@ -332,7 +394,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
  }
  for i in 0..arity(id) {
   let n=child(id,i)
-  if is_binding(node_kind(n)) && scoped_type(inferred_type(n)) { check_lifetime(id,i) }
+  if is_binding(node_kind(n)) && (scoped_type(inferred_type(n)) || union_result(inferred_type(n))) { check_lifetime(id,i) }
   if mutating_method(n) && arity(n)>2 {
    let value=child(n,arity(n)-1)
    if owner(inferred_type(value)) { check_transfers(id,i,value,true) }

@@ -4,7 +4,14 @@
 fn arm_owner(in self:Compiler,scope:usize,name:Bytes)->Bool = {
  let arm=parent_of(scope)
  arm!=0 && is_kind(arm,KArm) && arity(arm)==3 && spelling(arm,1)==name &&
- owner(inferred_type(child(parent_of(arm),0)))
+ local_owner(inferred_type(child(parent_of(arm),0)))
+}
+
+// A by-value owner lives in the function, outside its body block.
+// Follow the enclosing expression just as for a consuming match.
+fn parameter_move(in self:Compiler,site:usize,name:Bytes)->Bool = {
+ let group=parameter_group(home(site),name)
+ group!=0 && takes_parameter(group,param_type(group))
 }
 
 // A match can be nested in another expression. A move in its subject
@@ -50,4 +57,42 @@ fn check_match_transfers(mut self:Compiler,id:usize)->Unit = {
  if owner(inferred_type(id)) {
   for i in 1..arity(id) { match_move(arm_tail(arm_body(child(id,i)))) }
  }
+}
+
+// A true conjunction supplies both facts. A disjunction is enough
+// only if every alternative separates the ranges. Use no erased
+// requires or prove clause, even in an explicitly unchecked build.
+fn split_test(in self:Compiler,branch test a b:usize)->Bool = {
+ let k=node_kind(test)
+ if k==KBoth then split_test(branch,child(test,0),a,b) || split_test(branch,child(test,1),a,b)
+ else if k==KEither then split_test(branch,child(test,0),a,b) && split_test(branch,child(test,1),a,b)
+ else k==KCompare && split_comparison(branch,test,a,b)
+}
+
+fn split_comparison(in self:Compiler,branch test a b:usize)->Bool = {
+ let op=spelling(test,1)
+ let x=child(test,0)
+ let y=child(test,2)
+ let forward=op=="<" || op=="<=" || op=="=="
+ let reverse=op==">" || op==">=" || op=="=="
+ inferred_type(x)==TUsize && range_bound(x) && range_bound(y) &&
+  ((forward && separates_by(branch,x,y,a,b)) || (reverse && separates_by(branch,y,x,a,b)))
+}
+
+// The bounds themselves are checked before the call. A proof that a
+// range's high end is at most its low end therefore proves it empty.
+fn separates_by(in self:Compiler,branch x y a b:usize)->Bool =
+ (same_endpoint(branch,0,x,child(a,2)) || same_endpoint(branch,0,x,child(b,2))) &&
+ (same_endpoint(branch,0,y,child(a,1)) || same_endpoint(branch,0,y,child(b,1)))
+
+fn guarded_split(in self:Compiler,call a b:usize)->Bool = {
+ let d=home(call)
+ let mut n=call
+ let mut found=false
+ while n!=0 && n<d && !found decreases d-n {
+  let parent=parent_in(d,n)
+  found=parent!=0 && is_kind(parent,KBranch) && child(parent,1)==n && split_test(parent,child(parent,0),a,b)
+  n=parent
+ }
+ found
 }

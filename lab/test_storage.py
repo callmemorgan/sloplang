@@ -314,6 +314,17 @@ fn main()->Unit = ()
             self.verify(source.replace("WIDTH", str(width)), target=target)
             self.verify(source.replace("WIDTH", str(width // 2)), "storage_limit", target=target)
 
+    def test_swap_remove_returns_old_cell_and_moves_last(self):
+        source = """fn f(mut xs:Vec[u16],i:usize)->u16
+ requires i<xs.len
+ ensures out==old(xs[i]) && xs.len+1==old(xs.len)
+ ensures i<xs.len ==> xs[i]==old(xs[xs.len-1])
+= xs.swap_remove(i)
+"""
+        self.check(source)
+        self.check(source.replace("out==old(xs[i])", "out==old(xs[0])"), code="postcondition")
+        self.check(source.replace("xs.swap_remove(i)", "xs.swap_remove(xs.len)"), code="out_of_bounds")
+
     def test_clear_replace_pop_and_branch_updates(self):
         source = """fn f(mut xs:Vec[i16],n:i16,keep:Bool)->Unit
  requires xs.len>0

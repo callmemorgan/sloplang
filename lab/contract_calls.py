@@ -124,7 +124,7 @@ class Calls:
             operands[-1] = static_calls.require(self, operands[-1], view.element, node).tag
         updated, result = storage.change(self.ops, view, op, operands, self.active(path), self.prove, node,
                                          self.program.storage["element_limits"])
-        if op == "pop":
+        if op in ("pop", "swap_remove"):
             result = view.decode(result)
         update(env, place, updated)
         return result
@@ -231,7 +231,16 @@ class Calls:
                 place = ["self"] if arg is None else self.path(arg.args[0] if self.lends_range(arg, mode) else arg)
                 value = self.place(env, place)
                 if mode == "exclusive_slice":
-                    actual[param] = self.lend(arg, ty, value, env, path)
+                    lent = self.lend(arg, ty, value, env, path)
+                    for previous, (other, _) in writes.items():
+                        if other == place:
+                            prior = actual[previous]
+                            apart = self.ops.Or(prior.length == 0, lent.length == 0,
+                                                prior.start + prior.length <= lent.start,
+                                                lent.start + lent.length <= prior.start)
+                            self.prove(self.ops.Implies(self.active(path), apart), arg or node,
+                                       "loan_conflict", "writable slice arguments may overlap")
+                    actual[param] = lent
                 elif isinstance(value, Slice) and value.fixed:
                     # The callee could change the length of its own vector.
                     self.unsupported(arg or node, "a writable slice in place of a vector")
@@ -331,9 +340,11 @@ class Calls:
         results = {key: after[key] for key in writes}
         for param, _, mode in target.params:
             if param in writes:
-                place, before = writes[param]
+                place, _ = writes[param]
+                # Read the current contents so a second disjoint range
+                # preserves the first writeback as well as the untouched gap.
                 update(env, place, results[param] if mode == "exclusive" else
-                       self.returned(before, actual[param], results[param]))
+                       self.returned(self.place(env, place), actual[param], results[param]))
         for stream in self.program.output.writes[target.symbol]:
             results[stream] = after[stream]
             env[stream] = byte_logic.concat(self.ops, env[stream], after[stream])

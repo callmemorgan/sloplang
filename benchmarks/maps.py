@@ -86,10 +86,11 @@ def traced_headers(work):
     # Observe writes and growth at the actual helpers. Keep the timed binary clean.
     shutil.copy(RUNTIME / "system.h", work)
     vector = (RUNTIME / "vector.h").read_text()
-    for op, line in (("push", "size_t end = add(owner->len, 1);"),
-                     ("set", "size_t i = slop_vec_index(owner->len, index);")):
+    for op, helper in (("push", "slop_vec_append"), ("set", "slop_vec_replace"),
+                       ("set", "slop_vec_replace_plain")):
+        signature, = (line for line in vector.splitlines() if line.startswith(f"static inline void {helper}("))
         marker = f'fprintf(stderr, "{op} %zu %zu %zu\\n", width, owner->len, owner->cap);'
-        vector = replace_once(vector, line, marker + "\n    " + line)
+        vector = replace_once(vector, signature, signature + "\n    " + marker)
     (work / "vector.h").write_text(vector)
     collections = (RUNTIME / "collections.h").read_text()
     copy = "uint8_t *copy = slop_alloc_bytes_in(arena, n);"

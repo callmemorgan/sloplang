@@ -437,7 +437,7 @@ class HoleTests(unittest.TestCase):
         for read in ("  print_view(v)\n", ""):
             with self.subTest(read=read):
                 self.assertIn("move(d)", [item["text"] for item in self.find(start + read + "  _\n}\n")[0]["fits"]])
-        self.fits("fn size(in b:ByteVec)->usize = vec_len(b)\nfn g()->usize = {\n  let mut d=byte_vec()\n  _\n}\n", "size(d)", "g()")
+        self.fits("fn size(in b:ByteVec)->usize = vec_len(b)\nfn g()->usize = {\n  let mut d=byte_vec()\n  _\n}\n", "d.len", "size(d)", "g()")
 
     def test_an_empty_vector_of_numbers(self):
         self.fits("fn f()->usize = {\n  let mut xs=_\n  xs.push(1)\n  xs.len\n}\n", "Vec[usize]()")

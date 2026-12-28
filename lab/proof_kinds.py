@@ -324,7 +324,16 @@ def check_match_labels(functions):
     v, subject_type, payload_type = map(var, ("value", "subject", "payload"))
     inferred = ("call", "inferred_type", v)
     place = ("either", ("compare", ("call", "path_parts", v), ">", zero), ("call", "indexed_path", v))
-    borrowed = ("both", ("call", "owner", inferred), place)
+    # Named success wrappers now participate in the same borrow check.
+    # Pin their exact domain as well as the two callers below.
+    t = var("t")
+    success = ("call", "child_type", ("call", "type_id", t), one)
+    if (functions["local_owner"][-1] != ("either", ("call", "owner", t), ("call", "union_result", t))
+            or functions["union_result"][-1] != ("both", ("call", "owner_result", t),
+                                                 ("compare", ("call", "sum_id", success), "!=", zero))
+            or functions["owner_result"][-1] != ("both", ("call", "result_key", t), ("call", "owner", success))):
+        raise ValueError("review ownership of named results")
+    borrowed = ("both", ("call", "local_owner", inferred), place)
     for role in ("EmptyConstructor", "GenericCase"):
         borrowed = ("both", borrowed, ("negate", ("call", "is_fact", ("call", "child", v, zero), var(role))))
     if functions["borrowed_subject"][-1] != borrowed:
@@ -346,7 +355,7 @@ def check_match_labels(functions):
                 value == ("bind", "value", ("call", "child", node, zero))
                 and paths == place and visit == inspect and observed == inferred
                 and decl == ("call", "sum_id", subject_type)
-                and transfer == ("call", "owner", subject_type) and lent == ("call", "borrowed_subject", v)
+                and transfer == ("call", "local_owner", subject_type) and lent == ("call", "borrowed_subject", v)
                 and constrained == ("both", local, ("compare", result, "!=", var("TUnknown")))
                 and allowed == match_value(result)
                 and source == ("bind", "cases", ("call", "match_cases", node, d))

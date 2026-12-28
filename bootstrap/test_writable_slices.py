@@ -606,10 +606,81 @@ process.exitCode = wasi.start(new WebAssembly.Instance(mod, {wasi_snapshot_previ
 """, wasm], capture_output=True, timeout=30)
         self.assertEqual((run.returncode, run.stdout.decode().splitlines()), (0, native), run.stderr)
 
+    def test_disjoint_ranges_share_storage_through_one_call(self):
+        source = """
+type Page = {bytes:ByteVec}
+fn paint[T:Copy](mut a b:[T],x y:T)->Unit = {
+  for i in 0..a.len { a.set(i,x) }
+  for i in 0..b.len { b.set(i,y) }
+}
+fn split(mut v:[u8],i:usize)->Unit = paint(mut v[0..i],mut v[i..v.len],65,66)
+fn guarded(mut v:[u8],a b c d:usize)->Unit = {
+  if b<=c || d<=a || a==b || c==d {
+    paint(mut v[a..b],mut v[c..d],67,68)
+  }
+}
+fn main()->Unit = {
+  let mut p=Page(byte_vec())
+  paint(mut p.bytes[0..0],mut p.bytes[0..0],65,66)
+  vec_extend(mut p.bytes,"abcdef")
+  split(mut p.bytes,3)
+  print_line(p.bytes)
+  guarded(mut p.bytes,4,6,1,3)
+  print_line(p.bytes)
+  guarded(mut p.bytes,3,3,2,5)
+  print_line(p.bytes)
+  paint(mut p.bytes[0..p.bytes.len/2],mut p.bytes[p.bytes.len/2..p.bytes.len],69,70)
+  print_line(p.bytes)
+  let mut v=Vec[usize]()
+  for i in 0..5 { v.push(i) }
+  paint(mut v[03..5],mut v[0..2],11,22)
+  paint(mut v[v.len..v.len],mut v[2..3],44,33)
+  for i in 0..v.len { print_num(v[i]) }
+}
+"""
+        self.assertEqual(self.outputs(source), ["AAABBB", "ADDBCC", "ADDDDC", "EEEFFF",
+                                                "22", "22", "33", "11", "11"])
+
+    def test_literal_splits_agree_with_sets_of_writable_indices(self):
+        ranges = list(itertools.combinations_with_replacement(range(4), 2))
+        for (a, b), (c, d) in itertools.product(ranges, repeat=2):
+            args = f"mut v[{a}..{b}],mut v[{c}..{d}]"
+            with self.subTest(args=args):
+                source = SIGNATURES + f"fn f(mut v:[u32])->Unit = two({args})" + MAIN
+                if set(range(a, b)).isdisjoint(range(c, d)):
+                    self.compile(source, "--no-verify")
+                else:
+                    self.reject(source, "cannot prove these ranges are disjoint", "loan_conflict")
+
+    def test_split_requires_stable_bounds_and_every_pair_must_be_disjoint(self):
+        head = SIGNATURES + """
+fn three(mut a b c:[u32])->Unit = ()
+fn tick(mut i:usize)->usize = { i=0
+ i }
+fn between(mut a:[u32],n:usize,mut b:[u32])->Unit = ()
+fn f(mut v:Vec[u32],mut i:usize,j:usize)->Unit = {
+"""
+        for body in (
+                "two(mut v[0..i],mut v[j..v.len])",
+                "two(mut v[0..10],mut v[02..12])",
+                "two(mut v[0..i+1],mut v[i..v.len])",
+                "two(mut v[0..i],mut v[tick(mut i)..v.len])",
+                "between(mut v[0..i],tick(mut i),mut v[i..v.len])",
+                "if i<=j || j==3 { two(mut v[0..i],mut v[j..v.len]) }",
+                "if i<=j { i=j+1\n two(mut v[0..i],mut v[j..v.len]) }",
+                "if i<=j then () else two(mut v[0..i],mut v[j..v.len])",
+                "three(mut v[0..2],mut v[2..4],mut v[1..2])"):
+            with self.subTest(body=body):
+                source = head + body + "\n}" + MAIN
+                self.reject(source, "cannot prove these ranges are disjoint", "loan_conflict")
+                result = self.translate(source, "--no-verify")
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertEqual(json.loads(result.stderr)["code"], "loan_conflict")
+
     def test_overlapping_loans(self):
         for body in (
-                "mut v:Vec[u32])->Unit = two(mut v,mut v)", "mut v:Vec[u32])->Unit = two(mut v[0..1],mut v[1..2])",
-                "mut v:[u32])->Unit = two(mut v,mut v)", "mut v:[u32])->Unit = two(mut v[0..1],mut v[1..2])",
+                "mut v:Vec[u32])->Unit = two(mut v,mut v)", "mut v:Vec[u32])->Unit = two(mut v[0..2],mut v[1..2])",
+                "mut v:[u32])->Unit = two(mut v,mut v)", "mut v:[u32])->Unit = two(mut v[0..2],mut v[1..2])",
                 "mut v:Vec[u32])->Unit = after(mut v,v)", "mut v:Vec[u32])->Unit = before(v,mut v)",
                 "mut v:[u32])->Unit = after(mut v[0..1],v[1..2])", "mut v:[u32])->Unit = before(v,mut v)",
                 "mut v:Vec[u32])->Unit = before(v[0..1],mut v[1..2])",
@@ -868,7 +939,7 @@ fn mix(mut v:[usize],n x:usize)->usize = {
         self.compile("fn main(in d:[u8])->Unit = {\n let mut c=Vec[u8]()\n for i in 0..d.len { c.push(d[i]) }\n c.set(0,1)\n}")
         for use in ("fill(mut b[1..b.len],1)", "print_num(b.len)"):
             source = HELPERS + f"fn f(mut b:ByteVec)->Unit = {use}{MAIN}"
-            self.assertEqual(self.reject(source, "")["message"], "use vec_len to get the length of a ByteVec")
+            self.compile(source)
             self.compile(source.replace("b.len", "vec_len(b)"))
 
     def test_no_two_arguments_reach_the_same_storage(self):

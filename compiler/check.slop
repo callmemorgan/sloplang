@@ -18,7 +18,7 @@ fn check_body(mut self:Compiler,id:usize,result:Type)->Unit = if result==TUnit t
 fn check_tail(mut self:Compiler,id:usize,result:Type)->Unit =
  if is_kind(id,KMatch) then check_match(id,result,false)
  else if is_kind(id,KReturn) then check_stmt(id)
- else if owner(result) then take_owner(id,result)
+ else if owner(result) || (union_result(result) && named_call(id,"move")) then take_owner(id,result)
  else if owner_result(result) && is_kind(id,KCall) && original(child(id,0))=="Ok" then {
   need(arity(id)==2,id,"expected one owner")
   take_owner(child(id,1),child_type(type_id(result),1))
@@ -85,14 +85,14 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
     concrete_type(ref)
     want=type_at(ref)
     if wasm_mode() && host_type(want) { unavailable(ref) }
-    if !(value_type(want) || owner(want) || view_type(want) || staged_type(want)) { error_at(ref,type_hint(ref,"unknown or unsupported binding type")) }
+    if !(value_type(want) || local_owner(want) || view_type(want) || staged_type(want)) { error_at(ref,type_hint(ref,"unknown or unsupported binding type")) }
    }
    if is_kind(value,KMatch) && !compiler_mode() then check_match(value,want,true)
    else check_init(value,changing,want)
    let ty=inferred_type(value)
    let prior=ty==TCompilerIn && k==KBind && hosted() && named_call(value,"baseline")
    need(!changing || !staged_type(ty),target,"a staged file needs an immutable binding")
-   need(value_type(ty) || scoped_type(ty) || staged_type(ty) || prior,value,"cannot bind Unit or a loan")
+   need(value_type(ty) || scoped_type(ty) || staged_type(ty) || (!changing && union_result(ty)) || prior,value,"cannot bind Unit or a loan")
    bind(target,ty,changing,false)
    annotate(id,ty)
   }
@@ -177,6 +177,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
    let receiver=binding_type("self")
    let expected=argument_type(name,0)
    if receiver==TUnknown || !has_self(name) { wrong_arity(id,name) }
+   need(!takes_argument(id,0),id,"pass an owned receiver explicitly with move")
    need(!mutable_arg(decl,0),id,"write mut self explicitly")
    need(callback_id(expected)==0,id,"pass a callback explicitly")
    if !(same_type(expected,receiver) || same_type(expected,read_type(receiver))) {
@@ -198,7 +199,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
   else if !compiler_mode() && (t==TBytes || (t==TByteVec && (name=="vec_bytes" || name=="vec_len" || name=="vec_view"))) &&
           byte_source(arg.raw) then check_byte_source(arg.raw,decl,name,i+1,t)
   else if !compiler_mode() && integer_output(name) then check_integer_argument(arg.raw,name)
-  else if constructor && owner(t) then {
+  else if owner(t) && (constructor || takes_argument(id,i+1)) then {
    // An inferred field was already checked as a transfer.
    if inferred_type(arg.raw)==TUnknown then take_owner(arg.raw,t)
    else concrete_argument(arg.raw,t,name,i+1)
@@ -281,6 +282,10 @@ fn check_member(mut self:Compiler,id:usize,nested:Bool,callee:Bytes,argument:usi
 
 fn check_invocation(mut self:Compiler,id:usize,want:Type)->Unit =
  if result_key(want) && result_case(original(child(id,0))) then check_constructor(id,want)
+ else if copy_forward(id) then {
+  check(child(id,1),want)
+  annotate(id,inferred_type(child(id,1)))
+ }
  else if vector_new(id) then check_vector_new(id)
  else if generic_call(id) then check_generic(id,want)
  else if needs_context(id) then error_at(id,"cannot infer Result type")

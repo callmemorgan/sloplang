@@ -681,7 +681,6 @@ fn main()->Unit = ()
             "let x = vec_view(byte_vec())",
             "let x = vec_view(move(v))",
             "let x = vec_view(if true then v else v)",
-            "let x = v.len",
             "let x = v[0]",
             "let same = v==v",
             "print_view(v)",
@@ -799,6 +798,9 @@ class PythonOwnershipTests(OwnershipChecks, unittest.TestCase):
         for function in VIEWED_RETURNS:
             with self.subTest(function=function):
                 self.reject(FACTORIES + "fn main()->Unit = ()\n" + function, reason=b"live")
+
+    def test_frozen_compiler_requires_vec_len(self):
+        self.reject_statements(OWNER, ["let x = v.len"])
 
     def test_frozen_compiler_rejects_owner_fields(self):
         self.reject("fn main()->Unit = ()\ntype Holder = {data:ByteVec}")

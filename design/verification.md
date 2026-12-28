@@ -969,6 +969,8 @@ fn fill(mut dst:[u8],byte:u8)->Unit !{state}
   ensures all(0,dst.len,|i| dst[i]==byte)
 ```
 
+When a call borrows two writable ranges of the same owner, the verifier proves they share no elements and combines both updates. Elements outside the two ranges keep their original values.
+
 This only works if no other argument in a call reaches the same elements. The [compiler](../compiler/ownership.slop) rejects those calls, even with `--no-verify`. The [tests](../bootstrap/test_writable_slices.py) pair every way to pass a vector, a slice or a field with every other one. A [second check](../lab/loan_check.py) looks for overlaps again in the tree the proof reads. It also makes sure a function that reads the slice as `Bytes` can't keep those bytes. [Libraries with saved proofs](#check-selected-libraries) can't contain a function that writes, and [`--partial`](#in-a-partly-verified-program) builds one with all its checks.
 
 A failure shows the slice before and after. The [tests](../lab/test_write_proofs.py) check correct and wrong programs with Z3 and without it. They also edit the checked tree by hand to create overlaps that the compiler would refuse.

@@ -420,13 +420,14 @@ def check_bindings(functions):
     if (functions["typed_binding"][-1] != typed or functions["is_binding"][-1] != binding
             or functions["initializer"][-1] != ("call", "child", ID, ("sub", ("call", "arity", ID), ONE))):
         raise ValueError("review typed binding or initializer")
-    # The sole additional binding is an immutable reference to the baseline.
+    # Both the baseline reference and an owning union Result must stay immutable.
     prior = ("both", ("both", ("both", type_is(ty, "TCompilerIn"), kind_is(kind, "bind")), ("call", "hosted")),
              ("call", "named_call", value, ("string", '"baseline"')))
     basic = ("either", ("call", "value_type", ty), ("call", "scoped_type", ty))
     file = ("call", "staged_type", ty)
     immutable_file = ("either", ("negate", scan.var("changing")), ("negate", file))
-    allowed = ("either", ("either", basic, file), scan.var("prior"))
+    union = ("both", ("negate", scan.var("changing")), ("call", "union_result", ty))
+    allowed = ("either", ("either", ("either", basic, file), union), scan.var("prior"))
     assignment = kind_is(kind, "assign")
     dispatch = ("either", assignment, ("call", "is_binding", kind))
     match_value = ("both", node_is(value, "match"), ("negate", ("call", "compiler_mode")))
@@ -682,8 +683,19 @@ def check_loans(functions):
     loan = ("branch", ("call", "aggregate_owner", t), ("call", "TRecordLoan", key), t)
     loan = ("branch", type_is(t, "TByteVec"), scan.var("TByteLoan"), loan)
     loan = ("branch", ("call", "vector", t), ("call", "TVectorLoan", key), loan)
-    if (("bind", "slot", slot) not in inspect or functions["loan_type"][-1] != loan
-            or len(bindings) != 1 or bindings[0][3:5] != (("call", "loan_type", t), scan.var("slot"))):
+    # A by-value specialization can take ownership, but this must never
+    # turn a shared or exclusive parameter into a transferable owner.
+    scope = ("call", "enclosing", g)
+    ref = ("call", "child", g, reference[-1])
+    formal = ("call", "formal", ("call", "template_of", scope), ("call", "original", scan.var("ref")))
+    takes = ("negate", ("call", "compiler_mode"))
+    for condition in (node_is(g, "values"), ("call", "owner", t), node_is(scan.var("ref"), "name"),
+                      ("compare", scope, "!=", ZERO), ("compare", formal, "!=", ZERO)):
+        takes = "both", takes, condition
+    binding = ("branch", ("call", "takes_parameter", g, t), t, ("call", "loan_type", t))
+    if (functions["takes_parameter"][-1] != ("block", ("bind", "ref", ref), takes)
+            or ("bind", "slot", slot) not in inspect or functions["loan_type"][-1] != loan
+            or len(bindings) != 1 or bindings[0][3:5] != (binding, scan.var("slot"))):
         raise ValueError("review writable parameter bindings")
     index = scan.var("i")
     loan = ("call", "mutable_arg", scan.var("decl"), ("add", index, scan.var("skip")))
@@ -749,6 +761,12 @@ def check_guard_lowering(functions, checked, emitted):
     special = ("either", ("either", ("either", node_is(ID, "try"), match_value),
                           ("call", "unit_success", ID)), ("call", "slot_method", ID))
     special = ("either", special, ("call", "lent_slot", ID))
+    # Only a method can require the extra statements for swap removal.
+    special = ("either", special, ("call", "swap_remove", ID))
+    if functions["swap_remove"][-1] != ("both", node_is(ID, "method"),
+                                         equals(("call", "spelling", ID, ONE), "swap_remove")):
+        raise ValueError("review swap removal dispatch")
+    require("prepare", ("call", "swap_remove", ID), ("call", "prepare_swap_remove", ID))
     found = scan.var("found")
     child = ("call", "needs_steps", ("call", "child", ID, scan.var("i")))
     descend = ("range_loop", "i", ZERO, ("call", "arity", ID), ("assign", "found", ("either", found, child)))

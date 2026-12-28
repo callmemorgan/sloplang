@@ -386,7 +386,7 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_checks_answer_habits_too(self):
         value = "a value comes from then and else, not from braces. Write if c then 1 else 2"
-        methods = "only a Vec has methods, and they are push, pop, set, clear and view. Write f(x) to call a function"
+        methods = "only a Vec has methods, and they are push, pop, swap_remove, set, clear and view. Write f(x) to call a function"
         bag = "type Bag = {items:Vec[u8],name:Bytes}\n"
         option = "use std.option.{Option}\n"
         with tempfile.TemporaryDirectory() as work:

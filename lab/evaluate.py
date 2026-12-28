@@ -66,10 +66,17 @@ SEARCHES = {
     "find_control": lambda text, i, *stops: text[i] < 32 or text[i] in stops,
     "find_non_ascii": lambda text, i: text[i] >= 128,
 }
+
+
+def swap_remove(cells, index):
+    cells[index], cells[-1] = cells[-1], cells[index]
+    return cells.pop()
+
+
 # The compiler has checked that a vector has one owner, so these change it in place.
 VECTORS = {"move": lambda cells: cells, "view": lambda cells: cells, "snapshot": lambda cells: Cells("u8", cells),
            "len": len, "push": list.append, "extend": list.extend, "set": list.__setitem__, "pop": list.pop,
-           "clear": list.clear}
+           "clear": list.clear, "swap_remove": swap_remove}
 
 
 class Stopped(Exception):
@@ -594,7 +601,7 @@ class Body(Frame):
         cells, *values = [self.expr(part) for part in (receiver, *args)]
         if op == "pop" and not cells:
             raise Stopped("pop from empty vector")
-        if op == "set" and values[0] >= len(cells):
+        if op in ("set", "swap_remove") and values[0] >= len(cells):
             raise Stopped("vector index out of range")
         if op in ("snapshot", "extend"):
             self.run.spend(len(values[0] if values else cells))

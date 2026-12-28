@@ -300,6 +300,13 @@ def change(ops, view, op, args, guard, prove, node, limits):
               f"replacement index may be outside the {'slice' if view.fixed else 'vector'}",
               outcome={"length": size, "index": i})
         data = store(ops, data, i, value)
+    elif op == "swap_remove":
+        i, = args
+        prove(ops.Implies(guard, ops.And(0 <= i, i < size)), node, "out_of_bounds",
+              "removal index may be outside the vector", outcome={"length": size, "index": i})
+        result = data[i]
+        size = size-1
+        data = store(ops, data, i, data[size])
     elif op == "pop":
         prove(ops.Implies(guard, size > 0), node, "empty_pop", "the vector may be empty",
               outcome={"length": size})

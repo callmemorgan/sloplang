@@ -198,6 +198,45 @@ fn main()->Unit = {
                 if code:
                     self.assertEqual(issue["code"], code, issue)
 
+    def test_let_binds_results_and_options_of_owning_unions(self):
+        source = TYPES + """
+type Option[T] = None | Some(T)
+fn parse(ok:Bool)->Result[Packet,usize] = {
+ if ok { return Ok(make(1)) }
+ Err(9)
+}
+fn pick()->Option[Packet] = Some(make(3))
+fn main()->Unit = {
+ let parsed=parse(true)
+ match parsed { Ok(p)=>print_num(read(p)),Err(e)=>() }
+ match move(parsed) {
+  Ok(p)=>match move(p) {
+   Raw(b)=>print_num(b.len+vec_len(b)), Rows(r)=>(), More(t)=>(), Count(n)=>(), Missing=>()
+  },
+  Err(e)=>()
+ }
+ let opt=pick()
+ match opt { Some(p)=>print_num(read(p)),None=>() }
+ let again=move(opt)
+ match move(again) { Some(p)=>{ let q=move(p)
+  print_num(read(q)) },None=>() }
+ let unused:Result[Packet,usize]=parse(true)
+ let failed=parse(false)
+ match failed { Err(e)=>print_num(e), Ok(p)=>() }
+}
+"""
+        self.run_program(source, b"4\n8\n7\n7\n9\n", allocations=4)
+        before = source.split(" match parsed")[0]
+        for body, error in [
+            ("let copy=parsed", "direct call"),
+            ("match parsed { Ok(p)=>{ let q=move(p) }, Err(e)=>() }", "cannot move a borrowed owner"),
+            ("let saved=move(parsed)\n match parsed { Ok(p)=>(),Err(e)=>() }", "use after move"),
+            ("let saved=move(parsed)\n let twice=move(parsed)", "use after move"),
+        ]:
+            with self.subTest(body=body):
+                issue = self.translate(before + body + "\n}", error=True)
+                self.assertIn(error, issue["message"])
+
     def test_layout_and_copy_constraints(self):
         for decl in ("type Tree = Leaf | Children(Vec[Tree])", "type Bad = BadView(ByteView)",
                      "type WithHandle = Sink(WordMap) | Owned(ByteVec)\nfn f(in xs:Vec[WithHandle])->Unit = ()",

@@ -96,11 +96,9 @@ fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  let t=inferred_type(base)
  need(t!=TUnknown,base,"unknown local")
  let field=child(id,1)
- let byte_field=t==TByteVec && nested && !is_kind(base,KVariable)
- if (t==TBytes || view_type(t) || vector(t) || byte_field) && text(field)=="len" then annotate(id,TUsize)
+ if (t==TBytes || view_type(t) || vector(t) || t==TByteVec) && text(field)=="len" then annotate(id,TUsize)
  else {
   let d=type_id(if context_type(t) then TNamed("CompilerState") else t)
-  need(t!=TByteVec || text(field)!="len",field,"use vec_len to get the length of a ByteVec")
   need(d!=0 && is_kind(d,KRecord),field,"expected a record")
   field_access(d,field,false)
   for i in 1..record_end(d) {

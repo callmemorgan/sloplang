@@ -190,8 +190,82 @@ class Scope:
     moved: set = field(default_factory=set)
     views: dict = field(default_factory=dict)  # Each view and the place of its first owner.
 
+    guards: tuple = ()
+
     def nested(self):
-        return Scope(self.moved.copy(), self.views.copy())
+        return Scope(self.moved.copy(), self.views.copy(), self.guards)
+
+
+def disjoint(program, call, first, second, guards):
+    """Prove two explicit ranges separate even before symbolic execution."""
+    if any(arg is None or arg.kind != "slice" or len(arg.args) != 3 or arg.args[0].kind != "borrow_mut"
+           for arg in (first, second)) or place(first) != place(second):
+        return False
+    written_roots = {p[0] for p in writes_in(program, call) if p}
+
+    def bound(n):
+        if n.kind == "number":
+            digits = n.args[0].text.lstrip("0") or "0"
+            if len(digits) <= 20 and digits.isascii() and digits.isdecimal():
+                return int(digits)
+        if n.kind in ("add", "sub"):
+            return n.kind, bound(n.args[0]), bound(n.args[1])
+        if n.kind == "binary" and n.args[1].text == "/":
+            return "/", bound(n.args[0]), bound(n.args[2])
+        if n.kind in ("variable", "field", "length", "project"):
+            base = n
+            while base.kind == "project":
+                base = base.args[0]
+            if base.kind in ("variable", "field", "length") and place(n):
+                # A bound read twice may change during argument evaluation.
+                path = place(n)
+                if path[0] not in written_roots or path == place(first) + ("len",):
+                    return n.kind, path
+                return object()
+        raise ValueError
+
+    def le(a, b):
+        if isinstance(a, int) and isinstance(b, int):
+            return a <= b
+        if a == b:
+            return True
+        if isinstance(a, tuple) and a[0] == "sub":
+            return le(a[1], b)
+        return isinstance(b, tuple) and b[0] == "add" and le(a, b[1])
+
+    try:
+        lo, hi = map(bound, first.args[1:])
+        start, stop = map(bound, second.args[1:])
+    except ValueError:
+        return False
+    if le(hi, start) or le(stop, lo) or lo == hi or start == stop:
+        return True
+
+    def separates(test, changes):
+        if test.kind in ("both", "either"):
+            combine = any if test.kind == "both" else all
+            return combine(separates(part, changes) for part in test.args)
+        if test.kind != "compare":
+            return False
+        x, op, y = test.args
+        if x.ty != "usize" or any(p and p[0] in changes for p in touched_paths(test)):
+            return False
+        try:
+            a, b = bound(x), bound(y)
+        except ValueError:
+            return False
+        return (op.text in ("<", "<=", "==") and a in (hi, stop) and b in (lo, start) or
+                op.text in (">", ">=", "==") and b in (hi, stop) and a in (lo, start))
+
+    return any(separates(branch.args[0], {p[0] for p in writes_in(program, branch) if p})
+               for branch in guards)
+
+
+def touched_paths(node):
+    if node.kind != "NAME" and (path := place(node)):
+        yield path
+    for child in node.args:
+        yield from touched_paths(child)
 
 
 def check(program):
@@ -226,8 +300,11 @@ def check(program):
             return
         if k in ("branch", "match"):
             visit(a[0], scope)
-            for arm in a[1:]:
-                visit(arm, scope.nested())
+            for i, arm in enumerate(a[1:]):
+                inner = scope.nested()
+                if k == "branch" and i == 0:
+                    inner.guards += (node,)
+                visit(arm, inner)
             return
         # A copied record slot has no reference back to the writable slice.
         if ((k in BINDINGS or k in ("assign", "ok", "err")) and not is_view(a[-1]) and
@@ -277,22 +354,16 @@ def check(program):
         """Follow a view to the storage of its first owner."""
         return scope.views.get(path[0], path) if path else path
 
-    def touched(node):
-        if node.kind != "NAME" and (path := place(node)):
-            yield path
-        for child in node.args:
-            yield from touched(child)
-
     def separate(node, scope):
         """Two arguments of one call must not reach the same elements if it can write to them.
 
         The proof gives each argument its own contents. A write through one
-        of them has to leave all the others alone. Ranges of one owner
-        count as overlapping, whatever their bounds are.
+        of them has to leave all the others alone. Only explicit writable
+        ranges can share a place, and each pair must be disjoint.
         """
         if operation(node) == "extend":
             _, dst, src = node.args
-            if any(overlaps(place(dst), origin(q, scope)) for q in touched(src)):
+            if any(overlaps(place(dst), origin(q, scope)) for q in touched_paths(src)):
                 program.reject(fn, src, "loan_conflict", "cannot extend a vector from its own storage")
             return
         target = program.functions.get(node.args[0].text)
@@ -305,13 +376,15 @@ def check(program):
             if mode in WRITES and arg is not None and arg.kind != "borrow_mut" and not (
                     arg.kind == "slice" and arg.args[0].kind == "borrow_mut"):
                 program.reject(fn, arg, "borrow_mode", "expected an explicit mut argument")
-            later = [path] if arg is None else [origin(p, scope) for p in touched(arg)]
-            if any(overlaps(a, b) for a in lent for b in later):
-                program.reject(fn, arg or node, "loan_conflict", "overlapping access to a mutable argument")
+            later = [path] if arg is None else [origin(p, scope) for p in touched_paths(arg)]
+            for previous, other in lent:
+                if any(overlaps(previous, b) for b in later):
+                    if mode != "exclusive_slice" or not disjoint(program, node, other, arg, scope.guards):
+                        program.reject(fn, arg or node, "loan_conflict", "overlapping access to a mutable argument")
             if mode in WRITES:
                 if not path or path in seen or any(overlaps(path, b) for b in seen):
                     program.reject(fn, arg or node, "loan_conflict", "overlapping access to a mutable argument")
-                lent.append(path)
+                lent.append((path, arg if mode == "exclusive_slice" else None))
             elif mode != "values" or keeps(ty):
                 shown = [path] if arg is None else [origin(p, scope) for p in shows(arg)]
                 # A Bytes parameter can also be a loan of vector storage.

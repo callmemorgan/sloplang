@@ -55,6 +55,12 @@ fn function_field(in self:Compiler,t:Type,name:Bytes)->Bool = {
  found
 }
 
+fn swap_remove(in self:Compiler,id:usize)->Bool =
+ is_kind(id,KMethod) && spelling(id,1)=="swap_remove"
+
+fn takes_item(in self:Compiler,id:usize)->Bool =
+ is_kind(id,KMethod) && (spelling(id,1)=="pop" || swap_remove(id))
+
 fn check_method(mut self:Compiler,id:usize)->Unit = {
  let receiver=child(id,0)
  let name=spelling(id,1)
@@ -76,9 +82,10 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  }
  let item=if bytes then TU8 else element(t)
  let view=name=="view"
- if !view && name!="push" && name!="pop" && name!="set" && name!="clear" { error_at(child(id,1),method_text(id,t,"unknown Vec method")) }
+ let remove=swap_remove(id) && vector(t) && !compiler_mode()
+ if !view && !remove && name!="push" && name!="pop" && name!="set" && name!="clear" { error_at(child(id,1),method_text(id,t,"unknown Vec method")) }
  need(!slice || name=="set",child(id,1),if view then "pass a writable slice by name or take a range" else "a writable slice has a fixed length")
- let count=if name=="push" then 3 else if name=="set" then 4 else 2
+ let count=if name=="push" || remove then 3 else if name=="set" then 4 else 2
  need(arity(id)==count,id,"wrong number of Vec arguments")
  if view then {
   need(!field || !compiler_mode(),id,"a compiler table cannot lend a view")
@@ -89,13 +96,13 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
   else if !compiler_mode() && !writable(place_root(receiver)) {
    report(source_span(NodeId(receiver)),"borrow_mode","cannot borrow an immutable place","mut",diagnostic_type(t),name,0)
   }
-  if name=="set" { check_as(child(id,2),TUsize,name,1) }
-  if count>2 {
+  if name=="set" || remove { check_as(child(id,2),TUsize,name,1) }
+  if count>2 && !remove {
    let value=child(id,count-1)
    if owner(item) then take_owner(value,item) else check_as(value,item,name,count-2)
   }
  }
- annotate(id,if view then (if bytes then TByteView else TVectorView(type_key(t))) else if name=="pop" then item else TUnit)
+ annotate(id,if view then (if bytes then TByteView else TVectorView(type_key(t))) else if takes_item(id) then item else TUnit)
 }
 
 fn method_effects(in self:Compiler,id:usize)->usize =
@@ -141,6 +148,16 @@ fn prepare_slot(mut self:Compiler,id:usize)->Unit = {
  render(id," *slot_$i = &")
  write_slot_path(receiver)
  write(";\n")
+}
+
+// Save the destination and its old value once. Pop only shortens len,
+// so the slot remains allocated even when it was the last slot. No
+// destructor runs here. The result and the new prefix each own one copy.
+fn prepare_swap_remove(mut self:Compiler,id:usize)->Unit = {
+ if slot_method(id) { prepare_slot(id) }
+ prepare_operand(id,2)
+ render(id,"SlopVec *vec_$i = $0;\n$T *item_$i = &SL_VEC_SLOT($T, (*vec_$i), ($2));\n")
+ render(id,"$T $i = *item_$i;\n*item_$i = SL_VEC_POP($T, vec_$i);\n")
 }
 
 fn emit_method(mut self:Compiler,id:usize)->Unit = {

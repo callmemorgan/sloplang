@@ -347,6 +347,42 @@ class WritableSlices(unittest.TestCase):
             self.assertEqual(issues[-1]["code"], code, issues[-1])
         return issues
 
+    def test_one_call_updates_both_ranges_and_preserves_the_gap(self):
+        source = """fn paint(mut a b:[u8])->Unit !{state}
+ requires a.len>0 && b.len>0
+ ensures a[0]==1 && b[0]==2
+= {
+ a.set(0,1)
+ b.set(0,2)
+}
+pub fn split(mut x:[u8],i:usize)->Unit !{state}
+ requires 0<i && i<x.len
+ ensures x[0]==1 && x[i]==2
+= paint(mut x[0..i],mut x[i..x.len])
+"""
+        self.verify(source)
+        for claim in ("x[0]==2", "x[i]==1"):
+            self.verify(source.replace("x[0]==1 && x[i]==2", claim), "postcondition")
+        self.verify(source.replace("0<i && i<x.len", "x.len>=4")
+                    .replace("x[0]==1 && x[i]==2", "x[3]==1 && x[0]==2 && x[2]==old(x[2])")
+                    .replace("x[0..i],mut x[i..x.len]", "x[3..4],mut x[0..2]"))
+
+    def test_guard_proves_the_gap_in_both_modes(self):
+        self.verify("""fn pair(mut a b:[u16])->Unit !{state}
+ requires a.len>0 && b.len>0
+ ensures a[0]==10 && b[0]==20
+= {
+ a.set(0,10)
+ b.set(0,20)
+}
+pub fn split(mut x:[u16],i j:usize)->Unit !{state}
+ requires i>0 && j<x.len
+ ensures i<=j ==> x[0]==10 && x[j]==20
+= {
+ if i<=j { pair(mut x[0..i],mut x[j..x.len]) }
+}
+""")
+
     def test_both_routes_accept_every_right_program(self):
         for source in RIGHT:
             with self.subTest(source.split("pub fn ")[-1][:12]):
@@ -476,7 +512,7 @@ class WritableSlices(unittest.TestCase):
         # Each body is right on its own. Renaming one argument breaks a rule
         # that the native checker enforces and that the proof relies on.
         for body, old, new, code in (("two(mut y,mut z)", "z", "y", "loan_conflict"),
-                                     ("two(mut y[0..2],mut z[2..4])", "z", "y", "loan_conflict"),
+                                     ("two(mut y[0..3],mut z[2..4])", "z", "y", "loan_conflict"),
                                      ("copy(x,mut y)", "x", "y", "loan_conflict"),
                                      ("copy(x[0..x.len],mut y)", "x", "y", "loan_conflict"),
                                      ("let w=x[0..2]\n y.set(0,1)\n prove w[0]==x[0]", "x", "y", "live_view"),

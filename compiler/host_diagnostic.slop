@@ -566,8 +566,8 @@ fn method_text(in self:Compiler,id:usize,t:Type,otherwise:Bytes)->Bytes = {
  let counts=vector(t) || vector_view(t) || slice_loan(t) || t==TBytes || t==TByteVec
  if counts && name=="len" then sentence("write ",root,"len without parentheses")
  else if counts && name=="is_empty" then sentence("write ",root,"len==0")
- else if listed(" push pop set clear view ",name) then otherwise
- else "only a Vec has methods, and they are push, pop, set, clear and view. Write f(x) to call a function"
+ else if listed(" push pop swap_remove set clear view ",name) then otherwise
+ else "only a Vec has methods, and they are push, pop, swap_remove, set, clear and view. Write f(x) to call a function"
 }
 
 fn taken(mut self:Compiler,site:usize,name what:Bytes)->Unit = {

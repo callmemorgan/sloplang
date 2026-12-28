@@ -18,7 +18,7 @@ pub type Entry[K,V] = {key:K,value:V}
 // An AA tree indexes the entries. Links are one-based with zero for an
 // empty subtree. Rotations only touch links, even for large records.
 pub type Link = {left:usize,right:usize,level:usize,count:usize}
-pub type Map[K,V] = {entries:Vec[Entry[K,V]],links:Vec[Link],root:usize}
+pub type Map[K:Copy,V] = {entries:Vec[Entry[K,V]],links:Vec[Link],root:usize}
 
 pub fn empty[K,V]()->Map[K,V] !{alloc} =
   Map(Vec[Entry[K,V]](),Vec[Link](),0)
@@ -37,7 +37,8 @@ fn node(in links:Vec[Link],i:usize)->Link !{} =
   if i==0 then Link(0,0,0,0) else links[i-1]
 
 // A hit names the storage slot. A miss gives the sorted insertion rank.
-type Position = Found(usize) | Missing(usize)
+type Spot = {index:usize,rank:usize}
+type Position = Found(Spot) | Missing(usize)
 
 fn locate[K,V](in m:Map[K,V],key:K,cmp:Compare[K])->Position !{} = {
   let mut i = m.root
@@ -46,7 +47,7 @@ fn locate[K,V](in m:Map[K,V],key:K,cmp:Compare[K])->Position !{} = {
     if i==0 { break }
     let link = m.links[i-1]
     match cmp(key,m.entries[i-1].key) {
-      Equal => { return Found(i-1) },
+      Equal => { return Found(Spot(i-1,rank+node(m.links,link.left).count)) },
       Less => { i = link.left },
       Greater => {
         rank = rank+node(m.links,link.left).count+1
@@ -76,49 +77,55 @@ fn insert(mut links:Vec[Link],mut root:usize,rank:usize)->Unit !{alloc,state} = 
   if rank<=less then insert(mut links,mut left,rank)
   else insert(mut links,mut right,rank-less-1)
 
-  // Skew a same-level left link to the right.
-  let a = node(links,left)
-  if a.level==saved.level {
-    relink(mut links,root,a.right,right,saved.level)
-    right = root
-    root = left
-    left = a.left
-  }
-  // Split two consecutive same-level right links by promoting the middle.
-  let b = node(links,right)
-  if node(links,b.right).level==saved.level {
-    relink(mut links,root,left,b.left,saved.level)
-    relink(mut links,right,root,b.right,saved.level+1)
-    root = right
-  } else {
-    relink(mut links,root,left,right,saved.level)
-  }
+  relink(mut links,root,left,right,saved.level)
+  let skewed = skew(mut links,root)
+  root = split(mut links,skewed)
+}
+
+// Rotate a same-level left child to the right.
+fn skew(mut links:Vec[Link],root:usize)->usize !{state} = {
+  let top = node(links,root)
+  let a = node(links,top.left)
+  if root==0 || a.level!=top.level { return root }
+  relink(mut links,root,a.right,top.right,top.level)
+  relink(mut links,top.left,a.left,root,a.level)
+  top.left
+}
+
+// Promote the middle of three consecutive nodes on the same level.
+fn split(mut links:Vec[Link],root:usize)->usize !{state} = {
+  let top = node(links,root)
+  let b = node(links,top.right)
+  if root==0 || node(links,b.right).level!=top.level { return root }
+  relink(mut links,root,top.left,b.left,top.level)
+  relink(mut links,top.right,root,b.right,b.level+1)
+  top.right
 }
 
 pub fn put_by[K,V](mut m:Map[K,V],key:K,value:V,cmp:Compare[K])->Unit !{alloc,state} =
   match locate(m,key,cmp) {
-    Found(i) => m.entries.set(i,Entry(key,value)),
+    Found(at) => m.entries.set(at.index,Entry[K,V](key,move(value))),
     Missing(rank) => {
-      m.entries.push(Entry(key,value))
+      m.entries.push(Entry[K,V](key,move(value)))
       insert(mut m.links,mut m.root,rank)
     }
   }
 
-pub fn lookup_by[K,V](in m:Map[K,V],key:K,cmp:Compare[K])->Option[V] !{} =
+pub fn lookup_by[K,V:Copy](in m:Map[K,V],key:K,cmp:Compare[K])->Option[V] !{} =
   match locate(m,key,cmp) {
-    Found(i) => Some(m.entries[i].value),
+    Found(at) => Some(m.entries[at.index].value),
     Missing(rank) => None
   }
 
 // Byte keys use the unsigned lexicographic order of compare_bytes.
-pub fn lookup[V](in m:Map[Bytes,V],key:Bytes)->Option[V] !{} =
+pub fn lookup[V:Copy](in m:Map[Bytes,V],key:Bytes)->Option[V] !{} =
   lookup_by(m,key,by_bytes)
 
 pub fn put[V](mut m:Map[Bytes,V],key:Bytes,value:V)->Unit !{alloc,state} =
-  put_by(mut m,key,value,by_bytes)
+  put_by(mut m,key,move(value),by_bytes)
 
 // Sorted rank is zero-based and can change after a new key is inserted.
-pub fn entry_at[K,V](in m:Map[K,V],index:usize)->Option[Entry[K,V]] !{} = {
+pub fn entry_at[K,V:Copy](in m:Map[K,V],index:usize)->Option[Entry[K,V]] !{} = {
   if index>=m.entries.len { return None }
   let mut i = m.root
   let mut rank = index
@@ -135,3 +142,92 @@ pub fn entry_at[K,V](in m:Map[K,V],index:usize)->Option[Entry[K,V]] !{} = {
   }
   None
 }
+
+// Deleting a node can lower its parent's level. Repair the affected
+// horizontal chain from left to right, then split any chain of three.
+fn repair(mut links:Vec[Link],root left right:usize)->usize !{state} = {
+  let a = node(links,left)
+  let b = node(links,right)
+  let level = 1+(if a.level<b.level then a.level else b.level)
+  if b.level>level { relink(mut links,right,b.left,b.right,level) }
+  relink(mut links,root,left,right,level)
+  let first = skew(mut links,root)
+  let x = node(links,first)
+  let second = skew(mut links,x.right)
+  if second!=0 {
+    let y = node(links,second)
+    let third = skew(mut links,y.right)
+    relink(mut links,second,y.left,third,y.level)
+  }
+  relink(mut links,first,x.left,second,x.level)
+  let top = split(mut links,first)
+  let z = node(links,top)
+  let last = split(mut links,z.right)
+  relink(mut links,top,z.left,last,z.level)
+  top
+}
+
+// Detach the requested node without moving its entry. With two children,
+// promote the successor by its link so no key or value needs a copy.
+fn without(mut links:Vec[Link],root rank:usize)->usize !{state} = {
+  let top = links[root-1]
+  let less = node(links,top.left).count
+  if rank<less {
+    let left = without(mut links,top.left,rank)
+    return repair(mut links,root,left,top.right)
+  }
+  if rank>less {
+    let right = without(mut links,top.right,rank-less-1)
+    return repair(mut links,root,top.left,right)
+  }
+  if top.left==0 { return top.right }
+  if top.right==0 { return top.left }
+  let mut next = top.right
+  for step in 0..links.len {
+    let child = links[next-1].left
+    if child==0 { break }
+    next = child
+  }
+  let rest = without(mut links,top.right,0)
+  repair(mut links,next,top.left,rest)
+}
+
+// Both dense arrays fill the hole with their last item. Redirect the
+// only incoming edge while the old key and its index are still together.
+fn redirect[K,V](mut m:Map[K,V],hole:usize,cmp:Compare[K])->Unit !{state} = {
+  let last = m.entries.len
+  if hole==last { return () }
+  if m.root==last {
+    m.root = hole
+    return ()
+  }
+  let mut i = m.root
+  for step in 0..last {
+    let link = m.links[i-1]
+    if link.left==last {
+      m.links[i-1].left = hole
+      return ()
+    }
+    if link.right==last {
+      m.links[i-1].right = hole
+      return ()
+    }
+    i = if cmp(m.entries[last-1].key,m.entries[i-1].key)==Less then link.left else link.right
+  }
+  assert(false,"inconsistent map ordering")
+}
+
+pub fn remove_by[K,V](mut m:Map[K,V],key:K,cmp:Compare[K])->Option[V] !{state} =
+  match locate(m,key,cmp) {
+    Missing(rank) => None,
+    Found(at) => {
+      let root = without(mut m.links,m.root,at.rank)
+      m.root = root
+      redirect(mut m,at.index+1,cmp)
+      let removed = m.links.swap_remove(at.index)
+      Some[V](m.entries.swap_remove(at.index).value)
+    }
+  }
+
+pub fn remove[V](mut m:Map[Bytes,V],key:Bytes)->Option[V] !{state} =
+  remove_by(mut m,key,by_bytes)

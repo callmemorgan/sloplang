@@ -159,6 +159,56 @@ fn check_disjoint(mut self:Compiler,call slot loan:usize)->Unit = {
  if found!=0 { loan_issue(call,slot,loan,found) }
 }
 
+// Only two explicit ranges of the exact same place can share a loan.
+// Their bounds run at different times. In particular, two occurrences
+// of i need not agree if an intervening argument writes i.
+fn range_bound(in self:Compiler,id:usize)->Bool =
+ is_kind(id,KNumber) || path_parts(id)>0 && !is_kind(id,KBorrowMut) ||
+ ((is_kind(id,KAdd) || is_kind(id,KSub)) && range_bound(child(id,0)) && range_bound(child(id,1))) ||
+ (is_kind(id,KBinary) && spelling(id,1)=="/" && range_bound(child(id,0)) && range_bound(child(id,2)))
+
+fn same_endpoint(in self:Compiler,call loan a b:usize)->Bool = {
+ let k=node_kind(a)
+ let n=path_parts(a)
+ // The slices write elements only. Other writes to this descriptor
+ // conflict with their loans.
+ let length=loan!=0 && n==path_parts(loan)+1 && overlaps(loan,a) && part(a,n,n-1)=="len"
+ if !same_kind(k,node_kind(b)) then false
+ else if k==KNumber then trim_zeroes(spelling(a,0))==trim_zeroes(spelling(b,0))
+ else if k==KAdd || k==KSub then
+  same_endpoint(call,loan,child(a,0),child(b,0)) && same_endpoint(call,loan,child(a,1),child(b,1))
+ else if k==KBinary then spelling(a,1)=="/" && spelling(b,1)=="/" &&
+  same_endpoint(call,loan,child(a,0),child(b,0)) && same_endpoint(call,loan,child(a,2),child(b,2))
+ else n>0 && n==path_parts(b) && overlaps(a,b) && (length || !may_write(call,place_root(a)))
+}
+
+// Checked usize addition and subtraction either preserve this order
+// or stop before the callee can observe either range.
+fn bound_le(in self:Compiler,call loan a b:usize)->Bool =
+ if is_kind(a,KNumber) && is_kind(b,KNumber) then fits(spelling(a,0),trim_zeroes(spelling(b,0)))
+ else if same_endpoint(call,loan,a,b) then true
+ else if is_kind(a,KSub) then bound_le(call,loan,child(a,0),b)
+ else if is_kind(b,KAdd) then bound_le(call,loan,a,child(b,0))
+ else false
+
+fn trim_zeroes(s:Bytes)->Bytes = {
+ let mut i=0
+ while i+1<s.len && s[i]==48 decreases s.len-i { i=i+1 }
+ s[i..s.len]
+}
+
+fn separate_ranges(in self:Compiler,call a b:usize)->Bool = {
+ let loan=child(a,0)
+ let lo=child(a,1)
+ let hi=child(a,2)
+ let start=child(b,1)
+ let stop=child(b,2)
+ path_parts(child(a,0))==path_parts(child(b,0)) &&
+  range_bound(lo) && range_bound(hi) && range_bound(start) && range_bound(stop) &&
+  (bound_le(call,loan,hi,start) || bound_le(call,loan,stop,lo) || same_endpoint(call,loan,lo,hi) ||
+   same_endpoint(call,loan,start,stop) || guarded_split(call,a,b))
+}
+
 // Check every projection for write access, including private records higher
 // up the path. A length on a descriptor is never a writable record field.
 fn check_store_path(mut self:Compiler,id site:usize)->Unit = {

@@ -178,6 +178,9 @@ fn check_payload(mut self:Compiler,arm:usize,payload:Type)->Unit = ()
 
 // Only ordinary programs have owning union payloads.
 fn arm_owner(in self:Compiler,scope:usize,name:Bytes)->Bool = false
+fn guarded_split(in self:Compiler,call a b:usize)->Bool = false
+fn parameter_move(in self:Compiler,site:usize,name:Bytes)->Bool = false
+fn match_move(mut self:Compiler,n:usize)->Unit = ()
 fn check_match_transfers(mut self:Compiler,id:usize)->Unit = ()
 fn staged_file(in self:Compiler,t:Type)->Bool = false
 fn staged_type(in self:Compiler,t:Type)->Bool = false

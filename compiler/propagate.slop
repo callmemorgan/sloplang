@@ -8,7 +8,7 @@ fn unit_success(in self:Compiler,id:usize)->Bool =
 fn needs_steps(in self:Compiler,id:usize)->Bool = {
  let mut found=false
  if !compiler_mode() {
-  found=is_kind(id,KTry) || (is_kind(id,KMatch) && inferred_type(id)!=TUnknown) || unit_success(id) || slot_method(id) || lent_slot(id)
+  found=is_kind(id,KTry) || (is_kind(id,KMatch) && inferred_type(id)!=TUnknown) || unit_success(id) || slot_method(id) || lent_slot(id) || swap_remove(id)
   for i in 0..arity(id) { found=found || needs_steps(child(id,i)) }
  }
  found
@@ -75,6 +75,7 @@ fn prepare(mut self:Compiler,id:usize)->Unit = {
    emit_match(id,TUnit)
   }
   else if k==KBranch || k==KBoth || k==KEither then prepare_choice(id,k)
+  else if swap_remove(id) then prepare_swap_remove(id)
   else if lent_slot(id) then {
    prepare_operand(id,1)
    render(id,"$T *$i = &SL_VEC_SLOT($T, ")
@@ -92,7 +93,8 @@ fn prepare(mut self:Compiler,id:usize)->Unit = {
      // owner fields then belong to the temporaries that hold them.
      let n=child(id,i)
      // A bare empty variant has no temporary and nothing to release.
-     if record && i>0 && i+1<arity(id) && owner(inferred_type(n)) && (needs_steps(n) || needs_temp(id,i)) {
+     if i>0 && i+1<arity(id) && owner(inferred_type(n)) && (record || (k==KCall && takes_argument(id,i))) &&
+        (needs_steps(n) || needs_temp(id,i)) {
       bind_local(record_temp_name(relative_id(n)),inferred_type(n),false)
      }
     }

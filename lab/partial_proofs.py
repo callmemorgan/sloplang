@@ -684,7 +684,7 @@ class SafetyCheck(Check):
             operands[-1] = static_calls.require(self, operands[-1], view.element, node).tag
         updated, result = storage.change(self.ops, view, op, operands, self.active(path), self.prove, node,
                                          self.program.storage["element_limits"])
-        if op == "pop":
+        if op in ("pop", "swap_remove"):
             result = view.decode(result)
         update(env, place, updated)
         return result

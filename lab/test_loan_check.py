@@ -18,6 +18,7 @@ pub type R = {s:Bytes,n:usize}
 fn late(in s:[u16],mut d:[u16])->Unit !{state} = ()
 fn copy(in s:[u16],mut v:Vec[u16])->Unit !{state} = ()
 fn two(mut v w:Vec[u16])->Unit !{state} = ()
+fn ranges(mut a b:[u16])->Unit !{state} = ()
 fn fill(mut d:[u16],x:u16)->Unit !{state} = ()
 fn both(mut p:P,in s:[u16])->Unit !{state} = ()
 fn put(mut v:Vec[u16],x:usize)->usize !{state} = x
@@ -100,6 +101,8 @@ WRONG = (
     ("copy(x,mut v)", [rename("x", "v")], "loan_conflict"),
     ("copy(x[0..2],mut v)", [rename("x", "v")], "loan_conflict"),
     ("let a=x[0..2]\n copy(a,mut v)", [rename("x", "v")], "loan_conflict"),
+    ("ranges(mut y[0..3],mut z[2..4])", [rename("z", "y")], "loan_conflict"),
+    ("ranges(mut y[0..v.len],mut z[w.len..4])", [rename("z", "y")], "loan_conflict"),
     ("two(mut v,mut w)", [rename("w", "v")], "loan_conflict"),
     ("both(mut p,x)", [argument("both", 1, lambda n: ["field", *n[1:5], name("p", n), name("a", n)])], "loan_conflict"),
     ("copy(p.b,mut p.a)", [rename("b", "a")], "loan_conflict"),
@@ -136,6 +139,10 @@ WRONG = (
 )
 # These copy a value before the call or only read a view before the write.
 RIGHT = (
+    "ranges(mut y[1..1],mut y[0..2])",
+    "ranges(mut y[2..4],mut y[0..2])",
+    "ranges(mut y[0..y.len/2],mut y[y.len/2..y.len])",
+    "if v.len<=w.len { ranges(mut y[0..v.len],mut y[w.len..y.len]) }",
     "let b=vec_bytes(u)\n let d=retain(b)\n append(a1,mut a2)\n vec_extend(mut bytes,a1)",
     'let mut b="abc"\n give(b,mut b,mut y)',
     'let mut q=R("a",1)\n move_on(q,mut q,mut y)',

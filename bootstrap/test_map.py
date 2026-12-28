@@ -2,6 +2,7 @@
 
 from itertools import permutations
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -16,7 +17,7 @@ from bootstrap.test_ownership import ALLOC, FREE
 
 COMPILER = compiler_path()
 INVENTORY = ROOT / "examples/inventory.slop"
-IMPORTS = """use std.map.{Map,Order,Entry,empty,put,lookup,size,clear,entry_at,put_by,lookup_by,by_usize}
+IMPORTS = """use std.map.{Map,Order,Entry,empty,put,lookup,size,clear,remove,remove_by,entry_at,put_by,lookup_by,by_usize}
 use std.option.{Option,unwrap_or,is_none}
 """
 
@@ -159,6 +160,204 @@ fn main(in src:[u8])->usize = {
   0
 }
 """, b"40320\n", 2, orders)
+
+    def test_removal_preserves_the_tree_and_sorted_order(self):
+        rng = random.Random(770)
+        # Grow through several reallocations, then alternate operations on
+        # a small key set. Compare every removed value and rank.
+        ops = [(1, i) for i in range(128)]
+        ops += [(rng.randrange(2), rng.randrange(128)) for _ in range(1800)]
+        ops += [(0, i) for i in reversed(range(128))]
+        live, expected = {}, []
+        for n, (put, key) in enumerate(ops):
+            if put:
+                live[key] = n
+            else:
+                expected.append(live.pop(key, 9999))
+            expected.extend(live[key] for key in sorted(live))
+        self.check("""
+fn main(in data:[u8])->usize = {
+  let mut m = empty[usize,usize]()
+  for n in 0..data.len/2 {
+    let key = widen(data[2*n+1])
+    if data[2*n]==1 then put_by(mut m,key,n,by_usize)
+    else print_num(unwrap_or(remove_by(mut m,key,by_usize),9999))
+    if size(m)!=m.links.len || (size(m)==0)!=(m.root==0) { return 1 }
+    for i in 0..size(m) {
+      let x = m.links[i]
+      let left = if x.left==0 then 0 else m.links[x.left-1].level
+      let right = if x.right==0 then 0 else m.links[x.right-1].level
+      let count = 1+(if x.left==0 then 0 else m.links[x.left-1].count)+(if x.right==0 then 0 else m.links[x.right-1].count)
+      if left+1!=x.level || right<left || right>x.level || x.count!=count { return 2 }
+      if x.right!=0 {
+        let last = m.links[x.right-1].right
+        if last!=0 && m.links[last-1].level>=x.level { return 3 }
+      }
+      match entry_at(m,i) {
+        None => { return 4 },
+        Some(pair) => print_num(pair.value)
+      }
+    }
+  }
+  size(m)
+}
+""", b"".join(b"%d\n" % n for n in expected), 2, bytes(v for op in ops for v in op))
+
+    def test_replacement_drops_immediately_and_removal_only_transfers(self):
+        source = IMPORTS + """
+fn item(n:u8)->ByteVec = {
+  let mut v=byte_vec()
+  vec_push(mut v,n)
+  move(v)
+}
+fn main()->Unit = {
+  let mut m=empty[Bytes,ByteVec]()
+  put(mut m,"a",item(1))
+  err_line("replace")
+  put(mut m,"a",item(2))
+  err_line("remove")
+  let taken=remove(mut m,"a")
+  err_line("removed")
+  put(mut m,"b",item(3))
+  clear(mut m)
+  err_line("cleared")
+  match move(taken) { Some(v)=>err_line("taken"), None=>() }
+  err_line("done")
+}
+"""
+        exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "program"
+        build(exe, source.encode(), trace=True)
+        result = subprocess.run([exe], capture_output=True, timeout=15)
+        self.assertEqual((result.returncode, result.stdout), (0, b""))
+        self.assertEqual(result.stderr,
+                         ALLOC*3 + b"replace\n" + ALLOC + FREE + b"remove\nremoved\n" +
+                         ALLOC + FREE + b"cleared\ntaken\n" + FREE + b"done\n" + FREE*2)
+
+    def test_owned_values_replace_remove_and_drop_on_every_exit(self):
+        source = IMPORTS + """
+type Row = {data:ByteVec,ids:Vec[Vec[usize]]}
+type Packet = Blank | Raw(ByteVec) | Saved(Row)
+fn bytes(n:usize)->ByteVec = {
+  let mut b = byte_vec()
+  vec_extend(mut b,number_text(n))
+  move(b)
+}
+fn packet(n:usize)->Packet = {
+  let mut v = Vec[usize]()
+  v.push(n)
+  let mut rows = Vec[Vec[usize]]()
+  rows.push(move(v))
+  Saved(Row(bytes(n),move(rows)))
+}
+fn fail()->Result[usize,Bytes] = Err("stop")
+fn drop_args[T](x:T,n:usize)->Unit = { if n==0 { return () } }
+fn late_error()->Result[usize,Bytes] = {
+  let x = packet(9)
+  drop_args[Packet](move(x),fail()?)
+  Ok(1)
+}
+fn run(n:usize)->Result[usize,Bytes] = {
+  let mut m = empty[usize,Packet]()
+  for i in 0..1024 { put_by(mut m,i,packet(i),by_usize) }
+  for i in 0..512 {
+    let item = Raw(bytes(i))
+    put_by(mut m,i,move(item),by_usize)
+  }
+  for i in 0..256 { put_by(mut m,i,Blank,by_usize) }
+  let mut sum = 0
+  for i in 0..512 {
+    let k = 2*i
+    let got = remove_by(mut m,k,by_usize)
+    match got { Some(p) => (), None => { return Err("missing") } }
+    match move(got) {
+      Some(p) => match move(p) {
+        Blank => (),
+        Raw(b) => { sum=sum+parse_num(vec_bytes(b)) },
+        Saved(row) => { sum=sum+row.ids[0][0] }
+      },
+      None => { return Err("missing") }
+    }
+    match remove_by(mut m,k,by_usize) { Some(p) => { return Err("twice") }, None => () }
+  }
+  if n==0 { return Ok(sum) }
+  if n==1 { let unused = fail()? }
+  clear(mut m)
+  clear(mut m)
+  put_by(mut m,1,packet(1),by_usize)
+  Ok(size(m))
+}
+fn main()->Unit = {
+  drop_args[Packet](packet(1),0)
+  drop_args[Packet](packet(1),1)
+  match late_error() { Ok(n) => print_num(n), Err(e) => () }
+  for i in 0..3 { match run(i) { Ok(n) => print_num(n), Err(e) => print_line(e) } }
+  let mut names = empty[Bytes,ByteVec]()
+  let mut ids = empty[Bytes,Vec[usize]]()
+  let mut rows = empty[Bytes,Row]()
+  match remove(mut names,"x") { None => (), Some(b) => print_line("unexpected") }
+  let b = bytes(7)
+  put(mut names,"x",move(b))
+  put(mut names,"x",bytes(42))
+  let mut v = Vec[usize]()
+  v.push(17)
+  put(mut ids,"x",move(v))
+  put(mut rows,"x",Row(bytes(5),Vec[Vec[usize]]()))
+  let saved = remove(mut names,"x")
+  put(mut names,"x",bytes(55))
+  clear(mut names)
+  match saved { None => (), Some(x) => print_line(vec_bytes(x)) }
+  match remove(mut ids,"x") { Some(vs) => print_num(vs[0]), None => () }
+  match remove(mut rows,"x") { Some(row) => print_num(row.data.len), None => () }
+  put(mut rows,"k",Row(bytes(6),Vec[Vec[usize]]()))
+  let mut nested = empty[Bytes,Map[Bytes,Row]]()
+  put(mut nested,"rows",move(rows))
+  match remove(mut nested,"rows") { Some(left) => print_num(size(left)), None => () }
+}
+"""
+        exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "program"
+        code = compile_map(source.encode())
+        self.assertEqual(code.returncode, 0, code.stderr)
+        build_c(exe, code.stdout, *STRICT, "-O1", "-DSLOP_VEC_TRACE", "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all", timeout=90)
+        run = subprocess.run([exe], capture_output=True, timeout=30,
+                             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1"})
+        self.assertEqual((run.returncode, run.stdout), (0, b"%d\nstop\n1\n42\n17\n1\n1\n" % sum(range(256, 1024, 2))),
+                         run.stderr[-1000:])
+        self.assertGreater(run.stderr.count(ALLOC), 10000)
+        self.assertEqual(run.stderr.count(ALLOC), run.stderr.count(FREE))
+        self.assertEqual(run.stderr.replace(ALLOC, b"").replace(FREE, b""), b"")
+
+    def test_moved_values_and_live_loans_cannot_cross_map_mutations(self):
+        head = IMPORTS + """
+type Two = {a:ByteVec,b:ByteVec}
+fn consume(in b:ByteVec,mut m:Map[Bytes,ByteVec])->Unit = clear(mut m)
+fn main()->Unit = {
+  let mut m = empty[Bytes,ByteVec]()
+  let b = byte_vec()
+  put(mut m,"x",move(b))
+"""
+        for body, code in [
+            ('put(mut m,"y",move(b))', "use_after_move"),
+            ('print_num(b.len)', "use_after_move"),
+            ('let x=remove(mut m,"x")\nlet y=move(x)\nlet z=move(x)', "use_after_move"),
+            ('let w=m.entries[0].value.view()\nlet x=remove(mut m,"x")\nprint_num(w.len)', "live_view"),
+            ('let w=m.entries[0].value.view()\nput(mut m,"x",byte_vec())\nprint_num(w.len)', "live_view"),
+            ('consume(m.entries[0].value,mut m)', "loan_conflict"),
+            ('let more=byte_vec()\n put(mut m,"y",more)', "compile"),
+            ('let x=byte_vec()\nif true { put(mut m,"a",move(x)) }\nprint_num(x.len)', "use_after_move"),
+            ('let x=byte_vec()\nfor i in 0..2 { put(mut m,"a",move(x)) }', "compile"),
+            ('let x=byte_vec()\nlet w=vec_view(x)\nput(mut m,"a",move(x))\nprint_view(w)', "live_view"),
+            ('let mut y=Vec[Two]()\nlet r=Some[ByteVec](y.swap_remove(0).a)', "compile"),
+            ('let x=remove(mut m,"a")\nmatch x {Some(v)=>put(mut m,"b",move(v)),None=>()}', "compile"),
+            ('if true { let moved=byte_vec()\n put(mut m,"k",move(moved))\n print_num(moved.len) }', "use_after_move"),
+            ('let copy=lookup(m,"x")', "copy_bound"),
+            ('let copy=entry_at(m,0)', "copy_bound"),
+            ('let bad=empty[ByteVec,usize]()', "copy_bound"),
+        ]:
+            with self.subTest(body=body):
+                result = compile_map((head + body + "\n}").encode())
+                self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+                self.assertEqual(json.loads(result.stderr)["code"], code, result.stderr)
 
     def test_snapshot_survives_owner_release_and_map_transfer(self):
         self.check("""
