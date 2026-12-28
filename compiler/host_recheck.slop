@@ -47,7 +47,8 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
 // A changed module can still have the same imports. Compare each edge
 // (including aliases) here and each declaration in the next two passes.
 fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
- let mut same=module_count()==module_count(prior) && self.root_dir==prior.root_dir && self.std_dir==prior.std_dir
+ let mut same=module_count()==module_count(prior) && self.root_dir==prior.root_dir && self.std_dir==prior.std_dir &&
+  self.manifest==prior.manifest
  let mut file=0
  while same && file<module_count() decreases module_count()-file {
   let m=self.modules[file]

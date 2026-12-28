@@ -54,9 +54,16 @@ fn standard_import(in self:Compiler,item:usize)->Bool = {
  arity(path)>1 && original(child(path,0))=="std"
 }
 
-fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool)->Unit = {
+fn module_directory(in self:Compiler,standard:Bool,package:usize)->Bytes =
+ if standard then self.std_dir else if package!=0 then self.packages[package-1].dir else self.root_dir
+
+fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool,package:usize)->Unit = {
  let overlay=site==usize_max() && self.config.overlay
- let read=checked_read(path,overlay)
+ if package!=0 && !map_has(self.package_files,path) {
+  module_issue(site,"module_not_found","module not found in locked package")
+ }
+ let read=if package==0 then checked_read(path,overlay)
+  else SourceRead(self.package_sources[map_get(self.package_files,path)],0)
  if read.fault==1 then module_issue(site,"module_read","cannot inspect module")
  else if read.fault==2 then module_issue(site,"module_not_regular","module must be a regular file")
  else if read.fault==3 then module_issue(site,"module_read","cannot open module")
@@ -69,9 +76,9 @@ fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool)->Unit = {
   else if !overlay then read.data else if self.config.session then self.source else input_bytes()
  // Keep the immutable input for the final revision check, including
  // when a preview replaces several module sources in memory.
- self.modules.push(SourceFile(path,src,read.data,NodeId(0),self.current_file,0,false,0,standard))
+ self.modules.push(SourceFile(path,src,read.data,NodeId(0),self.current_file,0,false,0,standard,package))
  self.current_file=FileId(file)
- if file==0 && self.disk_enabled && self.disk_prior!="" { disk_start(true) }
+ if file==0 && self.packages.len==0 && self.disk_enabled && self.disk_prior!="" { disk_start(true) }
  if !self.disk_hit {
   parse_source(src)
   // Validate the complete proposed prefix before following ANY of its
@@ -97,14 +104,24 @@ fn under_root(dir path:Bytes)->Bool =
 // Every import of a file reuses its first tree, even while that file's own
 // imports are still loading. Names are bound once all the files are known,
 // so modules can import each other. Importing itself would bind a name twice.
-fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
+fn visit_module(mut self:Compiler,path:Bytes,item:usize,base:ImportRoot)->Unit = {
+ let package=base.package
  let site=if item==usize_max() then item else child(item,0)
- let standard=item!=usize_max() && standard_import(item)
+ let standard=base.standard
  if !standard && item!=usize_max() && self.modules[module_of(item)].standard {
   module_issue(site,"standard_import","standard library modules can only import std modules")
  }
  if path=="" { module_issue(site,"module_not_found","module not found") }
- let dir=if standard then self.std_dir else self.root_dir
+ let dir=module_directory(standard,package)
+ // A path under vendor/ must not bypass its lock through a second
+ // spelling, including a symlink in a project or standard module.
+ if package==0 && self.packages.len>0 {
+  for j in 0..self.packages.len {
+   if under_root(self.packages[j].dir,path) {
+    module_issue(site,"package_alias","use the package name to import this module")
+   }
+  }
+ }
  if !under_root(dir,path) {
   if standard { module_issue(site,"module_outside_root","module is outside the standard library root") }
   module_issue(site,"module_outside_root","module is outside the source root")
@@ -113,7 +130,7 @@ fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
  while file<self.modules.len && self.modules[file].path!=path decreases self.modules.len-file {
   file=file+1
  }
- if file==self.modules.len then read_module(path,site,standard)
+ if file==self.modules.len then read_module(path,site,standard,package)
  else if item!=usize_max() && file==module_of(item) {
   module_issue(site,"module_cycle","a module cannot import itself")
  } else if self.modules[file].standard!=standard {
@@ -123,14 +140,17 @@ fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
 }
 
 // Use only identifier leaves. Comments and whitespace may appear between them.
-fn import_path(mut self:Compiler,item:usize,name:Buffer)->Unit = {
+fn import_path(mut self:Compiler,item:usize,base:ImportRoot,name:Buffer)->Unit = {
  let site=child(item,0)
- let standard=standard_import(item)
+ let standard=base.standard
  // A program with no std imports has no dependency on the installation
  // directory. Moving the same compiler must preserve those revisions.
- if standard && self.std_dir=="" { self.std_dir=standard_directory() }
- let dir=if standard then self.std_dir else self.root_dir
- let first=if standard then 1 else 0
+ if standard && self.std_dir=="" {
+  self.std_dir=standard_directory()
+  check_package_roots()
+ }
+ let dir=module_directory(standard,base.package)
+ let first=base.first
  buf_clear(name)
  if dir=="" { module_issue(site,"standard_root","no standard library found, pass --std-root DIR") }
  buf_append(name,dir)
@@ -179,8 +199,9 @@ fn load_entry(mut self:Compiler)->Unit = {
    module_issue(usize_max(),"standard_root","invalid standard library root")
   }
  }
+ if !core_mode() { load_packages() }
  self.diag_path=entry
- visit_module(real_path(entry),usize_max())
+ visit_module(real_path(entry),usize_max(),ImportRoot(false,0,0))
 }
 
 // The portable library compiles without module qualification. Keep the
@@ -213,8 +234,10 @@ fn load_imports(mut self:Compiler)->Unit = {
     if i>0 && !is_kind(child(unit.root.raw,i-1),KUse) {
      module_issue(item,"use_order","use must precede declarations")
     }
-    import_path(item,name)
-    visit_module(real_path(buf_bytes(name)),item)
+    let base=import_root(item)
+    import_path(item,base,name)
+    let path=buf_bytes(name)
+    visit_module(if base.package==0 then real_path(path) else path,item,base)
    }
   }
  }

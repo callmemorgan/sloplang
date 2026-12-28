@@ -148,6 +148,11 @@ class Evidence:
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
                 "entry": program.data["target"], "library": library,
                 "modules": [sha256(data).hexdigest() for data in program.sources]}
+        if "packages" in program.data:
+            # Bind the full locks, including sources outside the import graph.
+            # Module IDs distinguish equal bytes reached under different names.
+            unit["packages"] = program.data["packages"]
+            unit["module_ids"] = [module["id"] for module in program.data["modules"]]
         if focus:
             # A draft can have missing or weak public contracts. Its
             # evidence cannot stand in for an executable or library proof.

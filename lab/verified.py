@@ -59,6 +59,8 @@ def check_destination(report, output):
             raise Failure("certificate_output", "refusing to replace the source certificate", 2)
         if "manifest" in report and os.path.samefile(report["manifest"]["path"], output):
             raise Failure("certificate_output", "refusing to replace the module proof list", 2)
+        if "package_manifest" in report and os.path.samefile(report["package_manifest"], output):
+            raise Failure("source_output", "refusing to replace the local package manifest", 2)
         for library in report.get("libraries", ()):
             if os.path.samefile(library["certificate"]["path"], output):
                 raise Failure("certificate_output", "refusing to replace a module certificate", 2)
@@ -188,6 +190,8 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
                   c_sha256=sha256(code).hexdigest(),
                   modules=[{"path": path, "sha256": sha256(source).hexdigest()}
                            for path, source in zip(program.paths, program.sources, strict=True)])
+    if "packages" in data:
+        report.update(packages=data["packages"], package_manifest=data["package_manifest"])
     if any(fn.stdin for fn in program.functions.values()):
         report["input"] = {"source": "stdin", "element": "u8", "requires_successful_read": True}
     if evidence is not None:

@@ -22,7 +22,10 @@ fn focus_revision(in self:Compiler)->Bytes = {
  focus_frame(dst,if compiler_mode() then "compiler" else if core_mode() then "core" else "program")
  focus_frame(dst,if wasm_mode() then "wasm32-wasi" else "native")
  focus_frame(dst,self.config.query.name)
- focus_frame(dst,self.root_dir)
+ // With locked packages the checkout can move. Keep absolute paths for
+ // existing projects and keep checking the live paths in focus_current.
+ let portable=self.packages.len>0
+ if portable then package_frames(dst) else focus_frame(dst,self.root_dir)
  // An overlay must never share a revision with a file that already
  // contains the proposed import, even if their parsed trees are equal.
  if self.config.query.add_import!="" {
@@ -31,7 +34,7 @@ fn focus_revision(in self:Compiler)->Bytes = {
  }
  if self.std_dir!="" {
   focus_frame(dst,"std")
-  focus_frame(dst,self.std_dir)
+  if !portable { focus_frame(dst,self.std_dir) }
  }
  focus_frame(dst,number_text(module_count()))
  if module_count()==0 then {
@@ -44,7 +47,7 @@ fn focus_revision(in self:Compiler)->Bytes = {
  } else {
   for i in 0..module_count() {
    let file=self.modules[i]
-   focus_frame(dst,file.path)
+   focus_frame(dst,if portable then module_label(FileId(i)) else file.path)
    focus_frame(dst,file.source)
    // The same set of files can be connected differently by symlinks.
    let unit=file.root.raw
@@ -73,15 +76,25 @@ fn focus_current(mut self:Compiler,entry:Bytes)->Unit = {
   let root=if self.config.has_root then real_path(self.config.root) else entry_directory(self.config.file)
   if root!=self.root_dir || (self.std_dir!="" && standard_directory()!=self.std_dir) ||
      real_path(self.config.file)!=self.modules[0].path { focus_stale() }
+  if self.packages.len>0 {
+   if package_manifest(root_child(root,"slop.packages"))!=self.manifest { focus_stale() }
+   for j in 0..self.packages.len {
+    let pkg=self.packages[j]
+    let tree=package_tree(pkg.name,pkg.dir)
+    if is_directory(root_child(root,pkg.name)) || package_digest(pkg.name,pkg.dir,tree)!=pkg.digest { focus_stale() }
+   }
+  }
   let name=buffer()
   for i in 0..module_count() {
    let file=self.modules[i]
-   if i!=0 || !self.config.overlay { focus_check_file(file.path,file.disk) }
+   if file.package==0 && (i!=0 || !self.config.overlay) { focus_check_file(file.path,file.disk) }
    for j in 0..arity(file.root.raw) {
     let d=child(file.root.raw,j)
     if is_kind(d,KUse) {
-     import_path(d,name)
-     if real_path(buf_bytes(name))!=self.modules[use_target(d)].path { focus_stale() }
+     let base=import_root(d)
+     import_path(d,base,name)
+     let path=buf_bytes(name)
+     if (if base.package==0 then real_path(path) else path)!=self.modules[use_target(d)].path { focus_stale() }
     }
    }
   }

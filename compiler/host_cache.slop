@@ -33,17 +33,19 @@ fn import_graph(mut self:Compiler,dst:Buffer)->Unit = {
  focus_frame(dst,number_text(usize_max()))
  focus_frame(dst,self.root_dir)
  focus_frame(dst,self.std_dir)
+ if self.packages.len>0 { package_frames(dst) }
  focus_frame(dst,number_text(module_count()))
  for file in 0..module_count() {
   let m=self.modules[file]
-  focus_frame(dst,if m.standard then "std" else "project")
+  focus_frame(dst,if m.standard then "std" else if m.package!=0 then "package" else "project")
   focus_frame(dst,m.path)
   for i in 0..arity(m.root.raw) {
    let d=child(m.root.raw,i)
    if is_kind(d,KUse) {
-    import_path(d,path)
+    let base=import_root(d)
+    import_path(d,base,path)
     focus_frame(dst,original(d))
-    focus_frame(dst,if standard_import(d) then "std" else "project")
+    focus_frame(dst,if base.standard then "std" else if base.package!=0 then "package" else "project")
     focus_frame(dst,buf_bytes(path))
     focus_frame(dst,self.modules[use_target(d)].path)
    }

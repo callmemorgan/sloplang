@@ -17,13 +17,14 @@ fn display_symbol(in self:Compiler,name:Bytes)->Bytes = {
 
 fn module_label(in self:Compiler,file:FileId)->Bytes = {
  let m=self.modules[file.raw]
- let dir=if m.standard then self.std_dir else self.root_dir
+ let dir=module_directory(m.standard,m.package)
  let start=if dir.len==1 then 1 else dir.len+1
  let path=m.path
  let label=path[start..path.len]
  // A project symlink can land inside a local directory named std.
  // Keep its display name distinct from the selected toolchain module.
- if m.standard then join_bytes("std/",label)
+ if m.package!=0 then sentence(self.packages[m.package-1].name,"/",label)
+ else if m.standard then join_bytes("std/",label)
  else if starts_with(label,0,"std/") then join_bytes("./",label) else label
 }
 

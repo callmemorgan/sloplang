@@ -199,11 +199,24 @@ fn proof_scope(in self:Compiler,dst:Buffer,file:usize)->Unit = {
 }
 
 fn write_modules(in self:Compiler,dst:Buffer,scopes:Bool)->Unit = {
+ if self.packages.len>0 {
+  json_detail(dst,"package_manifest",root_child(self.root_dir,"slop.packages"))
+  buf_append(dst,",\"packages\":{")
+  for j in 0..self.packages.len {
+   let pkg=self.packages[j]
+   if j!=0 { buf_append(dst,",") }
+   json_string(dst,pkg.name)
+   buf_append(dst,":")
+   json_string(dst,pkg.digest)
+  }
+  buf_append(dst,"}")
+ }
  buf_append(dst,",\"modules\":[")
  for i in 0..module_count() {
   if i!=0 { buf_append(dst,",") }
   buf_append(dst,"{\"path\":")
   json_string(dst,self.modules[i].path)
+  if self.packages.len>0 { json_detail(dst,"id",module_label(FileId(i))) }
   if scopes { proof_scope(dst,i) }
   json_detail(dst,"source",node_source(i))
   buf_append(dst,"}")

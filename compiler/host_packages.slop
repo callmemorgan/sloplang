@@ -1,0 +1,189 @@
+// A package's name is its public identity. Keep physical paths in the
+// loader, separate from the names and digest shared across checkouts.
+type LocalPackage = {name:Bytes,dir:Bytes,digest:Bytes}
+
+fn package_error(in self:Compiler,name code message:Bytes)->Unit = {
+ let text=if name=="" then message else sentence(name,": ",message)
+ finish_diagnostic(begin_diagnostic("module",0,0,code,text))
+}
+
+// The walker opens the root and descendants without following links.
+// Sort by path component and prefetch only .slop files. Keep those exact
+// bytes for parsing, even if a file is replaced after the walk.
+fn package_tree(in self:Compiler,name dir:Bytes)->PathTree = {
+ if !is_directory(dir) || real_path(dir)!=dir {
+  package_error(name,"package_root","expected a package directory without symlinks")
+ }
+ scan_tree_rules(dir,32+8,1,usize_max()-1,0,"*\n!*/\n!*.slop\n")
+}
+
+fn package_digest(in self:Compiler,name dir:Bytes,files:PathTree)->Bytes = {
+ let framed=buffer()
+ let start=if dir=="/" then 1 else dir.len+1
+ for i in 0..tree_len(files) {
+  let kind=tree_kind(files,i)
+  let path=tree_path(files,i)
+  if tree_error(files,i)!=0 || (i==0 && kind!=2) || (kind!=1 && kind!=2) {
+   package_error(name,"package_source",join_bytes("cannot read package tree or found a non-regular source at ",path))
+  }
+  if kind==1 {
+   let src=tree_bytes(files,i)
+   if contains(src,0) { package_error(name,"package_source",join_bytes("NUL in package source ",path)) }
+   focus_frame(framed,path[start..path.len])
+   focus_frame(framed,src)
+  }
+ }
+ package_sha256(buf_take_bytes(framed))
+}
+
+fn print_package_digest(mut self:Compiler,path:Bytes)->Unit = {
+ self.diag_path=path
+ let mut end=path.len
+ while end>1 && path[end-1]==47 decreases end { end=end-1 }
+ let chosen=path[0..end]
+ // lstat the leaf, including when the caller added a trailing slash.
+ let mode=words(3)
+ if stat_path(chosen,mode)!=0 || word_get(mode,0)/4096%16!=4 {
+  package_error("","package_root","expected a package directory without symlinks")
+ }
+ let dir=real_path(chosen)
+ print_line(package_digest("",dir,package_tree("",dir)))
+}
+
+// One leading ../ selects the project's parent. Never normalize away
+// a later .. or a symlink in the manifest's relative path.
+fn package_directory(in self:Compiler,name path:Bytes)->Bytes = {
+ let sibling=starts_with(path,0,"../")
+ let first=if sibling then 3 else 0
+ let mut i=first
+ while i<=path.len decreases path.len+1-i {
+  let end=find_byte(path,i,47)
+  let part=path[i..end]
+  if part=="" || part=="." || part==".." || contains(part,92) {
+   package_error(name,"package_path","expected a relative path under the project or a sibling directory")
+  }
+  i=end+1
+ }
+ let base=if sibling then entry_directory(self.root_dir) else self.root_dir
+ let dir=root_child(base,path[first..path.len])
+ if under_root(dir,self.root_dir) || is_directory(root_child(self.root_dir,name)) {
+  package_error(name,"package_conflict","package conflicts with a project directory")
+ }
+ for j in 0..self.packages.len {
+  let other=self.packages[j]
+  if under_root(other.dir,dir) || under_root(dir,other.dir) {
+   package_error(name,"package_conflict",join_bytes("package overlaps ",other.name))
+  }
+ }
+ dir
+}
+
+fn check_package_roots(in self:Compiler)->Unit = if self.std_dir!="" {
+ for i in 0..self.packages.len {
+  let pkg=self.packages[i]
+  if under_root(self.std_dir,pkg.dir) || under_root(pkg.dir,self.std_dir) {
+   package_error(pkg.name,"package_conflict","package overlaps the standard library")
+  }
+ }
+}
+
+fn package_row(mut self:Compiler,row:Bytes)->Unit = {
+ let sep=" \t"
+ let split=find_any(row,0,sep)
+ let name=row[0..split]
+ let start=skip_any(row,split,sep)
+ let end=find_any(row,start,sep)
+ let hash=skip_any(row,end,sep)
+ let last=find_any(row,hash,sep)
+ let digest=row[hash..last]
+ if name=="std" || !letter(name[0]) || keyword(name) || token_end(word(name,0))!=name.len {
+  package_error(name,"package_name","expected a package identifier other than std")
+ }
+ for j in 0..self.packages.len {
+  if self.packages[j].name==name { package_error(name,"package_name","duplicate package name") }
+ }
+ if start==end || digest.len!=64 || skip_any(digest,0,"0123456789abcdef")!=64 || skip_any(row,last,sep)!=row.len {
+  package_error(name,"package_manifest","expected NAME DIRECTORY SHA256 with a lowercase hex digest")
+ }
+ let dir=package_directory(name,row[start..end])
+ let files=package_tree(name,dir)
+ let actual=package_digest(name,dir,files)
+ if actual!=digest {
+  package_error(name,"package_digest",sentence("expected SHA-256 ",digest,join_bytes(", actual ",actual)))
+ }
+ for i in 1..tree_len(files) {
+  if tree_kind(files,i)==1 {
+   map_put(self.package_files,tree_path(files,i),self.package_sources.len)
+   self.package_sources.push(tree_bytes(files,i))
+  }
+ }
+ self.packages.push(LocalPackage(name,dir,digest))
+}
+
+fn package_manifest(in self:Compiler,path:Bytes)->Bytes = {
+ let mut data=""
+ // lstat includes dangling links. Only a missing file means no manifest.
+ if stat_path(path,words(3))!=2 {
+  let file=scan_tree_limited(path,8+65536,1,usize_max()-1)
+  if tree_kind(file,0)!=1 || tree_error(file,0)!=0 {
+   package_error("","package_manifest","slop.packages must be a readable regular file, without symlinks")
+  }
+  data=tree_bytes(file,0)
+  if contains(data,0) || utf8_error(data)!=data.len {
+   package_error("","package_manifest","expected UTF-8 without NUL bytes")
+  }
+ }
+ data
+}
+
+fn load_packages(mut self:Compiler)->Unit = {
+ self.diag_path=root_child(self.root_dir,"slop.packages")
+ let data=package_manifest(self.diag_path)
+ if data!="" {
+  self.manifest=data
+  self.package_files=word_map()
+  let mut start=0
+  while start<data.len decreases data.len-start {
+   let end=find_any(data,start,"\r\n")
+   let i=skip_any(data,start," \t")
+   if i<end && data[i]!=35 { package_row(data[i..end]) }
+   start=end+1
+  }
+  check_package_roots()
+ }
+}
+
+fn package_frames(in self:Compiler,dst:Buffer)->Unit = {
+ focus_frame(dst,"slop-packages-v1")
+ focus_frame(dst,number_text(self.packages.len))
+ // A manifest maps names to locks. Reordering its lines changes neither.
+ let names=word_map()
+ for j in 0..self.packages.len { map_put(names,self.packages[j].name,j) }
+ let order=focus_order(names)
+ for i in 0..self.packages.len {
+  let pkg=self.packages[word_get(order,i)]
+  focus_frame(dst,pkg.name)
+  focus_frame(dst,pkg.digest)
+ }
+}
+
+// The entry and ordinary project files have package number zero.
+type ImportRoot = {standard:Bool,package:usize,first:usize}
+
+fn import_root(in self:Compiler,item:usize)->ImportRoot = {
+ let site=child(item,0)
+ let standard=standard_import(item)
+ // Inside a package, unqualified imports stay inside the same lock.
+ let mut package=if standard then 0 else self.modules[module_of(item)].package
+ let mut first=if standard then 1 else 0
+ if self.packages.len>0 && !standard && arity(site)>1 {
+  let name=original(child(site,0))
+  for i in 0..self.packages.len {
+   if self.packages[i].name==name {
+    package=i+1
+    first=1
+   }
+  }
+ }
+ ImportRoot(standard,package,first)
+}

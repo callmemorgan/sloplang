@@ -19,7 +19,7 @@ fn case_builtins(in self:Compiler)->CaseBuiltins = {
 
 fn check_case_request(in self:Compiler,decl:NodeId)->Unit = {
  let q=self.config.query
- if decl.raw==0 || self.modules[module_of(decl.raw)].standard {
+ if decl.raw==0 || self.modules[module_of(decl.raw)].standard || self.modules[module_of(decl.raw)].package!=0 {
   focus_error("not_editable","--add-case needs a tagged union in the project")
  }
  let tag=q.cases.variant
@@ -60,6 +60,9 @@ fn case_newline(src:Bytes,at:usize)->Bytes =
 
 fn case_change(mut self:Compiler,changes:WordMap,parent start end:usize,text added:Bytes,site:usize)->Unit = {
  let span=Span(FileId(module_of(parent)),ByteOffset(start),ByteOffset(end))
+ if self.modules[span.file.raw].package!=0 {
+  focus_error("not_editable","case previews cannot edit a locked package")
+ }
  if self.modules[span.file.raw].standard {
   focus_error("not_editable","case previews cannot edit the standard library")
  }

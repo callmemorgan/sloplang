@@ -1,5 +1,6 @@
 fn usage()->Unit = {
  err_bytes("usage: slopc [--json] [--index] [--compiler | --tree | --spans | --core] < source.slop\n")
+ err_bytes("       slopc --package-digest DIR\n")
  err_bytes("       slopc --compiler --session < framed-sources\n")
  err_bytes("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n")
  err_bytes("       slopc [--json] [--index] [--no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n")
@@ -43,6 +44,7 @@ fn read_options()->Settings = {
  let mut target=""
  let mut file=""
  let mut root_dir=""
+ let mut digest_dir=""
  let mut std_root=""
  let mut json=false
  let mut session=false
@@ -167,6 +169,9 @@ fn read_options()->Settings = {
   } else if file=="" && opt=="--file" then {
    file=option_value(i)
    i=i+1
+  } else if argc()==2 && opt=="--package-digest" then {
+   digest_dir=option_value(i)
+   i=i+1
   } else if root_dir=="" && opt=="--root" then {
    root_dir=option_value(i)
    i=i+1
@@ -237,7 +242,7 @@ fn read_options()->Settings = {
  let query=FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,
   point,edit,against,emit,added,preview,proof,proof_unit,cases)
  Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || proof_tree || added!="",spans,symbols,tree,json || session,session,overlay,
-  file,root_dir,std_root,file!="",root_dir!="",directory,stats,erase,mapped || proof_unit,proof_tree,keep_progress || proof,query)
+  file,root_dir,std_root,digest_dir,file!="",root_dir!="",directory,stats,erase,mapped || proof_unit,proof_tree,keep_progress || proof,query)
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {
@@ -343,7 +348,7 @@ fn dispatch_request(mut self:Compiler)->Unit = {
  else if self.config.module_map then mapped_program() else translate_unit()
 }
 
-fn run_request(mut self:Compiler)->Unit = {
+fn run_request(mut self:Compiler)->Unit = if self.config.digest_dir!="" then print_package_digest(self.config.digest_dir) else {
  let query=self.config.query
  let raw=self.disk_enabled && compiler_mode()
  if raw then {

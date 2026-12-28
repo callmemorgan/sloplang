@@ -365,7 +365,7 @@ verified-replay:
 	    lab.test_integer_kernel lab.test_local_witness lab.test_local_focus lab.test_proof_build \
 	    lab.test_linked_proof lab.test_linked_ranges lab.test_output_certificates lab.test_vector_certificates \
 	    lab.test_count_certificates lab.test_product_certificates lab.test_division_certificates \
-	    lab.test_parallel_certificates lab.test_module_proofs tools.test_replay_proofs
+	    lab.test_parallel_certificates lab.test_module_proofs lab.test_package_proofs tools.test_replay_proofs
 
 verified-contracts:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -453,7 +453,7 @@ tests-compiler:
 
 tests-modules:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    bootstrap.test_c_bootstrap bootstrap.test_effects bootstrap.test_callback_effects bootstrap.test_modules \
+	    bootstrap.test_c_bootstrap bootstrap.test_effects bootstrap.test_callback_effects bootstrap.test_modules bootstrap.test_packages \
 	    bootstrap.test_generic_modules bootstrap.test_library_boundaries bootstrap.test_generic_library \
 	    bootstrap.test_file_recheck bootstrap.test_recheck bootstrap.test_disk_cache \
 	    bootstrap.test_private_records bootstrap.test_vector_modules bootstrap.test_generic_parser \
