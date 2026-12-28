@@ -974,7 +974,9 @@ Slop checks 30 questions about the source and 94 about the [runtime model](../..
 
 Run `./slop check examples/contracts/effects/staged.slop`, `./slop check examples/contracts/effects/regular.slop --no-z3`, or `./slop check examples/contracts/effects/workers.slop`. Use `./slop certify FILE -o saved.proof` and `./slop build FILE --proof saved.proof -o program` to save and replay a proof.
 
-`published(path,data)` means this call installed exactly those bytes at that path, while `unpublished(path)` means the call installed nothing there (an older file may still exist). The [staged example](effects/staged.slop) finishes or cancels every file, and failed writes block publication. Because a late error can leave the complete file visible, the example returns 2 for `CreationUnknown`. Inspect the destination before retrying.
+`published(path,data)` means this call installed exactly those bytes at that path. `unpublished(path)` means the call installed nothing there, though an older file may still exist. Both predicates compare exact path bytes, so `"x"` and `"./x"` count as different paths even when they refer to the same file.
+
+The [staged example](effects/staged.slop) finishes or cancels every file, and failed writes block publication. Because a late error can leave the complete file visible, the example returns 2 for `CreationUnknown`. Inspect the destination before retrying.
 
 `read_bytes(path,data)` records a successful read of a pinned regular file. The limit is capped at half the largest `usize`. The [reader](effects/regular.slop) checks one byte past that limit and returns no partial data on a size, read, or close error.
 

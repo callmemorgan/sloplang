@@ -733,6 +733,10 @@ def loop_guesses(proof, at, changed, slots):
         if low != previous:
             guesses.append(lambda s, f=flag, n=length, l=low, p=previous: proof.ops.Or(
                 s[f][1] % 2 == 1, n-s[l][1] < s[p][1]))
+            # Clang can save the negated measure (old index minus length).
+            # Adding the length back recovers the old index modulo 2**64.
+            guesses.append(lambda s, f=flag, n=length, l=low, p=previous: proof.ops.Or(
+                s[f][1] % 2 == 1, (s[p][1]+n) % (1 << 64) < s[l][1]))
     for flag, high, low, previous in itertools.product(one, sizes, zero, zero):
         if low != previous:
             guesses.append(lambda s, f=flag, h=high, l=low, p=previous: proof.ops.Or(

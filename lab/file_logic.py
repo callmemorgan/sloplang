@@ -28,6 +28,8 @@ def assumptions(used):
     yield ("Assumes stable paths and contents, private temporary names, no concurrent external changes, "
            "accurate byte counts, and positive errno values that fit in 31 bits.")
     if "create_new" in used:
+        yield ('published(path,data) and unpublished(path) compare exact path bytes. They treat "x" and "./x" '
+               'as different paths, even when both refer to the same file.')
         yield ("Assumes exclusive staging and atomic no-replace rename in the same directory. Only EIO, EINTR, "
                "or a late directory close error can hide publication, and CreationUnknown allows either outcome.")
         yield ("Cancellation may leave a temporary file behind. Publication does not call fsync or promise "

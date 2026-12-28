@@ -718,8 +718,8 @@ class Program:
         self.check_slots = set()
         if deployed:
             # A public contract must restrict every writable parameter.
-            # A single result without streams is covered by the ordinary
-            # vacuity check. A Focus proof can still study a partial spec.
+            # The ordinary vacuity check covers a single result unless
+            # the contract also constrains a stream or file event.
             required = {f.symbol for f in self.functions.values()
                         if (f.public or f.symbol == "main") and f.output_slots}
             self.check_slots = {name for name in required if len(self.functions[name].output_slots) > 1}
@@ -1536,7 +1536,7 @@ class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, Contr
     def check_output_coverage(self, possible, contract, actual, exits):
         f = self.fn
         writes = self.program.output.writes[f.symbol]
-        if not self.streams and f.symbol not in self.program.check_slots:
+        if not self.streams and "#files" not in possible and f.symbol not in self.program.check_slots:
             return
 
         counted = any(definitions.uses(self.program, c) for c in (*f.pre, *f.post))

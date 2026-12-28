@@ -83,6 +83,26 @@ fn main()->usize !{}
             self.assertEqual(json.loads(result.stderr)["code"], "package_digest")
             self.assertEqual(exe.read_bytes(), previous)
 
+    def test_certified_wasm_rejects_sibling_and_vendored_packages(self):
+        (self.b / "pkg").rename(self.b / "proj/vendor")
+        (self.b / "proj/slop.packages").write_text(f"math vendor {self.digest}\n")
+        output = self.work / "answer.wasm"
+        env = dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable)
+        for checkout in (self.a, self.b):
+            with self.subTest(checkout=checkout):
+                source = checkout / "proj/answer.slop"
+                source.write_text("""use math.calc.{add_one}
+pub fn answer()->u8 !{} ensures out==42 = add_one(41)
+""")
+                cmd = [ROOT / "slop", "wasm", source, "--library", "answer", "--certified", "--no-z3",
+                       "--json", "-o", output]
+                result = subprocess.run(cmd, env=env, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                issue = json.loads(result.stderr)
+                self.assertEqual(issue["code"], "bundle_packages", issue)
+                self.assertIn("slop.packages", issue["message"])
+                self.assertFalse(output.exists())
+
     def test_one_byte_change_blocks_build_and_replay_even_after_relocking(self):
         self.check(self.a, output=self.proof)
         for name in ("calc.slop", "spare.slop"):

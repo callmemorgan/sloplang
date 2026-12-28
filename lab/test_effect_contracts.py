@@ -26,13 +26,16 @@ class EffectProofs(unittest.TestCase):
         self.assertEqual(run.returncode, status, run.stderr)
         return run
 
-    def check(self, source, code=None):
+    def check(self, source, code=None, **fields):
         self.source.write_text(source)
         for route in ROUTES:
             with self.subTest(route=route):
                 result = self.call("check", self.source, "--json", *route, status=int(bool(code)))
                 if code:
-                    self.assertEqual(json.loads(result.stderr)["code"], code, result.stderr)
+                    issue = json.loads(result.stderr)
+                    self.assertEqual(issue["code"], code, issue)
+                    for key, value in fields.items():
+                        self.assertEqual(issue[key], value, issue)
                 else:
                     report = json.loads(result.stdout)
                     self.assertTrue(report["effect_proof"]["assumptions"])
@@ -98,7 +101,8 @@ class EffectProofs(unittest.TestCase):
                 self.assertEqual(changed.exception.fields["code"], "effect_model")
 
     def test_machine_and_human_reports_name_the_trust_boundary(self):
-        for path, words in (("staged", ("no-replace", "CreationUnknown", "fsync")),
+        for path, words in (("staged", ("no-replace", "CreationUnknown", "fsync", "published(path,data)",
+                                        "unpublished(path)", "exact path bytes", '"x" and "./x"')),
                             ("regular", ("no-follow", "device and inode", "EOF")),
                             ("workers", ("child processes", "IPC socket", "acknowledgement"))):
             source = EXAMPLES/(path+".slop")
@@ -148,6 +152,10 @@ class EffectProofs(unittest.TestCase):
                     ("Ok=>0", "Ok=>1", "postcondition"),
                     ("match cancel_new(file) { Ok=>1, Err(c)=>1 }", "1", "unclosed_file"))
 
+    def test_publication_matches_the_exact_path_bytes(self):
+        self.check(STAGED.replace("= match create_new", '  ensures unpublished("./note.txt")\n= match create_new'))
+        self.check(STAGED.replace('published("note.txt",', 'published("./note.txt",'), "postcondition")
+
     def test_cancellation_and_propagated_create_error_never_publish(self):
         source = """use std.fs.{create_new,cancel_new}
 use std.io.{FileError}
@@ -167,6 +175,9 @@ fn main()->usize
         self.execute()
         self.assertFalse((self.work/"discard").exists())
         self.assertFalse(list(self.work.glob(".slop-out-*")))
+        for clause in ("", 'ensures out<=1 || unpublished("discard")'):
+            with self.subTest(clause=clause):
+                self.check(source.replace("ensures out<=1", clause), "vacuous_postcondition", output="out")
 
     def test_ordered_appends_and_sticky_write_error(self):
         source = STAGED.replace('Ok(file)=>match write_chunk(file,"hello', '''Ok(file)=>{
@@ -249,6 +260,12 @@ void slop_crew_trace(const char *event, size_t id, size_t worker, const void *da
           Some(a)=>{ return Ok(2) }, None=>{ return Err(Closed) }
         }"""
         self.check("use std.option.{Option}\n"+WORKERS.replace(uncertain, lost), "worker_unconfirmed")
+
+    def test_worker_failure_must_exit_with_a_nonzero_status_byte(self):
+        for status in (256, 512, 257):
+            with self.subTest(status=status):
+                source = WORKERS.replace("out==1", f"out=={status}").replace("Err(e)=>1", f"Err(e)=>{status}")
+                self.check(source, None if status == 257 else "worker_unconfirmed")
 
     def test_timeout_or_missing_receipt_must_report_failure(self):
         source = WORKERS.replace("wait,size", "wait_for,size").replace("wait(team)", "wait_for(team,100)")

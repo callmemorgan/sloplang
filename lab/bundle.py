@@ -340,6 +340,9 @@ def graph(raw):
 
 def collect(program, root, std_root):
     """Name each checked module as an import would. The compiler has resolved every path."""
+    # The bundle has no package identities, even for packages under root.
+    if "packages" in program.data:
+        refuse("certified bundles do not yet support imports from slop.packages", "bundle_packages")
     root, std_root = Path(root).resolve(), Path(std_root).resolve()
     modules = []
     for path, source in zip(map(Path, program.paths), program.sources, strict=True):

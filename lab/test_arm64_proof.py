@@ -77,7 +77,9 @@ def image(*, helpers=None, **functions):
         trie.append(len(children))
         pending = []
         for child in children.values():
-            prefix = os.path.commonprefix(child)
+            prefix = child[0]
+            while not all(key.startswith(prefix) for key in child):
+                prefix = prefix[:-1]
             trie.extend(prefix+b"\0")
             pending.append((len(trie), {key[len(prefix):]: group[key] for key in child}))
             trie.append(0)
@@ -268,6 +270,27 @@ class AppleImages(unittest.TestCase):
         profile = spec(self.source, "match_at", "blanks")
         rows = arm.validate(image(match_at=match, blanks=blanks), profile)["functions"]
         self.assertEqual([row["reads"] for row in rows], [2, 1])
+
+    def test_clang_17_negated_progress_measure(self):
+        from lab.test_wasm_loops import SETS
+        self.source.write_text(SETS)
+        # Clang 17 -Oz for arm64-apple-macos15 saves i-len in x12.
+        # After the first iteration, (x12+len) must be below the new i.
+        blanks = (0xab01001f, 0x54000382, 0xaa0003e8, 0xd280000c, 0xd2800000, 0x52800029,
+                  0xd284c00a, 0xf2c0002a, 0x5280002d, 0xeb01000b, 0x54000220, 0x3860690e,
+                  0x710081df, 0x9ace212e, 0x8a0a01ce, 0xfa4099c4, 0x54000180, 0x8b01018c,
+                  0xeb00019f, 0x1a9f27ec, 0x2a0c01ac, 0x3600010c, 0xb1000400, 0x540000c2,
+                  0x5280000d, 0xaa0b03ec, 0x17ffffef, 0xaa0103e0, RET, TRAP)
+        raw = image(blanks=blanks)
+        for local in (True, False):
+            profile = spec(self.source, "blanks", local=local)
+            row, = arm.validate(raw, profile)["functions"]
+            self.assertEqual((row["loops"], row["reads"], row["result_check"]), (1, 1, "unique_contract"))
+            # Clear the first-iteration flag, stop incrementing i, or drop tab from the mask.
+            for index, bit in ((8, 5), (22, 10), (6, 14)):
+                with self.subTest(local=local, index=index):
+                    bad = altered(raw, START+4*index, words(blanks[index] ^ (1 << bit)))
+                    self.failure("code_loop", arm.validate, bad, profile)
 
     def test_addresses_bounds_and_even_discarded_loads(self):
         for local in (True, False):

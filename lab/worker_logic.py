@@ -293,7 +293,8 @@ class Fold:
             if self.completed is None:
                 c.unsupported(c.fn.body, "an indirect worker fold")
             complete = ops.And(self.completed, *accepted)
-            success = after["out"] == 0
+            # finish_program returns only the low byte to the caller.
+            success = after["out"] % 256 == 0
             if "stdout" in c.streams:
                 success = ops.Or(success, after["stdout"].length > 0)
             c.prove(ops.Implies(ops.And(exits, success), complete), c.fn.body,
