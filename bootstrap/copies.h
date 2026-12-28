@@ -160,10 +160,8 @@ static inline bool slop_run_copies(size_t count, Buffer out, Words ends,
     }
     if (ok && count > SIZE_MAX - ends->len) ok = false;
     if (ok) {
-        if (total > out->cap - out->len)
-            out->data = slop_grow_array(out->data, &out->cap, out->len + total, sizeof *out->data);
-        if (count > ends->cap - ends->len)
-            ends->data = slop_grow_array(ends->data, &ends->cap, ends->len + count, sizeof *ends->data);
+        if (total > out->cap - out->len) slop_grow_buffer(out, out->len + total);
+        if (count > ends->cap - ends->len) slop_grow_words(ends, ends->len + count);
         for (size_t i = 0; i < count; ++i) {
             size_t size = copies[i].len - sizeof(uint64_t);
             if (size) memcpy(out->data + out->len, copies[i].data + sizeof(uint64_t), size);

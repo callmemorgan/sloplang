@@ -23,7 +23,7 @@ RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
 SHARING = ROOT / "bootstrap/sharing.h"
 DESCRIPTORS = ROOT / "bootstrap/descriptors.h"
-ASSERT_HELPERS = "15c31952038ea01b0eea87d3b4ac8022f1e7b5632bb285051dfe0c8dafe3b687"
+ASSERT_HELPERS = "2ff89daf38bae0daffaba4a601f1e7244db6d9779fe323dec5a6085ce4fc650c"
 WORD_HELPERS = "fe75a211daa4254e5eca2c52e71160adb9e5be54c3e5401514ad3d31426ca89f"
 SHARING_HELPERS = "2b7dc0a8374c1158fea941ecfdeeab4e986af8570d2c1d9e681343d10b587cbe"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
@@ -57,11 +57,13 @@ def assertion_digest(core, search, runtime):
     alias = reviewed_section(core, b"#define sl_core_require", b"\n")
     wrapper = reviewed_section(core, b"SL_LOCAL void sl_assert(bool v_ok, Bytes v_message) {")
     guard = reviewed_section(search, b"static inline void slop_require_bytes(")
+    failure = reviewed_section(search, b"static _Noreturn void slop_fail_bytes(")
     # Both the full message and the allocation-free fallback must stop.
     runtime = runtime.replace(b"\r\n", b"\n")
+    trap = reviewed_section(runtime, b"static inline _Noreturn void slop_fail_check(")
     stop = reviewed_section(runtime, b"static _Noreturn void slop_stop(")
     fallback = reviewed_section(runtime, b"static _Noreturn void slop_fail_check(")
-    return sha256(b"\0".join((alias, wrapper, guard, stop, fallback))).hexdigest()
+    return sha256(b"\0".join((alias, wrapper, guard, failure, trap, stop, fallback))).hexdigest()
 
 
 def check_words():

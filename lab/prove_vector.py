@@ -13,7 +13,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "4ead3db70fb83e9f920e615a5aa089d500c0cb99635f24daee06f0f247adf0cc"
+HELPERS = "e237b6a694855692118664418a146eddd1c8534505f7fea941591611163c56b4"
 
 
 def source_digest():
@@ -33,6 +33,12 @@ def source_digest():
     code += function("collections.h", b"static inline Bytes slop_copy_bytes_in(")
     code += function("collections.h", b"static inline Bytes slop_copy_bytes(")
     code += function("collections.h", b"static void *slop_grow_array(")
+    # Each grower gives the allocator a local capacity and copies it back
+    # on success. Include the callers that choose the size and element width.
+    for name in ("slop_grow_buffer", "sl_buf_push", "sl_buf_append", "slop_grow_words",
+                 "sl_word_push", "sl_text_set"):
+        code += function("collections.h", b"static inline void " + name.encode() + b"(")
+    code += function("copies.h", b"static inline bool slop_run_copies(")
     for signature in (b"static inline void *slop_zero_array(", b"static inline Words sl_words(",
                       b"static inline Strings sl_strings(", b"static inline Buffer slop_buffer_in(",
                       b"static inline WordMap slop_word_map_in("):
@@ -177,6 +183,23 @@ def transfers(bits, evidence=None):
     return p.goals
 
 
+def bulk_growth(bits):
+    """Reservations for copies and indexed strings are outside Vec certificates."""
+    ops, p = model("vector", "QF_LIA", None)
+    maximum = 2**bits - 1
+    length, cap, slots, extra = ops.Ints("length cap slots extra")
+    requested = length + extra
+    valid = ops.And(0 <= length, length <= cap, cap <= slots, slots <= maximum // 2,
+                    0 <= extra, extra <= maximum - length)
+    grown = growth(ops, cap, requested, slots)
+    p.prove("a successful bulk growth covers the requested slots",
+            ops.And(valid, cap < requested, grown <= slots),
+            ops.And(cap < grown, requested <= grown, grown <= maximum // 2))
+    p.prove("a reservation can reuse exactly the remaining space", valid,
+            (extra <= cap - length) == (requested <= cap))
+    return p.goals
+
+
 def check_width(bits, evidence=None):
     ops, p = model("vector", "QF_LIA", evidence)
     maximum = 2**bits - 1
@@ -262,6 +285,7 @@ def verify():
     return {
         "proved": "Vec storage arithmetic model", "runtime_helpers_sha256": HELPERS,
         "byte_goals": byte_arithmetic(), "range_goals": range_arithmetic(),
+        "bulk_goals": {bits: bulk_growth(bits) for bits in (32, 64)},
         "transfer_goals": {bits: transfers(bits) for bits in (32, 64)},
         "checks": {bits: check_width(bits) for bits in (32, 64)},
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_LIA", "QF_NIA"], **OPTIONS},

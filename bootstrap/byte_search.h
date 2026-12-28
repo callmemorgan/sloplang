@@ -243,12 +243,14 @@ static inline size_t sl_usize_max(void) { return SIZE_MAX; }
 // Report the exact message, including bytes past the first 255 and any
 // embedded NUL. One fwrite keeps the line whole when several workers fail.
 // Without memory for the line, fall back to a bounded C-string copy.
-static inline void slop_require_bytes(bool condition, Bytes message) {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((cold, noinline))
+#endif
+static _Noreturn void slop_fail_bytes(Bytes message) {
 #if defined(SLOP_WASM_STANDALONE) || defined(SLOP_VERIFIED_LIBRARY) || defined(SLOP_VERIFIED_COMMAND)
     (void)message;
-    require(condition, "assertion failed");
+    slop_fail_check("assertion failed");
 #else
-    if (condition) return;
     slop_parent_only();
     size_t head = strlen(slop_failure_prefix);
     size_t n = message.len <= SIZE_MAX - head - 1 ? head + message.len + 1 : 0;
@@ -271,6 +273,10 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
     text[n] = 0;
     slop_fail_check(text);
 #endif
+}
+
+static inline void slop_require_bytes(bool condition, Bytes message) {
+    if (!condition) slop_fail_bytes(message);
 }
 
 #include "core.h"

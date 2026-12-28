@@ -184,6 +184,7 @@ class DecimalProof(CompilerEdits, unittest.TestCase):
         for old, new, reason in (
             (b"i < s.len", b"i <= s.len", "changed runtime helpers"),
             (b"b->len = end", b"b->len = 0", "changed buffer helpers"),
+            (b"b->cap = cap;", b"b->cap = need;", "changed buffer helpers"),
             (b"b->data + b->len, text.data", b"b->data, text.data", "changed buffer helpers"),
             (b"realloc(data, n * width)", b"realloc(data, n)", "changed buffer helpers"),
         ):

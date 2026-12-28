@@ -43,7 +43,9 @@ static inline void slop_vec_reserve(ByteVec *v, size_t need) {
 #ifdef SLOP_VEC_TRACE
     bool fresh = !v->data && !v->internal;
 #endif
-    v->data = slop_grow_array(v->data, &v->cap, need, 1);
+    size_t cap = v->cap;
+    v->data = slop_grow_array(v->data, &cap, need, 1);
+    v->cap = cap;
 #ifdef SLOP_VEC_TRACE
     if (fresh) fputs("vec alloc\n", stderr);
 #endif

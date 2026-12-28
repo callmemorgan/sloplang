@@ -433,11 +433,11 @@ def experiments(name, folder):
                 # Compilers turn an endless call at the end of a function into a loop. This guard only sees calls.
                 flags = "-DSLOP_RECURSION_BY_STACK", "-fno-optimize-sibling-calls"
                 made[f"{label}, recursion by stack"] = build(with_cc(program, folder / f"stack-{label}", *flags))
-        # Clang keeps a whole vector in memory once another function gets the address of its capacity.
-        local = {"vector.h": [(r"(owner->data = slop_grow_array\(owner->data, )&owner->cap(, end, width\);)",
-                               r"size_t cap = owner->cap; \1&cap\2 owner->cap = cap;")]}
-        changed = edited_runtime(folder / f"slop{len(made)}", folder / "slop-proved.c", local)
-        made["slop-proved-clang, capacity in a local"] = build(clang(*changed))
+        # Compare the local capacity with the old call that exposed the owner's address.
+        field = {"vector.h": [(r"size_t cap = owner->cap;\n +(owner->data = slop_grow_array\(owner->data, )"
+                               r"&cap(, add\(owner->len, 1\), width\);)\n +owner->cap = cap;", r"\1&owner->cap\2")]}
+        changed = edited_runtime(folder / f"slop{len(made)}", folder / "slop-proved.c", field)
+        made["slop-proved-clang, capacity by address"] = build(clang(*changed))
     return made
 
 

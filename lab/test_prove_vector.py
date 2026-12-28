@@ -31,6 +31,7 @@ class VectorProof(unittest.TestCase):
             self.assertIn("pop reads the last live element", result["goals"])
             self.assertIn("nested slice lies in the original interval", result["goals"])
             self.assertIn("byte extension has room for the complete suffix", result["goals"])
+            self.assertIn("a successful bulk growth covers the requested slots", report["bulk_goals"][bits])
             self.assertIn("a snapshot fits its arena block and header", result["goals"])
 
     def test_broken_helpers_have_counterexamples(self):
@@ -81,6 +82,11 @@ class VectorProof(unittest.TestCase):
             ("byte_vec.h", b"v->len = end;", b"v->len = end+1;"),
             ("collections.h", b"cap <= PTRDIFF_MAX - sizeof *b", b"cap <= PTRDIFF_MAX"),
             ("vector.h", b"owner->cap = v.cap", b"owner->cap = v.len"),
+            ("vector.h", b"owner->cap = cap;", b"owner->cap = owner->len;"),
+            ("byte_vec.h", b"v->cap = cap;", b"v->cap = need;"),
+            ("collections.h", b"v->cap = cap;", b"v->cap = need;"),
+            ("collections.h", b"i = t->cap; i < cap", b"i = t->cap; i <= cap"),
+            ("copies.h", b"slop_grow_words(ends, ends->len + count)", b"slop_grow_words(ends, count)"),
             ("vector.h", b"index < len", b"index <= len"),
             ("vector.h", b"owner->len * width", b"end * width"),
             ("vector.h", b"--owner->len", b"owner->len--"),

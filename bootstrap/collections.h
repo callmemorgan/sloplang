@@ -223,6 +223,7 @@ static inline void slop_scratch_leave(void) {
 
 // Reallocation is reserved for private arrays. No Bytes value can point into
 // them. If realloc fails the previous allocation still belongs to the handle.
+// Pass a local copy of the capacity so Clang can keep the owner in registers.
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline, cold))
 #endif
@@ -284,9 +285,14 @@ static inline Buffer slop_buffer_in(SlopArena *arena) {
 
 static inline Buffer sl_buffer(void) { return slop_buffer_in(slop_current_arena); }
 
+static inline void slop_grow_buffer(Buffer b, size_t need) {
+    size_t cap = b->cap;
+    b->data = slop_grow_array(b->data, &cap, need, 1);
+    b->cap = cap;
+}
+
 static inline void sl_buf_push(Buffer b, uint8_t c) {
-    if (b->len == b->cap)
-        b->data = slop_grow_array(b->data, &b->cap, add(b->len, 1), 1);
+    if (b->len == b->cap) slop_grow_buffer(b, add(b->len, 1));
     b->data[b->len++] = c;
 }
 
@@ -298,7 +304,7 @@ static inline void sl_buf_truncate(Buffer b, size_t n) {
 static inline void sl_buf_append(Buffer b, Bytes text) {
     if (!text.len) return;
     size_t end = add(b->len, text.len);
-    if (end > b->cap) b->data = slop_grow_array(b->data, &b->cap, end, 1);
+    if (end > b->cap) slop_grow_buffer(b, end);
     memcpy(b->data + b->len, text.data, text.len);
     b->len = end;
 }
@@ -345,9 +351,14 @@ static inline void sl_word_set(Words v, size_t i, size_t value) {
     ((SlWord *)v->data)[i].value = value;
 }
 
+static inline void slop_grow_words(Words v, size_t need) {
+    size_t cap = v->cap;
+    v->data = slop_grow_array(v->data, &cap, need, sizeof *v->data);
+    v->cap = cap;
+}
+
 static inline void sl_word_push(Words v, size_t value) {
-    if (v->len == v->cap)
-        v->data = slop_grow_array(v->data, &v->cap, add(v->len, 1), sizeof *v->data);
+    if (v->len == v->cap) slop_grow_words(v, add(v->len, 1));
     v->data[v->len++] = value;
 }
 
@@ -415,9 +426,10 @@ static inline void sl_text_set(Strings t, size_t index, Bytes text) {
     if (index >= t->cap) {
         // Missing slots already read as empty, including at SIZE_MAX.
         if (!text.len) return;
-        size_t first = t->cap;
-        t->slots = slop_grow_array(t->slots, &t->cap, add(index, 1), sizeof *t->slots);
-        for (size_t i = first; i < t->cap; ++i) t->slots[i] = (SlopText){0};
+        size_t cap = t->cap;
+        t->slots = slop_grow_array(t->slots, &cap, add(index, 1), sizeof *t->slots);
+        for (size_t i = t->cap; i < cap; ++i) t->slots[i] = (SlopText){0};
+        t->cap = cap;
     }
     SlopText *slot = &t->slots[index];
     if (!text.len) {

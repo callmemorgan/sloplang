@@ -13,9 +13,9 @@ else:
 CHUNK = 256 * 1024
 WORKERS = 32
 ROOT = Path(__file__).resolve().parents[1]
-# The visitor reads a wide context through the same const pointer the pool
-# keeps until all workers join. Partitioning and publication are unchanged.
-MODEL = "d5e2d82c2e725bedcbfcdfd8d7eacc950de1ae0c6ac92ce88e6994b44cf1af11"
+# slop_require_bytes branches to slop_fail_bytes only on failure. Both
+# diagnostic paths still wait once before reporting and never resume.
+MODEL = "bdbf9137553bde29dba508b1048687ef67477cdbb65f6d3df4336ff226a2ef7f"
 
 
 def source_digest():

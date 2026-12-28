@@ -316,6 +316,13 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
         changed = core.replace(b"sl_core_require(v_ok,", b"sl_core_require(true,")
         runtime = (ts_heap.ROOT/"bootstrap/runtime.h").read_bytes()
         self.assertNotEqual(ts_heap.assertion_digest(changed, search, runtime), ts_heap.ASSERT_HELPERS)
+        for old, new in ((b"if (!condition) slop_fail_bytes(message);", b"if (condition) slop_fail_bytes(message);"),
+                         (b"slop_fail_check(text);", b"return;"),
+                         (b"slop_stop();", b"return;")):
+            with self.subTest(old=old):
+                self.assertEqual(search.count(old), 1)
+                self.assertNotEqual(ts_heap.assertion_digest(core, search.replace(old, new), runtime),
+                                    ts_heap.ASSERT_HELPERS)
         changed = runtime.replace(b"if (!slop_workers_active) exit(2);", b"if (!slop_workers_active) return;")
         self.assertNotEqual(ts_heap.assertion_digest(core, search, changed), ts_heap.ASSERT_HELPERS)
 

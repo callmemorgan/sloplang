@@ -14,7 +14,7 @@ from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 # Reviewed definitions of Bytes, checked arithmetic, indexing and slicing,
 # followed by a separate digest for the output buffer. These detect drift only.
 HELPERS = "d84b83bcfca201b2cd98b88381753dd745c6d9d8248a53917c7149757be3933d"
-BUFFER = "1aa1e753dde9ff2de45cd0fb1081b4def4e0974e18ee01f69d9c8cd9ed5b1fe3"
+BUFFER = "289d0bbe72dcd73fc368bf3cdd60cdafd31a73fb19b9e026b34b8001739cb880"
 
 
 def check_runtime():
@@ -25,6 +25,7 @@ def check_runtime():
     collections = (ROOT / "bootstrap/collections.h").read_bytes().replace(b"\r\n", b"\n")
     writer = (scan.reviewed_section(collections, b"typedef struct SlBuffer", b"} *Buffer;")
               + scan.reviewed_section(collections, b"static void *slop_grow_array(")
+              + scan.reviewed_section(collections, b"static inline void slop_grow_buffer(")
               + scan.reviewed_section(collections, b"static inline void sl_buf_append("))
     if sha256(writer).hexdigest() != BUFFER:
         raise ValueError("review changed buffer helpers")

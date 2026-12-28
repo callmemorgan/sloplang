@@ -128,7 +128,9 @@ static inline void slop_vec_append(SlopVec *owner, const void *value, size_t wid
 #ifdef SLOP_VEC_TRACE
         bool fresh = !owner->data;
 #endif
-        owner->data = slop_grow_array(owner->data, &owner->cap, add(owner->len, 1), width);
+        size_t cap = owner->cap;
+        owner->data = slop_grow_array(owner->data, &cap, add(owner->len, 1), width);
+        owner->cap = cap;
 #ifdef SLOP_VEC_TRACE
         if (fresh) fputs("vec alloc\n", stderr);
 #endif

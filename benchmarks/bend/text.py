@@ -5,7 +5,7 @@
   stdin       What happens with a lot of input, a socket or a closed standard input?
   law         Where one chunk of the input ends can't change the CSV sum. Both languages prove it.
   cliffs      Two small edits that change what Bend's CSV sum costs, but not its answers.
-  assertions  What would the kernels gain if Slop kept the failing path of an assertion out of line?
+  assertions  What do the kernels gain by keeping assertion failures out of line?
 
 A program in text/ reads the same input, prints the same answer and has the same
 exit status as Slop's kernel.slop. The Python models in benchmarks/kernels check
@@ -401,42 +401,44 @@ def cliffs():
 
 
 def assertions():
-    """Build all kernels, and those that read numbers without parse_nums, with GCC and two versions of one runtime header.
-
-    One is today's, and the other has a cold function for the failure.
-    """
+    """Compare today's cold failure path with the old inline version on the same kernels."""
     files = {name: KERNELS / name / "kernel.slop" for name in names()}
     files |= {f"{file.stem}, before parse_nums": file for file in sorted((KERNELS / "before").glob("*.slop"))}
-    for kind in ("today", "cold"):
+    kinds = ("inline", "cold")
+    for kind in kinds:
         (WORK / kind).mkdir()
         for header in (ROOT / "bootstrap").glob("*.h"):
             shutil.copy(header, WORK / kind)
-    header = WORK / "cold/byte_search.h"
-    before, found, after = header.read_text().partition(ASSERTION)
-    body, end, after = after.partition("\n}\n")
-    body = edit(edit(body, "require(condition,", "require(false,"), "    if (condition) return;\n", "")
-    cold = "__attribute__((cold, noinline)) static void slop_fail_bytes(Bytes message) {\n"
-    header.write_text(before + cold + body + end + found + "    if (!condition) slop_fail_bytes(message);\n}\n" + after)
+    header = WORK / "inline/byte_search.h"
+    cold = ("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((cold, noinline))\n#endif\n"
+            "static _Noreturn void slop_fail_bytes(Bytes message) {\n")
+    source = edit(header.read_text(), ASSERTION + "    if (!condition) slop_fail_bytes(message);\n}\n\n", "")
+    source = edit(source, cold, ASSERTION)
+    header.write_text(edit(source, '    slop_fail_check("assertion failed");\n#else\n',
+                           '    require(condition, "assertion failed");\n#else\n    if (condition) return;\n'))
 
     def compiled(name):
         code = subprocess.run([compiler_path(), "--no-verify", "--file", files[name]], check=True, capture_output=True).stdout
-        for kind in ("today", "cold"):
+        for kind in kinds:
             subprocess.run(["cc", "-std=c11", "-O2", "-ftree-vectorize", "-pthread", "-I", WORK / kind, "-x", "c", "-", "-lm",
                             "-o", WORK / f"{name}-{kind}"], input=code, check=True)
 
     with ThreadPoolExecutor(JOBS) as pool:
         list(pool.map(compiled, files))
-    rows = {}
+    instructions, cycles = {}, {}
     for name in files:
         kernel, file = name.partition(",")[0], WORK / f"{name}.input"
         spec = cases(kernel)
         file.write_bytes(spec.workload(Random(f"{kernel} workload")))
         text, status = spec.model(file.read_bytes())
-        for kind in ("today", "cold"):
+        for kind in kinds:
             if answer([WORK / f"{name}-{kind}"], file.read_bytes()) != (text.encode(), status, b""):
                 raise ValueError(f"{name} is wrong with {kind} assertions")
-        rows[name] = {kind: round(least([WORK / f"{name}-{kind}"], file)[0] / 1e6, 2) for kind in ("today", "cold")}
-    return {"assertions": {"unit": "million instructions of the whole process", **rows}}
+        measured = {kind: least([WORK / f"{name}-{kind}"], file) for kind in kinds}
+        instructions[name] = {kind: round(counts[0] / 1e6, 2) for kind, counts in measured.items()}
+        cycles[name] = {kind: round(counts[1] / 1e6, 2) for kind, counts in measured.items()}
+    return {"assertions": {"unit": "million instructions of the whole process", **instructions},
+            "assertion cycles": {"unit": "million cycles of the whole process", **cycles}}
 
 
 PARTS = {"programs": programs, "control": control, "stdin": stdin, "law": law, "cliffs": cliffs, "assertions": assertions}
@@ -478,7 +480,7 @@ def show(data):
         for name, side, row in rows:
             print(f"{name:15}{side:12}{row['instructions']:10.2f}{row['cycles']:8.1f}{row['peak_kib']:10}{row.get('peak_kib_8_mib', '-'):>8}"
                   f"{row.get('whole', ''):>8}{row.get('kernel', ''):>8}")
-    for part in ("tokens", "stdin effect", "control", "stdin", "law", "cliffs", "assertions"):
+    for part in ("tokens", "stdin effect", "control", "stdin", "law", "cliffs", "assertions", "assertion cycles"):
         for name, row in data.get(part, {}).items():
             print(f"{part}, {name}: {row}")
 
