@@ -28,6 +28,8 @@ def wrappers(code, spec):
         # Keep the trap-only runtime and the same checked Slop definitions.
         code = code.replace(b'#include "integers.h"\n', b'#undef SLOP_VERIFIED_LIBRARY\n'
                             b'#include "integers.h"\n#define SLOP_VERIFIED_LIBRARY 1\n')
+        from lab import arm64_proof
+        return arm64_proof.wrappers(native_proof.inline_functions(code), spec)
     lines = []
     for name, fn in spec.exports.items():
         inputs, (width,) = spec.signature(name)
@@ -73,7 +75,11 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
 
     if not native_proof.supported(report["usize_bits"]):
         raise verified.Failure("code_profile", "native libraries require Linux x86-64 or macOS arm64")
-    spec = codeproof.library_profile(program, names)
+    if native_proof.apple_arm64():
+        from lab import arm64_proof
+        spec = arm64_proof.library_profile(program, names)
+    else:
+        spec = codeproof.library_profile(program, names)
     report["artifact"] = "shared_library"
     if recheck is not None:
         del report["c_sha256"]

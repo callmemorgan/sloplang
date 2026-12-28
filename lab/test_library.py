@@ -189,6 +189,7 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
 
     def test_nonpublic_exports_and_unsupported_boundaries(self):
         for source in (FILTER.replace("pub ", ""), FILTER.replace("ensures", "requires code>0 ensures"),
+                       "pub fn selected(in data:[u16])->usize ensures out==data.len = data.len" if native_proof.apple_arm64() else
                        "pub fn selected(data:Bytes)->usize ensures out==data.len = data.len",
                        "pub fn selected(a b c d e f g:u8)->u8 ensures out==g = g",
                        'pub fn selected(n:u8)->u8 ensures stdout=="x" ensures out==n = {print_bytes("x")\n n}'):

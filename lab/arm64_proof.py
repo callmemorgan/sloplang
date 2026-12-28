@@ -1,16 +1,126 @@
-"""Check register-only AArch64 leaf functions under the macOS calling convention."""
+"""Check AArch64 functions under the macOS calling convention."""
 
 from copy import copy
+import itertools
 import struct
 
-from . import codeproof, machine_words, macho_library
+from . import arm64_flow as flow, codeproof, machine_words, macho_library, wasm_loops
 from .contracts import Rejected, solver_problem, truncating_division
+from .focus_proof import Failure
+from .wasm_binary import Invalid
 from .x86_proof import logical, product, signed
 
 
-RET = 0xd65f03c0  # ret x30
-MAX_STEPS = 128
-MAX_VISITS = 1024
+RET = flow.RET
+
+
+class Profile(codeproof.Profile):
+    def signature(self, name):
+        _, results = super().signature(name)
+        native = []
+        for _, ty, mode in self.exports[name].params:
+            if codeproof.linked_slice(ty, mode):
+                native.extend((64, 64))
+            else:
+                native.append(max(32, self.width(ty)))
+        return tuple(native), results
+
+
+def library_profile(program, names):
+    # Share the eligibility checks for loops and byte slices. Keep the
+    # established native boundary for functions with only scalar arguments.
+    spec = codeproof.library_profile(program, names, wasm=True)
+    profile = Profile(program, None, spec.exports)
+    for name, fn in spec.exports.items():
+        slices = any(codeproof.linked_slice(ty, mode) for _, ty, mode in fn.params)
+        if not slices and fn.pre:
+            codeproof.export(program, name, local=True)
+        limit = 8 if slices else 6
+        if len(profile.signature(name)[0]) > limit:
+            codeproof.fail("code_export", f"{name} takes more than {limit} argument words")
+    return profile
+
+
+def wrappers(code, spec):
+    """Guard whole borrowed ranges before constructing any C pointers."""
+    lines = []
+    for name, fn in spec.exports.items():
+        inputs, results = spec.signature(name)
+        params = ", ".join(f"uint{bits}_t a{i}" for i, bits in enumerate(inputs)) or "void"
+        result = f"uint{results[0]}_t" if results else "void"
+        lines.append(f"{result} slop_export_{name}({params}) {{")
+        words = iter(f"a{i}" for i in range(len(inputs)))
+        args, slices = [], []
+        for _, ty, mode in fn.params:
+            word = next(words)
+            if codeproof.linked_slice(ty, mode):
+                size = next(words)
+                writable = codeproof.output_slice(ty, mode)
+                lines.append(f"    if ({word} + {size} < {word}) __builtin_trap();")
+                slices.append((word, size, writable))
+                word = (f"((SlopSlice){{(void *)(uintptr_t){word}, {size}}})" if writable else
+                        f"((Bytes){{(const uint8_t *)(uintptr_t){word}, {size}}})")
+            args.append(word)
+        for (a, n, writes), (b, m, also) in itertools.combinations(slices, 2):
+            if writes or also:
+                lines.append(f"    if (__builtin_unpredictable(({n} != 0) & ({m} != 0) & "
+                             f"({a}+{n} > {b}) & ({b}+{m} > {a}))) __builtin_trap();")
+        call = f'sl_{fn.symbol}({", ".join(args)});'
+        lines.extend((f"    return {call}" if results else f"    {call}", "}"))
+    return b"#define SLOP_VERIFIED_LIBRARY 1\n" + code + ("\n".join(lines)+"\n").encode()
+
+
+class Obligation(codeproof.Obligation):
+    """Native addresses have no page count. The caller supplies live storage.
+
+    Check the entire address and length words, even for empty slices. The
+    end must be representable, and no writable byte may have a second loan.
+    """
+
+    def __init__(self, spec, name):
+        super().__init__(spec, name)
+        if not self.regions:
+            return
+        ops = self.ops
+        # Replace the Wasm address domain before asking any questions. Keep
+        # the same symbols, views, byte memory, and independent scalar parts.
+        wide = {id(word) for region in self.regions for word in region}
+        self.parts = [(word, 64 if id(word) in wide else bits)
+                      for word, bits in self.parts if word is not self.pages]
+        self.domain = [ops.And(0 <= word, word < 1 << bits) for word, bits in self.parts]
+        self.arguments = tuple(self.domain)
+        fits = [start+length < 1 << 64 for start, length in self.regions]
+        self.fits = ops.And(*fits)
+        self.valid = ops.And(*fits, *(self.apart(a, b) for a, b in itertools.product(self.outputs.values(), self.readable)),
+                             *(self.apart(a, b) for a, b in itertools.combinations(self.outputs.values(), 2)))
+        # The shared witness formatter evaluates this field even though
+        # native diagnostics report the actual addresses instead of pages.
+        self.pages = ops.IntVal(1 << 48)
+
+    def mismatch(self, model, message, observed):
+        try:
+            super().mismatch(model, message, observed)
+        except Failure as error:
+            error.fields.pop("memory_pages", None)
+            raise
+
+    def unwrapped(self, word, guard, otherwise):
+        word = self.simplify(word)
+        total = machine_words.unwrapped(self.ops, word, 64)
+        if total is not None and self.implied(guard, self.ops.And(0 <= total, total < 1 << 64)):
+            return total
+        return otherwise
+
+    def caller(self):
+        # A proof of a promise for which no native call exists is vacuous.
+        if self.promised is not None:
+            try:
+                self.require(self.ops.Not(self.ops.And(self.valid, self.promised)), "has a caller")
+            except Failure as error:
+                if error.fields["code"] == "code_mismatch":
+                    return
+                raise
+            codeproof.fail("code_mismatch", f"{self.name} has no valid caller", function=self.name)
 
 
 def command(raw, expected):
@@ -53,15 +163,22 @@ class Machine:
         self.code = code
         self.pos = 0
         self.path = self.ops.BoolVal(True)
+        self.memory = proof.start
+        self.forget()
+        if len(proof.params) > (8 if proof.regions else 6):
+            self.invalid("too many arguments")
+        # The caller supplies no guarantees about bits 32..63 of a w argument.
+        self.regs = dict(enumerate(zip(proof.raw, proof.params, strict=True)))
+
+    def forget(self):
+        # Nothing about flags or intermediate values from a particular
+        # iteration can be used at the head of an arbitrary iteration.
         self.flags = self.division = None
+        self.shift = self.compared = None
         self.disjunction = self.shifted_or = self.join = None
         self.xor = self.negative = self.positive = None
         self.extensions = self.products = ()
         self.high = self.low = None
-        if len(proof.params) > 6:
-            self.invalid("more than six arguments")
-        # The caller supplies no guarantees about bits 32..63 of a w argument.
-        self.regs = dict(enumerate(zip(proof.raw, proof.params, strict=True)))
 
     def invalid(self, message):
         codeproof.fail("code_format", f"{self.proof.name} at instruction byte {self.pos}. {message}",
@@ -88,6 +205,11 @@ class Machine:
         if self.flags is None or cc >= 14:
             self.invalid("undefined flags or unsupported condition")
         n, z, c, v = self.flags
+        if self.compared and cc >= 8:
+            # After SUBS, use the underlying unsigned or signed comparison
+            # directly. This avoids splitting a product proof on overflow.
+            x, y, a, b = self.compared
+            return (x > y, x <= y, a >= b, a < b, a > b, a <= b)[cc-8]
         test = (z, c, n, v, self.ops.And(c, self.ops.Not(z)), n == v, self.ops.And(n == v, self.ops.Not(z)))[cc//2]
         if cc//2 == 6 and self.positive is not None:
             test = self.positive
@@ -120,6 +242,7 @@ class Machine:
         if flags:
             m = 1 << bits
             a, b = signed(self.ops, x, bits), signed(self.ops, y, bits)
+            self.compared = (x, y, a, b) if subtract else None
             exact = a-b if subtract else a+b
             zero = self.equality(x, y, bits) if subtract else total % m == 0
             self.positive = None
@@ -195,8 +318,8 @@ class Machine:
 
     def logic(self, word, bits, rd, rn, rm, op):
         ops = self.ops
-        x = self.get(rn, bits)
         if word & 0x1f000000 == 0x0a000000:
+            x = self.get(rn, bits)
             y = self.shifted(word, rm, bits)
             if word & (1 << 21):
                 y = (1 << bits)-1-y
@@ -204,11 +327,23 @@ class Machine:
             immediate = mask(word, bits)
             if immediate is None or rd == 31 and op != 3:
                 self.invalid("invalid logical immediate or stack write")
+            # AND with a low mask cannot observe an unspecified high half.
+            x = self.get(rn, 32 if op in (0, 3) and immediate < 1 << 32 else bits)
             y = ops.IntVal(immediate)
-        value = logical(ops, ("and", "or", "xor", "and")[op], x, y, bits)
+        value = None
+        if self.shift and op in (0, 3):
+            result, amount, table = self.shift
+            for shifted, other in ((x, y), (y, x)):
+                if shifted.eq(result) and (m := machine_words.constant(ops, other)) is not None:
+                    value = self.lookup(amount, [item & m for item in table])
+                    break
+        if value is None and op == 1 and self.proof.regions:
+            value = machine_words.with_flag(ops, "or", self.proof.simplify(x), self.proof.simplify(y))
+        if value is None:
+            value = logical(ops, ("and", "or", "xor", "and")[op], x, y, bits)
         result = self.put(rd, bits, value)
         if op == 3:
-            self.positive = None
+            self.positive = self.compared = None
             self.flags = value >= 1 << (bits-1), value == 0, ops.BoolVal(False), ops.BoolVal(False)
         if result is None:
             return
@@ -275,12 +410,80 @@ class Machine:
         if bits == 64 and result is not None:
             self.low = result, x, y
 
+    def lookup(self, amount, table):
+        # A shifted bit AND a character mask leaves very few nonzero cases.
+        value = self.ops.IntVal(0)
+        for i, item in enumerate(table):
+            if item:
+                value = self.ops.If(amount == i, item, value)
+        return value
+
+    def variable_shift(self, word, bits, rd, rn, rm):
+        value = self.get(rn, bits)
+        amount = self.get(rm, 32) % bits
+        right = word & 0x400
+        n = machine_words.constant(self.ops, value)
+        if n is not None:
+            table = [n >> i if right else (n << i) % (1 << bits) for i in range(bits)]
+            result = self.put(rd, bits, self.lookup(amount, table))
+            if result is not None:
+                self.shift = result, amount, table
+        else:
+            for i in range(bits.bit_length()-1):
+                power = 1 << (1 << i)
+                value = self.ops.If(amount / (1 << i) % 2 == 1, value / power if right else value * power, value)
+            self.put(rd, bits, value)
+
+    def access(self, word, rt, rn, rm):
+        if rn == 31 or not self.proof.regions:
+            self.invalid("memory access without a slice base")
+        size = 1 << (word >> 30)
+        base = self.get(rn, 64)
+        if word & (1 << 24):  # Unsigned immediate scaled by access size.
+            offset = (word >> 10 & 4095)*size
+        elif word & (1 << 21):  # Extended register, optionally scaled.
+            option = word >> 13 & 7
+            if option not in (2, 3, 6, 7):
+                self.invalid("invalid address extension")
+            width = 64 if option & 1 else 32
+            offset = self.get(rm, width)
+            if option & 4:
+                offset = signed(self.ops, offset, width)
+            if word & (1 << 12):
+                offset = offset*size
+        else:  # LDUR / STUR or signed pre/post-indexed immediate
+            offset = ((word >> 12 & 511) + 256) % 512 - 256
+        update = flow.writeback(word)
+        if update and rn == rt:
+            self.invalid("overlapping address writeback and data register")
+        # Proving the exact sum is inside a valid slice proves it fits in
+        # 64 bits too. A wrapped address cannot justify an access.
+        address = base if update and not word & 0x800 else base + offset
+        if word & (1 << 22):
+            # Even an LDR to the zero register performs the read.
+            value = self.proof.load(address, 0, size, self.path, self.memory)
+            self.put(rt, 64 if size == 8 else 32, value)
+            if not self.proof.trial:
+                self.proof.reads.add(self.pos)
+        else:
+            if not self.proof.outputs:
+                self.invalid("store without a writable slice")
+            self.memory = self.proof.store(address, 0, size, self.get(rt, size*8), self.path, self.memory)
+            if not self.proof.trial:
+                self.proof.writes.add(self.pos)
+        if update:
+            self.put(rn, 64, base + offset)
+
     def step(self, word):
         ops = self.ops
         bits = 64 if word >> 31 else 32
         rd, rn, rm, ra = word & 31, word >> 5 & 31, word >> 16 & 31, word >> 10 & 31
         op = word >> 29 & 3
         flags, sub = op & 1, op & 2
+        if flow.memory(word):
+            return self.access(word, rd, rn, rm)
+        if word & 0x7fe0f800 == 0x1ac02000:  # LSLV / LSRV
+            return self.variable_shift(word, bits, rd, rn, rm)
         if word & 0x1f800000 == 0x12800000:  # MOVN / MOVZ / MOVK
             shift = (word >> 21 & 3)*16
             if op == 1 or shift >= bits:
@@ -323,7 +526,7 @@ class Machine:
             guard = self.condition(word >> 12 & 15)
             y = ops.IntVal(rm) if word & 0x800 else self.get(rm, bits)
             self.arithmetic(self.get(rn, bits), y, bits, sub, True)
-            self.positive = None
+            self.positive = self.compared = None
             self.flags = tuple(ops.If(guard, flag, bool(word & bit))
                                for flag, bit in zip(self.flags, (8, 4, 2, 1)))
             return
@@ -361,74 +564,184 @@ class Machine:
 
     def branch(self, word):
         if word & 0xff000010 == 0x54000000:  # B.cond
-            return self.condition(word & 15), word >> 5 & 0x7ffff, 19
+            return self.condition(word & 15)
         if word & 0x7e000000 == 0x34000000:  # CBZ / CBNZ
             test = self.get(word & 31, 64 if word >> 31 else 32) == 0
-            return (self.ops.Not(test) if word & (1 << 24) else test), word >> 5 & 0x7ffff, 19
-        if word & 0x7e000000 == 0x36000000:  # TBZ / TBNZ
+        else:  # TBZ / TBNZ
             bit = (word >> 31)*32 + (word >> 19 & 31)
-            test = self.get(word & 31, 64 if bit >= 32 else 32) / (1 << bit) % 2 == 0
-            return (self.ops.Not(test) if word & (1 << 24) else test), word >> 5 & 0x3fff, 14
-        if word & 0xfc000000 == 0x14000000:  # B, never BL
-            return None, word & 0x3ffffff, 26
-        return None
+            value = self.get(word & 31, 64 if bit >= 32 else 32)
+            test = value < 1 << bit if bit in (31, 63) else value / (1 << bit) % 2 == 0
+        return self.ops.Not(test) if word & (1 << 24) else test
 
-    def verify(self):
-        if not self.code or len(self.code) % 4 or len(self.code) > 4*MAX_STEPS:
-            self.invalid("invalid function length")
-        pending, cases, visited = [(self, set())], [], set()
+    def slots(self, registers):
+        return [(width, self.get(reg, width)) for reg, width in registers] + [(0, self.memory)]
+
+    def resume(self, registers, slots):
+        self.forget()
+        self.regs = {reg: (word, width) for (reg, width), (_, word) in zip(registers, slots)}
+        self.memory = slots[-1][1]
+
+    def enter(self, graph, point):
+        proof = self.proof
+        registers = tuple((reg, width) for reg, (_, width) in sorted(self.regs.items()))
+        slots = self.slots(registers)
+        # An overestimate is safe. Each return to the head also checks the
+        # unchanged slots, so a new instruction cannot silently escape this list.
+        wrote, stores = set(), False
+        for node in graph.heads[point]:
+            word = graph.text.words[node.at]
+            if flow.writeback(word):
+                wrote.add(word >> 5 & 31)
+            if flow.memory(word) and not word & (1 << 22):
+                stores = True
+            elif (flow.conditional(word) is None and word & 0x7c000000 != 0x14000000
+                  and word & 0x3fe00410 != 0x3a400000 and word != RET):
+                wrote.add(word & 31)
+        changed = tuple(i for i, (reg, _) in enumerate(registers) if reg in wrote)
+        if stores and not proof.outputs:
+            self.invalid("store without a writable slice")
+        proof.loops.add(point.at)
+        self.path = proof.admitted(self.path)
+        loop_guesses(proof, point.at, changed, slots)
+
+        def follow(trial, loop, head):
+            state = copy(self)
+            state.proof, state.path = trial, self.ops.BoolVal(True)
+            state.resume(registers, head)
+            state.walk(graph, point, {point: (loop, registers)}, trial_head=point)
+
+        loop = wasm_loops.enter(proof, self.path, slots, (*changed, -1) if stores else changed,
+                                len(changed), follow, point.at)
+        self.resume(registers, slots)
+        return loop, registers
+
+    def again(self, loop, registers):
+        slots = self.slots(registers)
+        for i, ((_, before), (_, after)) in enumerate(zip(loop.head, slots, strict=True)):
+            index = -1 if i == len(registers) else i
+            if index not in loop.changed and not before.eq(after):
+                self.invalid("unexpected change on a loop back-edge")
+        loop.again(self.proof, self.path, slots)
+
+    def walk(self, graph, entry, loops, *, trial_head=None):
+        proof = self.proof
+        pending, cases = [(self, entry, loops)], []
         visits = 0
         while pending:
-            state, path = pending.pop()
+            state, point, loops = pending.pop()
             while True:
-                at = state.pos
-                if at in path or not 0 <= at < len(self.code):
-                    state.invalid("cycle or out-of-body control flow")
+                if trial_head and point not in graph.heads[trial_head]:
+                    break
+                state.pos = at = point.at
                 visits += 1
-                if visits > MAX_VISITS:
+                if visits > flow.MAX_VISITS:
                     state.invalid("function exceeds instruction budget")
-                path.add(at)
-                visited.add(at)
-                word, = struct.unpack_from("<I", self.code, at)
-                if word == RET:
-                    result = state.get(0, self.proof.results[0])
-                    if state.join and result.eq(state.join[0]) and self.proof.implied(state.path, state.join[2]):
+                if point in graph.heads:
+                    if point in loops and visits > 1:
+                        state.again(*loops[point])
+                        cases.append((state.path, None))
+                        break
+                    if not trial_head:
+                        loops = {**loops, point: state.enter(graph, point)}
+                if not proof.trial:
+                    graph.text.visited.add(at)
+                word, edges = graph.text.words[at], graph.edges[point]
+                if word == RET and not edges:
+                    result = state.get(0, proof.results[0]) if proof.results else self.ops.IntVal(0)
+                    if state.join and result.eq(state.join[0]) and proof.implied(state.path, state.join[2]):
                         result = state.join[1]
-                    cases.append((state.path, result))
+                    cases.append((state.path, result, state.memory) if proof.outputs else (state.path, result))
                     break
-                if word == 0xd4200020:  # Clang's __builtin_trap
-                    self.proof.require(self.ops.Not(state.path), "can reach a native trap")
+                if word == flow.TRAP:
+                    if proof.regions:
+                        proof.stop(state.path)
+                    else:
+                        proof.require(self.ops.Not(state.path), "can reach a native trap")
+                    cases.append((state.path, None))
                     break
-                if edge := state.branch(word):
-                    guard, offset, width = edge
-                    target = at + 4*(offset if offset < 1 << (width-1) else offset-(1 << width))
-                    if guard is None:
-                        state.pos = target
-                        continue
+                if len(edges) == 2:
+                    guard = state.branch(word)
                     taken = copy(state)
                     taken.regs = state.regs.copy()
-                    taken.pos = target
                     taken.path = self.ops.And(state.path, guard)
-                    pending.append((taken, path.copy()))
+                    pending.append((taken, edges[0], loops))
                     state.path = self.ops.And(state.path, self.ops.Not(guard))
-                else:
+                elif word not in (RET, flow.SAVE, flow.FRAME, flow.RESTORE) and word & 0x7c000000 != 0x14000000:
                     state.step(word)
-                state.pos += 4
-        if 4*len(visited) != len(self.code):
-            self.invalid("unreachable instructions in function")
+                point = edges[-1]
+        return cases
+
+    def verify(self, text=None):
+        standalone = text is None
+        if standalone:
+            text = flow.Text({self.proof.name: self.code})
+        graph = flow.Flow(text, self.proof.name, self.proof.regions or self.proof.depth)
+        cases = self.walk(graph, graph.entry, {})
+        if standalone:
+            text.complete()
         codeproof.finish_paths(self.proof, cases)
-        return {**self.proof.report(), "instructions": len(visited), "symbol": "slop_export_"+self.proof.name}
+        row = {**self.proof.report(), "instructions": len({point.at for point in graph.edges}),
+               "symbol": "slop_export_"+self.proof.name}
+        if graph.calls:
+            row["calls"] = len(graph.calls)
+        return row
+
+
+def loop_guesses(proof, at, changed, slots):
+    """Suggest relations between registers. Induction checks every guess."""
+    zero, one, sizes = [], [], []
+    for i in changed:
+        value = proof.simplify(slots[i][1])
+        n = machine_words.constant(proof.ops, value)
+        if n == 0:
+            zero.append(i)
+        elif n == 1:
+            one.append(i)
+        elif any(value.eq(length) for _, length in proof.regions):
+            sizes.append(i)
+    guesses = proof.suggestions.setdefault(at, [])
+    for i in changed:
+        guesses.append(lambda s, i=i: s[i][1] > 0)
+    # Clang can walk up a slice while counting down from zero. The sum
+    # of the pointer and counter stays at the base, modulo one word.
+    for i, j, (base, _) in itertools.product(changed, zero, proof.regions):
+        if slots[i][1].eq(base) and i != j:
+            guesses.append(lambda s, i=i, j=j, base=base: proof.ops.Or(
+                s[i][1]+s[j][1] == base, s[i][1]+s[j][1] == base+(1 << 64)))
+    # A while loop may retain its previous interval and a first-iteration
+    # flag. Its upper bound may be a fixed length or another counter.
+    for flag, (_, length), low, previous in itertools.product(one, proof.regions, zero, zero):
+        if low != previous:
+            guesses.append(lambda s, f=flag, n=length, l=low, p=previous: proof.ops.Or(
+                s[f][1] % 2 == 1, n-s[l][1] < s[p][1]))
+    for flag, high, low, previous in itertools.product(one, sizes, zero, zero):
+        if low != previous:
+            guesses.append(lambda s, f=flag, h=high, l=low, p=previous: proof.ops.Or(
+                s[f][1] % 2 == 1, s[h][1]-s[l][1] < s[p][1]))
+            guesses.append(lambda s, f=flag, h=high, p=previous: proof.ops.Or(
+                s[f][1] % 2 == 1, s[h][1] < s[p][1]))
 
 
 def validate(raw, spec, *, filename=None):
+    if spec.program.data["usize_bits"] != 64:
+        codeproof.fail("code_profile", "arm64 requires a 64-bit source proof")
+    if not isinstance(spec, Profile):
+        spec = library_profile(spec.program, tuple(spec.exports))
     _, bodies = macho_library.bodies(raw, spec.exports, filename=filename)
+    text = flow.Text(bodies)
     errors, too_deep = codeproof.undecided(spec.program)
     rows, count = [], 0
     try:
         for name in spec.exports:
-            proof = codeproof.Obligation(spec, name)
-            rows.append(Machine(proof, bodies[name]).verify())
+            proof = Obligation(spec, name)
+            if proof.regions:
+                proof.settle()
+                proof.caller()
+            rows.append(Machine(proof, bodies[name]).verify(text))
             count += proof.integer_refutations
+        text.complete()
+    except Invalid as exc:
+        codeproof.fail("code_format", f"invalid arm64 loop. {exc}")
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a native function obligation. {solver_problem(exc)}")
     except too_deep:

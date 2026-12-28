@@ -1,7 +1,8 @@
 """Read the restricted, thin arm64 Mach-O images emitted by the native builder.
 
-No dependency on the host loader or disassembler. A function must have the
+No dependency on the host loader or disassembler. An export must have the
 same address in dyld's export trie, the nlist table and LC_FUNCTION_STARTS.
+Private functions have local text symbols and no export trie entries.
 Only dyld and libSystem may participate in startup. Code signing and whether
 macOS will allow the file to load are outside the instruction proof.
 """
@@ -193,29 +194,38 @@ def layout(raw, library, filename=None):
     empty = struct.pack("<9I", 0, 32, offset, offset, 0, 1, 0, 0, n)
     require(fix_end-fix >= offset and raw.startswith(empty, fix) and not any(raw[fix+len(empty):fix_end]),
             "unexpected dynamic fixups")
-    require(struct.unpack_from("<18I", table[LC_DYSYMTAB], 8) == (0, 0, 0, count, count, 0) + (0,)*12,
+    dynamic = struct.unpack_from("<18I", table[LC_DYSYMTAB], 8)
+    local = dynamic[1]
+    require((not local or library and local < count) and
+            dynamic == (0, local, local, count-local, count, 0) + (0,)*12,
             "unexpected imports or relocations")
     return (start, stop, raw[trie:trie_end], raw[starts:starts_end],
-            raw[symbols:strings], raw[strings:strings+length])
+            raw[symbols:strings], raw[strings:strings+length], local)
 
 
 def bodies(raw, names=None, *, filename=None):
     library = names is not None
-    start, stop, trie, starts, symbols, strings = layout(raw, library, filename)
+    start, stop, trie, starts, symbols, strings, local = layout(raw, library, filename)
     expected = {PREFIX+name.encode(): name for name in names} if library else {ENTRY: "_start", IMAGE: None}
     found = exports(trie, expected.keys())
-    require(len(symbols) == len(expected)*SYMBOL.size, "wrong symbol count")
-    seen = set()
-    for offset, kind, section, flags, address in SYMBOL.iter_unpack(symbols):
+    require(len(symbols) == (local+len(expected))*SYMBOL.size, "wrong symbol count")
+    seen, helpers = set(), []
+    for i, (offset, kind, section, flags, address) in enumerate(SYMBOL.iter_unpack(symbols)):
         end = strings.find(b"\0", offset)
         require(end > offset, "bad symbol name")
         name = strings[offset:end]
+        if i < local:
+            require((kind, section, flags) == (14, 1, 0) and not name.startswith(PREFIX) and name not in seen,
+                    "expected a private text symbol")
+            seen.add(name)
+            helpers.append((address, f"@{i}"))
+            continue
         require(name in found and name not in seen and (kind, section, flags) == (15, 1, 16 if name == IMAGE else 0)
                 and address == found[name] + (0 if library else BASE), "symbol disagrees with export trie")
         seen.add(name)
     if not library:
         require(found.pop(IMAGE) == 0 and found[ENTRY] == start, "wrong entry symbol")
-    positions = sorted((address, expected[name]) for name, address in found.items())
+    positions = sorted(helpers + [(address, expected[name]) for name, address in found.items()])
     require(positions[0][0] == start, "code before first function")
     pos = previous = 0
     result = {}

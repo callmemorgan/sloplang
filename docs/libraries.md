@@ -17,7 +17,7 @@ On Linux x86-64 or an Apple Silicon Mac, try checking the final machine instruct
 
 Both commands should report a verified exit status of zero. The second command verifies the current source again and checks the saved executable without running it. Add `--json` and look for `executable_proof` to see what the checker established.
 
-On Apple Silicon Macs, Slop checks the linked ARM64 instructions of closed commands and scalar libraries. The checker follows the Mach-O entry point or exported functions and rejects unsupported instructions or layouts. It assumes the system loader and `libSystem` behave normally, and it does not verify the macOS code signature.
+On Apple Silicon Macs, Slop checks the linked ARM64 instructions of closed commands and supported native libraries. The checker follows the Mach-O entry point or exported functions and rejects unsupported instructions or layouts. It assumes the system loader and `libSystem` behave normally, and it does not verify the macOS code signature.
 
 Slop automatically checks the executable for [eligible commands](../design/verification.md#native-command-proofs)—programs that may update local variables, take no input, have no external effects, and finish with a single proved exit status, using only the small set of linked instructions the checker understands. Pass `--require-code-proof` to `build` or `run` to reject a program that would get only a source proof.
 
@@ -77,6 +77,16 @@ print([selected(n) for n in (499, 500, 599, 600)])
 ```
 
 This prints `[0, 1, 1, 0]`. Repeat `--export NAME` to include additional public functions from the same file, and pass the same names when rechecking the library. `slop lib` requires both the source and binary proofs, and stops if the checker encounters an instruction it cannot handle.
+
+On Apple Silicon Macs, Slop also checks borrowed byte slices and loops in native libraries. Try this command and replace `-o` with `--recheck` to verify the saved file.
+
+```sh
+./slop lib examples/contracts/byte_search.slop --export peek --export locate --export lower_bound --export row_start --export first_line --no-z3 -o build/bytes.dylib
+```
+
+Pass each slice as two `uint64_t` arguments, its untagged address and length in bytes. A slice export takes up to eight argument words. The caller must supply live storage with the required permissions and no hidden aliases. The wrapper traps before touching the slices if an address plus length overflows or if a writable slice overlaps another slice. Read-only slices may overlap.
+
+The checker follows supported direct helper calls and proves that every slice access stays within the borrowed slices, that writes only touch writable slices, and that loops make progress. For `lower_bound`, the caller must supply sorted bytes to rely on the result. Even on unsorted input, the code still terminates and respects the slice bounds.
 
 ## Catch a stale binary even when the contract still holds
 
