@@ -4,7 +4,7 @@
 
 | Start here | What to try |
 | --- | --- |
-| [v0.4.0 · 0.4-M1 to 0.4-M8](#v040) | Planned work for the next release: effect proofs, default native-kernel checking, ARM64/Wasm parity, runtime speedups, owned map values, local packages, blind trials, and automated releases. |
+| [v0.4.0 · 0.4-M1 to 0.4-M9](#v040) | Planned work for the next release: effect proofs, default native-kernel checking, ARM64/Wasm parity, runtime speedups, owned map values, local packages, blind trials, automated releases, and CLI quality-of-life. |
 | [Shipped in v0.3.0](#shipped-in-v030) | Upgrade a project, move an owned payload, or check a proof on Apple Silicon. |
 | [V32a onward · Put the proofs to work](#put-the-proofs-to-work) | Time a proved loop without its overflow checks, then see what shipped for `--partial`. |
 | [V33 onward · Correctness you can distribute](#make-correctness-something-you-can-distribute) | Find a gap in a contract, then follow the work toward libraries that prove themselves. |
@@ -27,6 +27,7 @@ flowchart LR
     M6["0.4-M6 · Local packages with digests"]
     M7["0.4-M7 · Multi-vendor trials and tooling"]
     M8["0.4-M8 · Automated v* tag releases"]
+    M9["0.4-M9 · Developer and macOS QoL"]
     M2 --> M1
     M2 --> M3
     M4 --> M5
@@ -44,6 +45,7 @@ flowchart LR
 | 0.4-M6 · Local packages with stable identities and lockable digests | Planned | Import local packages outside a single checkout root using explicit manifest entries, stable module identities, and content digests checked by `slopc`, `slop focus`, and proof certificates. Reject silent dependency drift, path escapes, and symlinked package roots, and verify identical builds and proof replay across two different checkout directories. |
 | 0.4-M7 · Multi-vendor blind trials and agent/editor tooling polish | Planned | Run the frozen [cold-start blind trials](../benchmarks/trials/multivendor/README.md) with Gemini 4 Neon (`agy`) and Grok 4.7 (`grok`) alongside `gpt-6.3-astra`, plus a separate `v0.3.0` trial measuring the effect of clearer diagnostics, owning unions, and linear `NewFile` (keeping trial results separate from whole-source counts, language-only comparisons, and scripted editing costs). Add signature previews and direct save to `slop focus`, map edits to affected tests and stale checks in `slop changes`, unify the version string across CLI, LSP, and MCP, and close the four follow-ups from `4a34b082` (`tools/cover.py` launcher flags, deterministic `slop changes --json` ordering, MCP `missing_cases`, and multi-word `CC` in `tools/library.py`). |
 | 0.4-M8 · Automated multi-platform `v*` tag release pipeline | Planned | Add a release workflow triggered on signed `v*` tags after Linux and `macos-15` checks pass. Build and test `slop-VERSION-src.tar.gz` (checking cross-OS byte-for-byte identity), `linux-x86_64`, `linux-arm64`, static `linux-x86_64-musl` (via Zig), and `macos-arm64` archives along with `api-diff.txt` and combined `SHA256SUMS`, uploading verified assets to a draft GitHub Release ready for publication. |
+| 0.4-M9 · Developer and macOS quality-of-life | Planned | Add a read-only `slop doctor` command that checks `slopc`, `slop-verify`, `cc`, Python 3.11+, Z3, `zig`, `SLOP_CACHE_DIR`, and pass-cache health, printing exact fix hints. Make `slop test` pass caching work on stock macOS without Homebrew `gfind` by moving the timestamp check into `lab/saved_passes.py`. Add `slop cache` (`status`, `prune`, `clear`) for safe cache inspection and cleanup, and `slop init [DIR]` to scaffold a minimal verified project (`main.slop`, `tests.tsv`, `.gitignore`) that passes `slop check`, `slop test`, and `slop receipt` out of the box. Walk paths natively in `slop fmt PATH` without Python, and let `slop focus NAME` resolve declarations inside Slop's own checkout without `--file`. |
 
 ## Shipped in v0.3.0
 
