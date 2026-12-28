@@ -49,6 +49,8 @@ export ZIG=$(realpath .venv/lib/python3*/site-packages/ziglang/zig)
 
 The Makefile uses `.venv/bin/python` when it exists. Set `SLOPC` to pick a specific compiler for checks like `make check-focus` and `make prove-scan`. A bare name like `slopc` searches `PATH`, while `./slopc` points to an executable in the current directory.
 
+Before pushing, use `python3 tools/ci_run.py` (or `make ci-local`) to run the Linux CI jobs in parallel. On a fresh Ubuntu environment, run `python3 tools/ci_run.py --bootstrap` once to install the dependencies, then `python3 tools/ci_run.py --all --dist` to include both archive checks. Pass `--only tests-tools,verified-replay` to rerun specific jobs, `--jobs 4` to limit parallelism, or `--json` for timings. The recipient check runs offline on the host and also tests ARM64 binaries under QEMU when the emulator and cross-compiler are available.
+
 Pick the check that matches what you changed:
 
 | Command | What it checks |

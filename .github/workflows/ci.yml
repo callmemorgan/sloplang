@@ -63,7 +63,7 @@ jobs:
       - name: Check the TypeScript tools and translated Go programs
         run: make -s check-ts APPFLAGS=-O0 2>&1 | tee -a tests.log
       - name: Fail if a test was skipped
-        run: "! grep 'skipped=' tests.log"
+        run: "test -s tests.log && ! grep 'skipped=' tests.log"
 
   verified:
     name: ${{ matrix.group }}
@@ -89,7 +89,7 @@ jobs:
       - name: Check verified builds, including rejected programs
         run: make -s ${{ matrix.group }} CFLAGS=-O1 2>&1 | tee tests.log
       - name: Fail if a test was skipped
-        run: "! grep 'skipped=' tests.log"
+        run: "test -s tests.log && ! grep 'skipped=' tests.log"
 
   # The compiler, command line and benchmark tests that the other jobs leave out.
   tests:
@@ -133,7 +133,7 @@ jobs:
         if: matrix.group == 'tests-apps'
         run: make -s test-repairs CFLAGS=-O1 2>&1 | tee -a tests.log
       - name: Fail if a test was skipped
-        run: "! grep 'skipped=' tests.log"
+        run: "test -s tests.log && ! grep 'skipped=' tests.log"
 
   # The rules of the proof kernel have a proof of their own. The checker that
   # belongs to it then decides every saved proof again, for both word sizes.
@@ -154,7 +154,7 @@ jobs:
       - name: Check the proof of the kernel's rules and every saved proof
         run: make -s check-kernel-proof 2>&1 | tee tests.log
       - name: Fail if a proof or a test was left out
-        run: "! grep -E '^Skipped|skipped=' tests.log"
+        run: "test -s tests.log && ! grep -E '^Skipped|skipped=' tests.log"
 
   # One computer builds a library. Another one with a different processor then
   # checks that file by itself, offline and without Z3 or a linker.

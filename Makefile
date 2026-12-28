@@ -432,6 +432,10 @@ $(SOURCE_PROOFS): prove-%: ready
 $(MODEL_PROOFS): prove-%:
 	@$(PYTHON) -m lab.prove_$*
 
+.PHONY: ci-local
+ci-local:
+	python3 tools/ci_run.py --all
+
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap
 	$(PYTHON) -m unittest discover -s lab
@@ -488,7 +492,7 @@ tests-runtime:
 
 tests-tools: build/slop-fmt
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    tools.test_migrate tools.test_api_diff \
+	    tools.test_ci_run tools.test_migrate tools.test_api_diff \
 	    tools.test_cli tools.test_isolation tools.test_fmt tools.test_rename tools.test_refs tools.test_guide tools.test_holes tools.test_cover tools.test_receipt tools.test_changes tools.test_mcp tools.test_lsp tools.test_focus_names tools.test_outline tools.test_encoding \
 	    tools.test_wasm tools.test_tree_reader tools.test_focus tools.test_focus_case tools.test_focus_compact tools.test_focus_graph \
 	    tools.test_focus_options tools.test_native_focus tools.test_focus_goldens tools.test_generic_focus tools.test_callback_focus \

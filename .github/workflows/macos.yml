@@ -5,9 +5,6 @@ on:
   schedule:
     # Weekly Monday 09:17 UTC to catch macOS drift without running on every push.
     - cron: '17 9 * * 1'
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -54,4 +51,4 @@ jobs:
             lab.test_arm64_proof \
             2>&1 | tee -a tests.log
       - name: Fail if a test was skipped
-        run: "! grep 'skipped=' tests.log"
+        run: "test -s tests.log && ! grep 'skipped=' tests.log"

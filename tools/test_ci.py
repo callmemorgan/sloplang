@@ -1,14 +1,22 @@
 """CI runs every test module once, and every proof in lab/ has a test."""
 
+import ast
+import hashlib
 import pathlib
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+from tools import ci_run
+
 LAB = ROOT / "lab"
 MAKEFILE = (ROOT / "Makefile").read_text().replace("\\\n", " ")
 WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/ci.yml").read_text(), flags=re.M).replace("\\\n", " ")
@@ -22,6 +30,10 @@ MACOS_CASES = [
 ]
 
 
+def workflow_blocks(workflow):
+    return dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow.split("\njobs:\n")[1], re.M | re.S))
+
+
 class WorkflowTests(unittest.TestCase):
     maxDiff = None
 
@@ -32,6 +44,38 @@ class WorkflowTests(unittest.TestCase):
             if "matrix:" in job:
                 self.assertIn("make -s ${{ matrix.group }} ", job)
 
+    def test_local_ci_covers_every_linux_job(self):
+        singles = [name for name, job in workflow_blocks(WORKFLOW).items() if "matrix:" not in job]
+        jobs = ci_run.select(ci_run.workflow_jobs())
+        self.assertCountEqual([job.name for job in jobs], [*singles, *GROUPS])
+        for job in jobs:
+            if job.name in GROUPS:
+                self.assertIn(f"make -s {job.name} ", job.script)
+            if job.name not in ("library", "recipient"):
+                self.assertRegex(job.script, r"\| tee (?:-a )?tests\.log\b", job.name)
+
+    def test_gitless_proof_inventory_matches_the_checkout(self):
+        if (ROOT / ".git").exists():
+            names = subprocess.check_output(["git", "ls-files", "-z", "*.proof"], cwd=ROOT)
+        else:
+            paths = sorted(p.relative_to(ROOT) for p in ROOT.rglob("*.proof"))
+            names = b"".join(bytes(p) + b"\0" for p in paths if p.parts[0] not in ("build", ".venv"))
+        self.assertEqual(hashlib.sha256(names).hexdigest(), ci_run.PROOF_PATHS,
+                         "Review the change to saved proofs and update tools/ci_run.py PROOF_PATHS")
+
+    def test_skip_guards_require_an_earlier_log(self):
+        for workflow in (WORKFLOW, MACOS_WORKFLOW):
+            for name, job in workflow_blocks(workflow).items():
+                steps = re.split(r"^      - ", job, flags=re.M)[1:]
+                guards = [i for i, step in enumerate(steps) if "skipped=" in step]
+                if name in ("native", "verified", "tests", "kernel-proof", "macos-15"):
+                    self.assertTrue(guards, name)
+                for i in guards:
+                    pattern = "-E '^Skipped|skipped='" if name == "kernel-proof" else "'skipped='"
+                    self.assertIn(f'run: "test -s tests.log && ! grep {pattern} tests.log"', steps[i], name)
+                    self.assertTrue(any(re.search(r"\| tee (?:-a )?tests\.log\s*$", step, re.M)
+                                        for step in steps[:i]), name)
+
     def test_native_job_checks_unused_code(self):
         job = WORKFLOW.partition("\n  native:\n")[2].partition("\n\n")[0]
         commands = re.findall(r"^ +make -s (.+)$", job, re.M)
@@ -39,8 +83,13 @@ class WorkflowTests(unittest.TestCase):
 
     def test_apple_silicon_smoke_job(self):
         self.assertNotIn("\n  macos-15:\n", WORKFLOW)
-        for trigger in ("schedule:", "cron:", "tags:", "'v*'", "workflow_dispatch:"):
-            self.assertIn(trigger, MACOS_WORKFLOW)
+        triggers = MACOS_WORKFLOW.partition("\non:\n")[2].partition("\npermissions:")[0]
+        for trigger in ("schedule:", "cron:", "workflow_dispatch:", "workflow_call:"):
+            self.assertIn(trigger, triggers)
+        self.assertNotIn("push:", triggers)
+        self.assertIn("on:\n  push:\n    tags: ['v*']", RELEASE)
+        self.assertIn("uses: ./.github/workflows/macos.yml", JOBS["macos"])
+        self.assertIn("needs: [metadata, linux, macos, archives]", JOBS["assemble"])
         job = MACOS_WORKFLOW.partition("\n  macos-15:\n")[2].partition("\n\n")[0]
         job = " ".join(job.split())
         for command in ("runs-on: macos-15", 'test "$(uname -m)" = arm64',
@@ -76,12 +125,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertCountEqual(run, found)
 
     def test_every_proof_has_a_test(self):
-        tests = "\n".join(path.read_text() for path in LAB.glob("test_*.py"))
-        self.assertEqual([path.name for path in LAB.glob("prove_*.py") if not re.search(rf"\b{path.stem}\b", tests)], [])
+        imports = set()
+        for path in LAB.glob("test_*.py"):
+            for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+                if isinstance(node, ast.Import):
+                    imports.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom):
+                    module = node.module or "lab"
+                    imports.add(module)
+                    imports.update(f"{module}.{alias.name}" for alias in node.names)
+        self.assertEqual([path.name for path in LAB.glob("prove_*.py") if f"lab.{path.stem}" not in imports], [])
 
 
 RELEASE = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/release.yml").read_text(), flags=re.M)
-JOBS = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", RELEASE.split("\njobs:\n")[1], re.M | re.S))
+JOBS = workflow_blocks(RELEASE)
 
 
 class ReleaseTests(unittest.TestCase):
