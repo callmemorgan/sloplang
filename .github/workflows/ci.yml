@@ -3,6 +3,7 @@ name: Native smoke test
 # Everything except documentation counts as a change. A list of the files that
 # matter goes out of date whenever a test starts to read another one.
 on:
+  workflow_call:
   push: &changes
     branches: [main]
     paths:

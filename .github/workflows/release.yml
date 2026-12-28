@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to rehearse (defaults to the CLI version)'
+        type: string
+      previous:
+        description: 'Optional earlier v* tag for the API comparison'
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  metadata:
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      object: ${{ steps.signature.outputs.object }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Match the tag to the CLI version
+        id: version
+        env:
+          SLOP_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          tag=$(python3 -I -S tools/distribute.py tag)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Require a verified annotated tag on this commit
+        id: signature
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          object=$(git rev-parse --verify "$GITHUB_REF^{tag}")
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" |
+            jq -e --arg tag "$GITHUB_REF_NAME" --arg commit "$(git rev-parse HEAD)" '
+              .verification.verified == true and .tag == $tag and
+              .object.type == "commit" and .object.sha == $commit'
+          echo "object=$object" >> "$GITHUB_OUTPUT"
+      - name: Check the versions reported by the LSP and MCP servers
+        run: |
+          make -s ready CFLAGS=-O1
+          python3 -m unittest tools.test_lsp.LspTests.test_the_start_and_the_end tools.test_mcp.McpTests.test_a_session
+
+  linux:
+    needs: metadata
+    uses: ./.github/workflows/ci.yml
+
+  macos:
+    needs: metadata
+    uses: ./.github/workflows/macos.yml
+
+  archives:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-15
+            target: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      SLOP_RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test the source, native and static musl archives
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r lab/wasm-requirements.txt
+          make -s check-dist-musl
+      - name: Build and test the source and native archives
+        if: matrix.target != 'linux-x86_64'
+        run: make -s check-dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives-${{ matrix.target }}
+          path: build/dist/
+          if-no-files-found: error
+
+  assemble:
+    needs: [metadata, linux, macos, archives]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archives-*
+          path: build/archives
+      - name: Compare all three source digests and bytes, generate the API diff and verify SHA256SUMS
+        id: verify
+        env:
+          SLOP_RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          make -s ready CFLAGS=-O1
+          python3 -I -S tools/distribute.py assemble --previous "$PREVIOUS"
+          cd build/release
+          sha256sum --check --strict SHA256SUMS
+          echo "digest=$(sha256sum SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: build/release/
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [metadata, assemble]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Verify the exact files approved by the read-only job
+        env:
+          DIGEST: ${{ needs.assemble.outputs.digest }}
+        run: |
+          echo "$DIGEST  SHA256SUMS" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+      - name: Create a draft for maintainer review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.metadata.outputs.object }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          test "$current" = "$TAG_OBJECT"
+          options=()
+          if [[ "$GITHUB_REF_NAME" == *-rc* ]]; then options+=(--prerelease); fi
+          assets=()
+          while read -r _ file; do assets+=("$file"); done < SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            "${options[@]}" --title "Slop $GITHUB_REF_NAME" --generate-notes SHA256SUMS "${assets[@]}"

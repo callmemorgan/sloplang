@@ -25,6 +25,12 @@ The source tarball includes the checked C seed. Unpack it and run `make install`
 
 Archive timestamps default to zero. Set `SOURCE_DATE_EPOCH` to use a fixed timestamp. For byte-identical prebuilt archives, use the same toolchain, target, and flags.
 
+On x86-64 Linux, install [Zig](#development-setup) and run `make check-dist-musl` to build and test both the regular archives and a static musl archive. All 13 native programs—including `slopc` and `slop-verify`—run without glibc. Keep in mind that the `slop` launcher still needs a shell, and some commands still need Python or a C compiler.
+
+To rehearse a release, trigger the **Release** workflow manually. Leave `tag` blank to use `slop --version`, or try a matching candidate like `v0.4.0-rc1` for Slop 0.4.0. Set `previous` to pick a different `v*` tag for `api-diff.txt` (if there is no earlier release, the report lists the current API). Manual runs upload a downloadable artifact and leave GitHub Releases untouched.
+
+To create a draft release, push a signed annotated `v*` tag that GitHub can verify. The workflow runs the Linux and Apple Silicon checks, compares the source archive byte for byte across all three runners, and tests the extracted toolchains on Linux x86-64, Linux ARM64, and macOS ARM64. Review the five archives, `api-diff.txt`, and `SHA256SUMS` before clicking **Publish release**. Release candidates are marked as prereleases.
+
 ## Development setup
 
 Install Python 3.12 or later and the development dependencies for the lab, reference compilers, and benchmarks. This also installs the solver used for normal builds.

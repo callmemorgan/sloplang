@@ -1,14 +1,16 @@
-"""Check installs and both archives from a directory outside the source tree."""
+"""Check installs and release archives from a directory outside the source tree."""
 
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools import distribute as release
 
@@ -29,7 +31,8 @@ class Distribution(unittest.TestCase):
         (self.project/"std").mkdir()
         (self.project/"std/bounds.slop").write_text("this must not be imported")
         self.env = dict(os.environ, PYTHON=sys.executable)
-        for key in ("SLOPC", "PYTHONPATH", "SLOP_DIST", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+        for key in ("SLOPC", "SLOP_VERIFY", "PYTHONPATH", "SLOP_DIST", "SLOP_DIST_MUSL",
+                    "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
             self.env.pop(key, None)
 
     def command(self, prefix, *args, data=None):
@@ -42,10 +45,13 @@ class Distribution(unittest.TestCase):
         moved = root.rename(self.work/("moved "+root.name))
         self.assertEqual((moved/"bin/slopc").resolve(), moved/release.LIB/"build/slopc")
         self.assertEqual(self.command(moved, "slop", "--version"), subprocess.check_output([ROOT/"slop", "--version"]))
-        self.env["SLOP_CACHE_DIR"] = str(self.work/"private cache")
+        self.env["SLOP_CACHE_DIR"] = str(self.work/("private cache "+moved.name))
         doctor = json.loads(self.command(moved, "slop", "doctor", "--json"))
         self.assertEqual(Path(doctor["tools"]["slopc"]), moved/release.LIB/"build/slopc")
         self.assertEqual(Path(doctor["tools"]["slop-verify"]), moved/release.LIB/"build/slop-verify")
+        shutil.copyfile(ROOT/"examples/contracts/increment.proof", self.project/"increment.proof")
+        self.command(moved, moved/release.LIB/"build/slop-verify", "--parse-cert", "increment.proof")
+        self.command(moved, "slop", "check", "main.slop", "--no-z3")
         for source in ROOT.glob("tools/native_kernel/*.slop"):
             self.assertEqual((moved/release.LIB/source.relative_to(ROOT)).read_bytes(), source.read_bytes())
         self.assertEqual(json.loads(self.command(moved, "slop", "cache", "status", "--json"))["entries"], 0)
@@ -151,10 +157,21 @@ class Distribution(unittest.TestCase):
             dest = self.work/"release"
             release.distribute(ROOT, dest, ["slopc", "slop-verify"], 0)
         source, native = release.names(ROOT)
-        for name in (source, native):
+        archives = [source, native]
+        if os.environ.get("SLOP_DIST_MUSL"):
+            archives.append(native+"-musl")
+        self.assertEqual((dest/"SHA256SUMS").read_text(),
+                         release.checksums(dest/(name+".tar.gz") for name in archives))
+        for name in archives:
             with tarfile.open(dest/(name+".tar.gz")) as archive:
                 archive.extractall(self.work, filter="data")
         self.exercise(self.work/native, full=full)
+        if os.environ.get("SLOP_DIST_MUSL"):
+            self.assertEqual(release.host(), "linux-x86_64")
+            musl = self.work/(native+"-musl")
+            for binary in (musl/release.LIB/"build").iterdir():
+                release.check_static(binary)
+            self.exercise(musl, full=True)
         if full:
             prefix = self.work/"fresh install"
             subprocess.run(["make", "-s", "verify-seed", "install", f"PREFIX={prefix}", "DESTDIR=", "CFLAGS=-O1", "APPFLAGS=-O0",
@@ -163,3 +180,121 @@ class Distribution(unittest.TestCase):
             self.command(prefix, "slopc", "--root", self.work/source,
                          "--file", self.work/source/"tools/native_kernel/main.slop")
             self.exercise(prefix, full=True)
+
+    def test_release_tags_match_the_cli_and_preserve_candidates(self):
+        with patch.object(release.subprocess, "check_output", return_value="slop 0.4.0\n"):
+            for tag in ("v0.4.0", "v0.4.0-rc1", "v0.4.0-rc.12"):
+                with self.subTest(tag=tag), patch.dict(os.environ, SLOP_RELEASE_TAG=tag):
+                    self.assertEqual(release.names(ROOT)[0], "slop-"+tag[1:]+"-src")
+            for tag in ("0.4.0", "v0.4.1", "v0.3.0-rc1", "v0.4.0-rc../1", "v0.4.0\nother=value"):
+                with self.subTest(tag=tag), patch.dict(os.environ, SLOP_RELEASE_TAG=tag):
+                    with self.assertRaisesRegex(ValueError, "does not match"):
+                        release.release_tag(ROOT)
+
+    def test_source_bytes_ignore_host_cpu_permissions_and_zlib(self):
+        script = self.project/"slop"
+        script.write_bytes((ROOT/"slop").read_bytes())
+        script.chmod(0o755)
+        payload = self.project/"main.slop"
+        payload.write_bytes(PROGRAM.encode()*1000)  # Multiple DEFLATE blocks.
+        copies = []
+        for os_name, arch, target in (("Linux", "x86_64", "linux-x86_64"), ("Linux", "aarch64", "linux-arm64"),
+                                      ("Darwin", "arm64", "macos-arm64")):
+            with patch.object(release.platform, "system", return_value=os_name), \
+                    patch.object(release.platform, "machine", return_value=arch):
+                self.assertEqual(release.host(), target)
+                source, native = release.names(ROOT)
+                self.assertTrue(native.endswith("-"+target))
+                payload.chmod(0o755 if arch == "arm64" else 0o600)
+                path = release.archive(self.project, [Path("slop"), Path("main.slop")], self.work, source, 0, source=True)
+                copies.append(path.read_bytes())
+                with tarfile.open(path) as tar:
+                    self.assertEqual(tar.getmember(source+"/slop").mode, 0o755)
+                    self.assertEqual(tar.getmember(source+"/main.slop").mode, 0o644)
+                    self.assertEqual(tar.extractfile(source+"/main.slop").read(), payload.read_bytes())
+        self.assertEqual(len(set(copies)), 1)
+
+    def test_static_check_rejects_wrong_targets_and_dynamic_programs(self):
+        binary = self.work/"tool"
+        binary.write_bytes(b"#!/bin/sh\n")
+        with self.assertRaisesRegex(ValueError, "x86-64 ELF"):
+            release.check_static(binary)
+        binary.write_bytes(b"\x7fELF\x02\x01"+bytes(10)+b"\x02\x00\x3e\x00")
+        for output in ("LOAD\nINTERP", "LOAD\nDYNAMIC", ""):
+            with patch.object(release.subprocess, "check_output", return_value=output):
+                with self.assertRaisesRegex(ValueError, "static executable"):
+                    release.check_static(binary)
+
+    def test_api_diff_uses_release_history_or_initial_snapshot(self):
+        repo = self.project
+        shutil.copyfile(ROOT/"slop", repo/"slop")
+        (repo/"slop").chmod(0o755)
+        api = repo/"std/bounds.slop"
+        report = self.work/"api-diff.txt"
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org", *args],
+                           cwd=repo, check=True, capture_output=True)
+
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        SLOPC=str(ROOT/"build/slopc"), SLOP_RELEASE_TAG=""):
+            git("init", "-q")
+            api.write_text("pub fn first()->usize = 1\n")
+            git("add", ".")
+            git("commit", "-qm", "first")
+            release.api_diff(repo, report)
+            self.assertTrue(report.read_text().startswith("Slop API v1\n"))
+            git("tag", "v0.0.1")
+            git("tag", "v0.0.2")
+            git("tag", "v0.0.2-rc1")
+            api.write_text("pub fn next()->usize = 2\n")
+            git("commit", "-qam", "next")
+            tag = release.release_tag(repo)
+            git("tag", "-am", "current", tag)
+            api.write_text("invalid working copy")
+            release.api_diff(repo, report)
+            self.assertIn("Slop API diff v0.0.2.."+tag, report.read_text())
+            self.assertIn("+ fn std.bounds.next", report.read_text())
+            self.assertIn("- fn std.bounds.first", report.read_text())
+            release.api_diff(repo, report, "v0.0.1")
+            self.assertIn("Slop API diff v0.0.1.."+tag, report.read_text())
+            for invalid in (tag, "v9.9.9", "--help"):
+                with self.assertRaisesRegex(ValueError, "unknown previous"):
+                    release.api_diff(repo, report, invalid)
+
+    def test_merge_requires_three_matching_sources_and_exact_verified_assets(self):
+        base = "slop-"+release.release_tag(ROOT)[1:]+"-"
+        inputs = self.work/"artifacts"
+        source = base+"src.tar.gz"
+        expected = {source, "api-diff.txt"}
+        for target in ("linux-x86_64", "linux-arm64", "macos-arm64"):
+            folder = inputs/("archives-"+target)
+            folder.mkdir(parents=True)
+            (folder/source).write_bytes(b"identical source")
+            for suffix in (["", "-musl"] if target == "linux-x86_64" else [""]):
+                name = base+target+suffix+".tar.gz"
+                (folder/name).write_text(target+suffix)
+                expected.add(name)
+            (folder/"SHA256SUMS").write_text(release.checksums(folder.glob("*.tar.gz")))
+
+        dest = self.work/"merged"
+        with patch.object(release, "api_diff", side_effect=lambda root, path, previous: path.write_text("diff")):
+            release.assemble(ROOT, inputs, dest)
+        self.assertEqual({p.name for p in dest.iterdir()}, expected | {"SHA256SUMS"})
+        lines = [sha256((dest/name).read_bytes()).hexdigest()+"  "+name for name in sorted(expected)]
+        self.assertEqual((dest/"SHA256SUMS").read_text().splitlines(), lines)
+        for target in release.PLATFORMS:
+            folder = inputs/("archives-"+target)
+            original = (folder/source).read_bytes()
+            manifest = (folder/"SHA256SUMS").read_text()
+            (folder/source).write_bytes(original+b"!")
+            with self.assertRaisesRegex(ValueError, "SHA256SUMS mismatch"):
+                release.assemble(ROOT, inputs, self.work/("corrupted-"+target))
+            (folder/"SHA256SUMS").write_text(release.checksums(folder.glob("*.tar.gz")))
+            with self.assertRaisesRegex(ValueError, "source archive differs"):
+                release.assemble(ROOT, inputs, self.work/("different-"+target))
+            (folder/source).write_bytes(original)
+            (folder/"SHA256SUMS").write_text(manifest)
+        (inputs/"archives-linux-x86_64"/(base+"linux-x86_64-musl.tar.gz")).unlink()
+        with self.assertRaisesRegex(ValueError, "unexpected archive set"):
+            release.assemble(ROOT, inputs, self.work/"missing")

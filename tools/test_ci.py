@@ -3,6 +3,9 @@
 import pathlib
 import re
 import shlex
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -75,6 +78,97 @@ class WorkflowTests(unittest.TestCase):
     def test_every_proof_has_a_test(self):
         tests = "\n".join(path.read_text() for path in LAB.glob("test_*.py"))
         self.assertEqual([path.name for path in LAB.glob("prove_*.py") if not re.search(rf"\b{path.stem}\b", tests)], [])
+
+
+RELEASE = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/release.yml").read_text(), flags=re.M)
+JOBS = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", RELEASE.split("\njobs:\n")[1], re.M | re.S))
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_tag_and_dry_run_use_pinned_actions_with_minimal_permissions(self):
+        self.assertIn("on:\n  push:\n    tags: ['v*']\n  workflow_dispatch:", RELEASE)
+        self.assertIn("permissions:\n  contents: read\n", RELEASE)
+        self.assertEqual(RELEASE.count("permissions:"), 2)
+        self.assertIn("permissions:\n      contents: write", JOBS["draft"])
+        self.assertEqual(RELEASE.count(": write"), 1)
+        uses = re.findall(r"^ +(?:- )?uses: (\S+)", RELEASE, re.M)
+        for action in uses:
+            if not action.startswith("./"):
+                self.assertRegex(action, r"^actions/[\w-]+@[0-9a-f]{40}$")
+        checkouts = sum(action.startswith("actions/checkout@") for action in uses)
+        self.assertEqual(RELEASE.count("persist-credentials: false"), checkouts)
+        self.assertNotIn("actions/checkout", JOBS["draft"])
+
+    def test_signature_and_version_gate_the_existing_suites(self):
+        job = JOBS["metadata"]
+        for text in ("github.ref_name || inputs.tag", "tools/distribute.py tag",
+                     "tools.test_lsp.LspTests.test_the_start_and_the_end", "tools.test_mcp.McpTests.test_a_session",
+                     "if: github.event_name == 'push'", "git rev-parse --verify", "^{tag}", "git/tags/$object",
+                     ".verification.verified == true", ".tag == $tag", ".object.sha == $commit"):
+            self.assertIn(text, job)
+        for name, file, workflow in (("linux", "ci", WORKFLOW), ("macos", "macos", MACOS_WORKFLOW)):
+            self.assertIn("on:\n  workflow_call:", workflow)
+            self.assertIn("needs: metadata", JOBS[name])
+            self.assertIn("uses: ./.github/workflows/"+file+".yml", JOBS[name])
+
+    def test_native_runners_test_before_upload(self):
+        job = JOBS["archives"]
+        self.assertEqual(re.findall(r"- runner: (\S+)\s+target: (\S+)", job), [
+            ("ubuntu-24.04", "linux-x86_64"), ("ubuntu-24.04-arm", "linux-arm64"), ("macos-15", "macos-arm64")])
+        for text in ("runs-on: ${{ matrix.runner }}", "needs: metadata", "SLOP_RELEASE_TAG: ${{ needs.metadata.outputs.tag }}",
+                     "if: matrix.target == 'linux-x86_64'", "lab/wasm-requirements.txt", "make -s check-dist-musl\n",
+                     "if: matrix.target != 'linux-x86_64'", "make -s check-dist\n"):
+            self.assertLess(job.index(text), job.index("uses: actions/upload-artifact@"))
+        self.assertIn("name: archives-${{ matrix.target }}", job)
+        self.assertIn("if-no-files-found: error", job)
+        self.assertIn("check-dist-musl: dist-musl", MAKEFILE)
+        self.assertIn("SLOP_DIST_MUSL=1", MAKEFILE)
+
+    def test_all_checks_and_source_comparison_gate_the_draft(self):
+        job = JOBS["assemble"]
+        self.assertIn("needs: [metadata, linux, macos, archives]", job)
+        self.assertIn("fetch-depth: 0", job)
+        self.assertIn("pattern: archives-*", job)
+        self.assertNotIn("merge-multiple: true", job)
+        self.assertIn("path: build/archives", job)
+        steps = ["actions/download-artifact@", 'tools/distribute.py assemble --previous "$PREVIOUS"',
+                 "sha256sum --check --strict SHA256SUMS", "sha256sum SHA256SUMS", "actions/upload-artifact@"]
+        self.assertEqual([job.index(step) for step in steps], sorted(job.index(step) for step in steps))
+        draft = JOBS["draft"]
+        self.assertIn("needs: [metadata, assemble]", draft)
+        self.assertIn("if: github.event_name == 'push' && github.ref_type == 'tag'", draft)
+        self.assertIn("needs.assemble.outputs.digest", draft)
+        self.assertIn("needs.metadata.outputs.object", draft)
+        self.assertIn("name: release", draft)
+        self.assertEqual(draft.count("sha256sum --check --strict"), 2)
+        self.assertEqual(RELEASE.count("gh release "), 1)
+        self.assertIn('gh release create "$GITHUB_REF_NAME"', draft)
+        self.assertIn("--verify-tag --draft", draft)
+
+    def test_draft_command_uses_only_verified_assets_and_marks_candidates(self):
+        # Execute the actual final step with a local stand-in for gh.
+        command = textwrap.dedent(JOBS["draft"].rsplit("run: |\n", 1)[1])
+        stub = r"""
+gh() {
+    if [[ $1 == api ]]; then echo verified; else printf '%s\n' "$@"; fi
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            files = ["api-diff.txt", "source.tar.gz", "native.tar.gz"]
+            (pathlib.Path(tmp)/"SHA256SUMS").write_text("".join("0"*64+"  "+name+"\n" for name in files))
+            for tag, oid in (("v0.4.0", "verified"), ("v0.4.0-rc1", "verified"), ("v0.4.0", "moved")):
+                env = dict(GITHUB_REF_NAME=tag, GITHUB_REPOSITORY="owner/repo", TAG_OBJECT=oid)
+                result = subprocess.run(["bash", "-euc", stub+command], cwd=tmp, env=env, text=True, capture_output=True)
+                args = result.stdout.splitlines()
+                if oid == "moved":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(args)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(args[:3], ["release", "create", tag])
+                    self.assertIn("--draft", args)
+                    self.assertEqual("--prerelease" in args, "-rc" in tag)
+                    self.assertEqual(args[-4:], ["SHA256SUMS", *files])
 
 
 if __name__ == "__main__":

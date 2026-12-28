@@ -1,6 +1,7 @@
 name: Apple Silicon smoke test
 
 on:
+  workflow_call:
   schedule:
     # Weekly Monday 09:17 UTC to catch macOS drift without running on every push.
     - cron: '17 9 * * 1'

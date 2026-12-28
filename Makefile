@@ -655,22 +655,25 @@ else
 endif
 
 PREFIX ?= /usr/local
-.PHONY: install dist check-dist
+.PHONY: install dist dist-musl check-dist check-dist-musl
 # Release binaries must not require the build machine's CPU features.
-install dist: APPFLAGS = -O2
+install dist dist-musl: APPFLAGS = -O2
 ifeq ($(shell uname -s 2>/dev/null),Darwin)
 # Keep the temporary file's process ID out of the Mach-O UUID and signature.
 install dist: LDFLAGS += -Wl,-reproducible,-final_output,$(@F)
 endif
-install dist: selfhost build/slop-verify build/slop-test build/slop-outline build/slop-fmt apps
+install dist dist-musl: selfhost build/slop-verify build/slop-test build/slop-outline build/slop-fmt apps
 install:
 	$(PYTHON) -I -S tools/distribute.py install --prefix "$(PREFIX)" --destdir "$(DESTDIR)" $(APPS)
 
-dist:
-	$(PYTHON) -I -S tools/distribute.py dist $(APPS)
+dist dist-musl:
+	$(PYTHON) -I -S tools/distribute.py $@ $(APPS)
 
 check-dist: dist
 	SLOP_DIST="$(CURDIR)/build/dist" $(PYTHON) -m unittest tools.test_distribution
+
+check-dist-musl: dist-musl
+	SLOP_DIST="$(CURDIR)/build/dist" SLOP_DIST_MUSL=1 $(PYTHON) -m unittest tools.test_distribution
 
 clean:
 	rm -rf build

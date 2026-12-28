@@ -3,14 +3,19 @@
 import argparse
 import gzip
 from hashlib import sha256
+import io
 import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
+import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +24,7 @@ LIB = Path("lib/slop")
 # launcher resolves paths relative to $0, so enter it by its installed path.
 LAUNCHER = b'#!/bin/sh\nexec "${0%/*}/../lib/slop/slop" "$@"\n'
 NATIVE = ("slopc", "slop-verify", "slop-test", "slop-outline", "slop-fmt")
+SOURCE_EXECUTABLES = {Path("slop"), Path("lab/prove_integers.py")}
 
 # The verifier checks digests of compiler sources and runtime headers. Focus
 # also reads the compiler sources. Keep these next to the matching compiler.
@@ -108,69 +114,189 @@ def install(root, prefix, programs):
                 path.replace(prefix/path.relative_to(stage))
 
 
-def archive(root, files, dest, name, epoch):
-    """Record names, bytes and executable bits, independent of local tar defaults."""
+def source_gzip(stream, data, epoch):
+    """Use fixed, stored DEFLATE blocks so even different zlib versions agree."""
+    stream.write(struct.pack("<4sIBB", b"\x1f\x8b\x08\x00", epoch, 0, 255))
+    for start in range(0, len(data), 65535):
+        block = data[start:start+65535]
+        last = start+len(block) == len(data)
+        stream.write(struct.pack("<BHH", last, len(block), len(block) ^ 65535))
+        stream.write(block)
+    stream.write(struct.pack("<II", zlib.crc32(data), len(data) & 0xffffffff))
+
+
+def archive(root, files, dest, name, epoch, *, source=False):
+    """Normalize paths, permissions, owner and timestamps on every host."""
     out = dest/(name+".tar.gz")
-    with out.open("wb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=epoch,
-                                                compresslevel=9) as gz:
-        with tarfile.open(fileobj=gz, mode="w") as tar:
-            for relative in sorted(files):
-                path = root/relative
-                entry = tarfile.TarInfo(name+"/"+relative.as_posix())
-                entry.mtime = epoch
-                if path.is_symlink():
-                    entry.type = tarfile.SYMTYPE
-                    entry.mode = 0o777
-                    entry.linkname = os.readlink(path)
-                    tar.addfile(entry)
-                else:
-                    entry.mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
-                    entry.size = path.stat().st_size
-                    with path.open("rb") as content:
-                        tar.addfile(entry, content)
+    with out.open("wb") as stream:
+        payload = io.BytesIO() if source else gzip.GzipFile(filename="", mode="wb", fileobj=stream,
+                                                           mtime=epoch, compresslevel=9)
+        with payload:
+            with tarfile.open(fileobj=payload, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                for relative in sorted(files):
+                    path = root/relative
+                    entry = tarfile.TarInfo(name+"/"+relative.as_posix())
+                    entry.mtime = epoch
+                    if path.is_symlink():
+                        entry.type = tarfile.SYMTYPE
+                        entry.mode = 0o777
+                        entry.linkname = os.readlink(path)
+                        tar.addfile(entry)
+                    else:
+                        executable = relative in SOURCE_EXECUTABLES if source else path.stat().st_mode & 0o111
+                        entry.mode = 0o755 if executable else 0o644
+                        entry.size = path.stat().st_size
+                        with path.open("rb") as content:
+                            tar.addfile(entry, content)
+            if source:
+                source_gzip(stream, payload.getbuffer(), epoch)
     return out
 
 
-def names(root):
+TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc\.?[0-9]+)?")
+PLATFORMS = ("linux-x86_64", "linux-arm64", "macos-arm64")
+
+
+def release_tag(root):
     version = subprocess.check_output([root/"slop", "--version"], text=True).strip()
-    if not re.fullmatch(r"slop [0-9]+[.][0-9]+[.][0-9]+", version):
-        raise ValueError(f"unexpected slop version: {version}")
-    base = version.replace(" ", "-")
+    tag = os.environ.get("SLOP_RELEASE_TAG") or "v"+version.removeprefix("slop ")
+    match = TAG.fullmatch(tag)
+    if not match or version not in ("slop "+match[1], "slop "+tag[1:]):
+        raise ValueError(f"release tag {tag!r} does not match {version!r}")
+    return tag
+
+
+def host():
     system = "macos" if platform.system() == "Darwin" else platform.system().lower()
-    return base+"-src", f"{base}-{system}-{platform.machine()}"
+    machine = platform.machine().lower()
+    return system+"-"+{"aarch64": "arm64", "amd64": "x86_64"}.get(machine, machine)
 
 
-def distribute(root, dest, programs, epoch):
+def names(root):
+    base = "slop-"+release_tag(root)[1:]
+    return base+"-src", base+"-"+host()
+
+
+def check_static(path):
+    """Reject a wrong target, an ELF interpreter or a dynamic dependency."""
+    with path.open("rb") as binary:
+        header = binary.read(20)
+    # ELF64, little endian, ET_EXEC, EM_X86_64.
+    if not header.startswith(b"\x7fELF\x02\x01") or header[16:] != b"\x02\x00\x3e\x00":
+        raise ValueError(f"expected an x86-64 ELF executable: {path}")
+    headers = subprocess.check_output(["readelf", "-lW", path], text=True, env=dict(os.environ, LC_ALL="C"))
+    if "LOAD" not in headers or "INTERP" in headers or "DYNAMIC" in headers:
+        raise ValueError(f"expected a static executable: {path}")
+
+
+def musl_install(source, prefix, programs, zig):
+    """Use a fresh build tree so no host executable can leak into the archive."""
+    if host() != "linux-x86_64":
+        raise ValueError("build the musl archive on x86-64 Linux")
+    if not zig:
+        raise ValueError("install lab/wasm-requirements.txt in .venv or set ZIG")
+    with tarfile.open(source) as tar:
+        tar.extractall(prefix.parent, filter="data")
+    checkout = prefix.parent/source.name.removesuffix(".tar.gz")
+    env = os.environ.copy()
+    for key in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "SLOPC"):
+        env.pop(key, None)
+    subprocess.run(["make", "-s", "all", "apps", "APPFLAGS=-O2",
+                    f"CC={shlex.quote(str(zig))} cc -target x86_64-linux-musl",
+                    "LDFLAGS=-static -s"], cwd=checkout, env=env, check=True)
+    install(checkout, prefix, programs)
+    for binary in (prefix/LIB/"build").iterdir():
+        check_static(binary)
+
+
+def checksums(paths):
+    return "".join(f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(paths, key=lambda p: p.name))
+
+
+def distribute(root, dest, programs, epoch, *, musl=False):
     if not 0 <= epoch <= 0xffffffff:
         raise ValueError("SOURCE_DATE_EPOCH must fit a gzip timestamp")
     source, native = names(root)
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         work = Path(tmp)
-        prefix = work/"prefix"
-        install(root, prefix, programs)
-        files = [p.relative_to(prefix) for p in prefix.rglob("*") if not p.is_dir()]
-        archives = [archive(root, inventory(root, source=True), work, source, epoch),
-                    archive(prefix, files, work, native, epoch)]
+        archives = [archive(root, inventory(root, source=True), work, source, epoch, source=True)]
+        targets = (native, native+"-musl") if musl else (native,)
+        for name in targets:
+            prefix = work/name
+            if name == native:
+                install(root, prefix, programs)
+            else:
+                musl_install(archives[0], prefix, programs, os.environ.get("ZIG"))
+            files = [p.relative_to(prefix) for p in prefix.rglob("*") if not p.is_dir()]
+            archives.append(archive(prefix, files, work, name, epoch))
         sums = work/"SHA256SUMS"
-        sums.write_text("".join(f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in archives))
+        sums.write_text(checksums(archives))
         for path in [*archives, sums]:
             path.replace(dest/path.name)
 
 
+def api_diff(root, output, previous=None):
+    """Compare Git blobs, never executing the old toolchain. Start with a snapshot."""
+    tag = release_tag(root)
+    here = subprocess.check_output(["git", "tag", "--points-at", "HEAD"], cwd=root, text=True).splitlines()
+    current = tag if tag in here else "HEAD"
+    tags = subprocess.check_output(["git", "-c", "versionsort.suffix=-rc", "tag", "--merged", "HEAD",
+                                    "--list", "v*", "--sort=-version:refname"], cwd=root, text=True).splitlines()
+    candidates = [t for t in tags if TAG.fullmatch(t) and t != current]
+    if previous:
+        if previous not in candidates:
+            raise ValueError(f"unknown previous release: {previous!r}")
+    else:
+        previous = next(iter(candidates), None)
+    args = ["git-diff", "--from", previous, "--to", current] if previous else ["snapshot"]
+    subprocess.run([sys.executable, "-I", "-S", ROOT/"tools/api_diff.py", *args, "--root", root, "-o", output],
+                   cwd=root, check=True)
+
+
+def assemble(root, inputs, dest, previous=None):
+    """Require each runner's exact manifest and identical source bytes before merging."""
+    base = "slop-"+release_tag(root)[1:]+"-"
+    source = base+"src.tar.gz"
+    dest.mkdir(parents=True, exist_ok=False)
+    for target in PLATFORMS:
+        folder = inputs/("archives-"+target)
+        names = [source, base+target+".tar.gz"]
+        if target == "linux-x86_64":
+            names.append(base+target+"-musl.tar.gz")
+        if set(p.name for p in folder.iterdir()) != {*names, "SHA256SUMS"}:
+            raise ValueError(f"unexpected archive set from {target}")
+        if checksums(folder/n for n in names) != (folder/"SHA256SUMS").read_text():
+            raise ValueError(f"SHA256SUMS mismatch for {target}")
+        for name in names:
+            if name == source and (dest/name).exists():
+                if (dest/name).read_bytes() != (folder/name).read_bytes():
+                    raise ValueError(f"source archive differs on {target}")
+            else:
+                shutil.copyfile(folder/name, dest/name)
+    api_diff(root, dest/"api-diff.txt", previous)
+    (dest/"SHA256SUMS").write_text(checksums(dest.iterdir()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "dist"))
+    parser.add_argument("action", choices=("install", "dist", "dist-musl", "tag", "assemble"))
     parser.add_argument("--prefix")
     parser.add_argument("--destdir")
+    parser.add_argument("--previous")
     parser.add_argument("apps", nargs="*")
     args = parser.parse_intermixed_args()
     programs = (*NATIVE, *args.apps)
     try:
         if args.action == "install":
             install(ROOT, destination(args.prefix, args.destdir), programs)
+        elif args.action == "tag":
+            print(release_tag(ROOT))
+        elif args.action == "assemble":
+            assemble(ROOT, ROOT/"build/archives", ROOT/"build/release", args.previous)
         else:
-            distribute(ROOT, ROOT/"build/dist", programs, int(os.environ.get("SOURCE_DATE_EPOCH", "0")))
+            distribute(ROOT, ROOT/"build/dist", programs, int(os.environ.get("SOURCE_DATE_EPOCH", "0")),
+                       musl=args.action == "dist-musl")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
