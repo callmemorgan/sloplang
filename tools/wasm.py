@@ -190,6 +190,27 @@ def read_component(path, output):
     return read(path)
 
 
+def dependencies(paths, output, compiler):
+    """Check the union once. Only the explicitly supplied roots are direct imports."""
+    from lab import bundle
+    from tools.verify import check_nodes
+
+    inputs, nodes = {}, {}
+    for path in paths:
+        data = read_component(path, output)
+        graph = bundle.graph(data)
+        inputs[path] = next(reversed(graph))
+        nodes.update(graph)
+        if len(nodes) >= bundle.MAX_MODULES:
+            raise verified.Failure("bundle_limit", "too many certified components")
+    checked = check_nodes(nodes, compiler)
+    direct = {key: checked[key] for key in sorted(set(inputs.values()))}
+    if len(nodes) == 1:
+        # A single standalone import keeps the original two-library encoding.
+        return inputs, direct, {"component": data}
+    return inputs, direct, {"components": {key: node.record() for key, node in nodes.items()}}
+
+
 def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
           exports=(), require_code=False, recheck=None, proof=None, no_z3=False, library=None, certified=False,
           component=None):
@@ -197,12 +218,14 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         raise ValueError("code proofs and exports from a command require source verification")
     if certified and (not verify or library is None or recheck is not None):
         raise ValueError("a certified build needs a new library and source verification")
-    if component is not None and (not certified or proof is not None):
+    paths = (component,) if isinstance(component, Path) else component or ()
+    if paths and (not certified or proof is not None):
         raise ValueError("--component needs a fresh --certified build without --proof")
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
-    spec = component_bytes = None
+    spec = None
+    inputs, options = {}, {}
 
     if verify:
         from lab import codeproof
@@ -214,14 +237,12 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             std_root = ROOT / "std"
         command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET,
                                        subject=library or "main")
-        if component is not None:
+        if paths:
             from lab import contract_components
-            from tools.verify import check_component
 
-            component_bytes = read_component(component, output)
-            checked = check_component(component_bytes, compiler)
+            inputs, direct, options = dependencies(paths, output, compiler)
             code, report, program, certificate = contract_components.prove(
-                command, checked, root or source.absolute().parent, std_root, no_z3=no_z3)
+                command, direct, root or source.absolute().parent, std_root, no_z3=no_z3)
         elif certified and proof is None and not no_z3:
             code, report, program, certificate = recorded(command)
         else:
@@ -246,7 +267,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         if certified:
             from lab import bundle
             modules = bundle.collect(program, root or source.absolute().parent, std_root)
-            document = bundle.encode((library, *exports), modules, certificate, component=component_bytes)
+            bundle.check_names(modules)
         verified.check_destination(report, output)
     elif library is not None:
         from lab import codeproof
@@ -275,10 +296,13 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         if verify:
             confirm(command, report, candidate, spec)
             if certified:
+                document = bundle.encode((library, *exports), modules, certificate,
+                                         code_sha256=report["executable_sha256"], **options)
                 seal(report, candidate, document, compiler)
                 verified.confirm(command, report["revision"])
-                if component is not None and read_component(component, output) != component_bytes:
-                    raise verified.Failure("stale_context", "the certified component changed during the build")
+                for path, digest in inputs.items():
+                    if sha256(read_component(path, output)).hexdigest() != digest:
+                        raise verified.Failure("stale_context", "a certified component changed during the build")
             verified.check_destination(report, output)
         else:
             raw = candidate.read_bytes()
@@ -327,7 +351,7 @@ def main():
     parser.add_argument("--certified", action="store_true",
                         help="carry the sources and their proof in the library for ./slop verify")
     parser.add_argument("--component", action="append", type=Path, metavar="LIBRARY.wasm",
-                        help="reuse a certified import's proof in a new --certified library")
+                        help="reuse a certified import's proof in a new --certified library (repeatable)")
     parser.add_argument("--export", action="append", default=[], metavar="NAME",
                         help="export a public function of scalars and byte slices and prove its instructions")
     parser.add_argument("--json", action="store_true", help="print a machine-readable build report")
@@ -342,8 +366,8 @@ def main():
     verify = args.policy != [False]
     if args.library and len(args.library) != 1:
         parser.error("use --library once")
-    if args.component and len(args.component) != 1:
-        parser.error("use --component once")
+    if args.component and len(set(args.component)) != len(args.component):
+        parser.error("supply each --component path once")
     if args.certified and (not args.library or args.recheck or not verify):
         parser.error("use --certified to build a --library. Check the finished file with ./slop verify")
     if args.component is not None and (not args.certified or args.proof is not None):
@@ -358,7 +382,7 @@ def main():
                        std_root=args.std_root, verify=verify, as_json=args.json, exports=args.export,
                        require_code=args.require_code_proof, recheck=args.recheck,
                        proof=args.proof, no_z3=args.no_z3, library=args.library[0] if args.library else None,
-                       certified=args.certified, component=args.component[0] if args.component else None)
+                       certified=args.certified, component=args.component)
         if verify:
             verified.human(verified.describe(report, args.json), sys.stdout)
             if not args.json:

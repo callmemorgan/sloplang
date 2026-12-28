@@ -1,0 +1,8 @@
+use decimal_pair.{parse_pair}
+
+pub fn parse_year(a b:u8)->u16 !{}
+  ensures out==(if 48<=a<=57 && 48<=b<=57 then 2000+10*(a-48)+(b-48) else 65535)
+= {
+  let n=parse_pair(a,b)
+  if n==255 then 65535 else 2000+u16(n)
+}

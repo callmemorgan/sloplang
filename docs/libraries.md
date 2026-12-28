@@ -365,6 +365,12 @@ With `--json`, hitting a limit reports the code `verify_limit`. The `limit` fiel
 
 Because a certified library embeds the full source of every module it uses—including private functions and comments—make sure you want to share them. Nothing in the file says who built it. A different version of Slop can also refuse a good file if it asks different proof questions, so rebuild the file with the version its readers use. See [how the check works](../design/verification.md#libraries-with-their-own-evidence) for details.
 
+### Reuse certified libraries
+
+When building a caller with `--certified`, pass `--component LIBRARY.wasm` once per direct dependency. The build needs matching Slop sources for every import, and each caller can use only the certified exports of its direct dependencies. Dependencies can share a library as long as its complete file has the same SHA-256 digest on every branch. Component names and export names must be unique across the graph. Cycles, callbacks, and dependencies with recursive or generic functions are unsupported.
+
+The finished module exposes only the caller’s exports and memory. `./slop verify` checks every source proof and each library’s instructions offline. Repeat `--component` at verification time to require exact copies of any direct or transitive dependencies. See the [chain and diamond examples](../examples/contracts/README.md#combine-a-chain-or-a-diamond).
+
 ## More linked-code examples
 
 For worked examples that check products, signed divisions, 64-bit multiplication, retry delays, transfers, and day counts in linked native and WebAssembly binaries, see the [contract examples](../examples/contracts/README.md).

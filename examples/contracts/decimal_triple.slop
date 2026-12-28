@@ -1,0 +1,10 @@
+use decimal_hundreds.{hundreds}
+use decimal_pair.{parse_pair}
+
+pub fn parse_triple(a b c:u8)->u16 !{}
+  ensures out==(if 48<=a<=57 && 48<=b<=57 && 48<=c<=57
+                then 100*(a-48)+10*(b-48)+(c-48) else 65535)
+= {
+  let rest=parse_pair(b,c)
+  if a<48 || a>57 || rest==255 then 65535 else hundreds(a)+u16(rest)
+}

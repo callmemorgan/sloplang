@@ -1,0 +1,6 @@
+use digit.{digit_value}
+
+pub fn hundreds(c:u8)->u16 !{}
+  requires 48<=c<=57
+  ensures out==100*(c-48)
+= 100*u16(digit_value(c))

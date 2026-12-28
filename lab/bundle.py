@@ -8,6 +8,7 @@ directory. It never says whether the library is correct.
 
 from base64 import b64decode, b64encode
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ from .focus_proof import Failure
 
 FORMAT = "slop-bundle-1"
 COMPOSITION = "slop-composition-1"
+GRAPH = "slop-composition-2"
 TARGET = "wasm32-wasi"
 # Room for a certificate at its own limit and a few megabytes of source.
 MAX_SIZE = 12 * 1024 * 1024
@@ -62,10 +64,26 @@ class Bundle:
     modules: tuple
     certificate: bytes
     component: bytes | None = None
+    components: dict | None = None
+    code_sha256: str | None = None
 
     @property
     def format(self):
+        if self.components is not None:
+            return GRAPH
         return FORMAT if self.component is None else COMPOSITION
+
+
+def binary(encoded):
+    if type(encoded) is not str or not encoded:
+        refuse("expected a certified component")
+    try:
+        data = b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise Failure("bundle_format", "cannot read the carried component") from exc
+    if b64encode(data).decode() != encoded:
+        refuse("the component is not in its canonical form")
+    return data
 
 
 def check_names(modules):
@@ -80,6 +98,14 @@ def check_names(modules):
         for place in (file, *file.parents):
             if spelling.setdefault(str(place).lower(), place) != place:
                 refuse("two import paths differ only in case", "bundle_names")
+
+
+def check_exports(names):
+    if (type(names) is not list or not 0 < len(names) <= codeproof.MAX_EXPORTS or
+            any(type(name) is not str or len(name) > MAX_NAME for name in names) or len(set(names)) != len(names)):
+        refuse("expected a bounded list of distinct export names")
+    for name in names:
+        codeproof.check_export_name(name)
 
 
 def decode(data):
@@ -103,31 +129,24 @@ def decode(data):
         raise Failure("bundle_format", "cannot read the evidence") from exc
     if not canonical:
         refuse("the evidence is not in its canonical form")
-    if type(doc) is not dict or doc.get("format") not in (FORMAT, COMPOSITION):
-        refuse(f"expected evidence in the {FORMAT} or {COMPOSITION} format", "bundle_version")
+    if type(doc) is not dict or doc.get("format") not in (FORMAT, COMPOSITION, GRAPH):
+        refuse(f"expected evidence in the {FORMAT}, {COMPOSITION} or {GRAPH} format", "bundle_version")
     fields = {"certificate", "entry", "exports", "format", "modules", "target"}
-    component = None
+    component = components = None
     if doc["format"] == COMPOSITION:
         fields.add("component")
-        encoded = doc.get("component")
-        if type(encoded) is not str or not encoded:
-            refuse("expected a certified component")
-        try:
-            component = b64decode(encoded, validate=True)
-        except ValueError as exc:
-            raise Failure("bundle_format", "cannot read the carried component") from exc
-        if b64encode(component).decode() != encoded:
-            refuse("the component is not in its canonical form")
+        component = binary(doc.get("component"))
+    elif doc["format"] == GRAPH:
+        fields.update(("components", "code_sha256"))
+        components = doc.get("components")
+        if type(components) is not dict or not 2 <= len(components) < MAX_MODULES:
+            refuse("expected a bounded table of certified dependencies")
     if set(doc) != fields:
         refuse("unknown or missing field in the evidence")
     if doc["target"] != TARGET or type(doc["certificate"]) is not dict:
         refuse(f"expected a source certificate for {TARGET}")
     names, rows = doc["exports"], doc["modules"]
-    if (type(names) is not list or not 0 < len(names) <= codeproof.MAX_EXPORTS or
-            any(type(name) is not str or len(name) > MAX_NAME for name in names) or len(set(names)) != len(names)):
-        refuse("expected a bounded list of distinct export names")
-    for name in names:
-        codeproof.check_export_name(name)
+    check_exports(names)
     if type(rows) is not list or not 0 < len(rows) <= MAX_MODULES:
         refuse("expected a bounded list of modules")
     modules = []
@@ -142,17 +161,26 @@ def decode(data):
     check_names(modules)
     if modules[0].role != "project" or doc["entry"] != modules[0].path:
         refuse("the entry has to be the first project module")
-    return Bundle(tuple(names), tuple(modules), certificates.packed(doc["certificate"]) + b"\n", component)
+    return Bundle(tuple(names), tuple(modules), certificates.packed(doc["certificate"]) + b"\n",
+                  component, components, doc.get("code_sha256"))
 
 
-def encode(exports, modules, certificate, *, component=None):
-    """The same library gives the same bytes. No date, version or local path is recorded."""
-    data = certificates.packed({
-        "format": FORMAT if component is None else COMPOSITION,
-        **({} if component is None else {"component": b64encode(component).decode()}),
+def document(exports, modules, certificate, *, component=None, components=None, code_sha256=None):
+    result = {
+        "format": FORMAT,
         "target": TARGET, "entry": modules[0].path, "exports": list(exports),
         "modules": [{"path": m.path, "role": m.role, "source": m.source.decode()} for m in modules],
-        "certificate": certificates.parse(certificate)})
+        "certificate": certificate}
+    if components is not None:
+        result.update(format=GRAPH, components=components, code_sha256=code_sha256)
+    elif component is not None:
+        result.update(format=COMPOSITION, component=b64encode(component).decode())
+    return result
+
+
+def encode(exports, modules, certificate, **options):
+    """The same library gives the same bytes. No date, version or local path is recorded."""
+    data = certificates.packed(document(exports, modules, certificates.parse(certificate), **options))
     decode(data)
     return data
 
@@ -180,6 +208,134 @@ def split(data):
     if document is not None and attach(code, document) != data:
         refuse("the evidence section is not in its shortest form")
     return code, document
+
+
+@dataclass(frozen=True)
+class Library:
+    """An artifact recovered from the file, still awaiting both proof checks."""
+
+    code: bytes
+    carried: Bundle
+    size: int
+    dependencies: tuple
+
+    def record(self):
+        # One copy of each source in the outer bundle. A node needs only
+        # the module paths in its own compiler's order.
+        return {"code": b64encode(self.code).decode(), "exports": list(self.carried.exports),
+                "modules": [m.path for m in self.carried.modules],
+                "certificate": certificates.parse(self.carried.certificate)}
+
+
+def library(raw):
+    code, data = split(raw)
+    if data is None:
+        refuse("this module carries no Slop evidence. Build it with ./slop wasm "
+               "--certified, or use --recheck with its sources", "bundle_missing")
+    carried = decode(data)
+    if carried.format == GRAPH and carried.code_sha256 != sha256(code).hexdigest():
+        refuse("the linked code differs from its recorded digest", "component_digest")
+    return code, carried
+
+
+def links(certificate):
+    """Read the direct edges. Evidence.begin checks them again against the verified artifacts."""
+    if type(certificate) is not dict or type(certificate.get("unit")) is not dict:
+        refuse("expected a component certificate")
+    unit = certificate["unit"]
+    if "component_sha256" not in unit:
+        return ()
+    value = unit["component_sha256"]
+    keys = [value] if type(value) is str else value
+    if (type(keys) is not list or not 0 < len(keys) < MAX_MODULES or
+            (len(keys) == 1 and type(value) is not str) or
+            any(type(k) is not str or not re.fullmatch("[0-9a-f]{64}", k) for k in keys) or
+            keys != sorted(set(keys))):
+        refuse("expected distinct component digests in order", "component_digest")
+    return tuple(keys)
+
+
+def restore(key, row, sources, direct, below, table, leaves):
+    """Recreate the complete file to check its digest, including its transitive evidence."""
+    paths = row["modules"]
+    if (type(paths) is not list or not 0 < len(paths) < MAX_MODULES or
+            any(type(p) is not str or p not in sources for p in paths) or len(set(paths)) != len(paths)):
+        refuse("expected distinct module paths from the carried sources", "component_import")
+    # A subset of the outer module table already passed check_names. Keep
+    # references to its sources even when many branches share a large leaf.
+    modules = tuple(sources[path] for path in paths)
+    if modules[0].role != "project":
+        refuse("a component must start with a project module")
+    check_exports(row["exports"])
+    code = binary(row["code"])
+    if len(code) > wasm_binary.MAX_SIZE:
+        refuse("module exceeds the code proof size limit", "code_format")
+
+    # One leaf uses the original two-library representation. Larger
+    # compositions contain a flat table of precisely the reachable nodes.
+    leaf = leaves[direct[0]] if len(below) == 1 else None
+    components = {k: table[k] for k in below} if len(below) > 1 else None
+    digest = sha256(code).hexdigest() if components else None
+    doc = document(row["exports"], modules, row["certificate"], component=leaf, components=components,
+                   code_sha256=digest)
+    encoded = certificates.packed(doc)
+    if len(encoded) > MAX_SIZE:
+        refuse("the evidence exceeds the size limit", "bundle_limit")
+    data = attach(code, encoded)
+    if sha256(data).hexdigest() != key:
+        refuse("a carried component differs from its recorded digest", "component_digest")
+    if not direct:
+        leaves[key] = data
+    child = Bundle(tuple(row["exports"]), modules, certificates.packed(row["certificate"]) + b"\n",
+                   leaf, components, digest)
+    return Library(code, child, len(data), direct)
+
+
+def graph(raw):
+    """Recover exact file identities, leaves first. Never expand a diamond into a tree."""
+    code, carried = library(raw)
+    nodes = {}
+    needs = ()
+    if carried.component is not None:
+        data = carried.component
+        child_code, child = library(data)
+        if child.format != FORMAT:
+            refuse("expected a standalone certified component", "component_boundary")
+        digest = sha256(data).hexdigest()
+        nodes[digest] = Library(child_code, child, len(data), ())
+        needs = (digest,)
+    elif carried.components is not None:
+        table = carried.components
+        sources = {m.path: m for m in carried.modules}
+        visiting, closures, leaves = set(), {}, {}
+
+        def visit(key):
+            if key in visiting:
+                refuse("cycle in the certified dependencies", "component_cycle")
+            if key in closures:
+                return closures[key]
+            if key not in table:
+                refuse("a required certified component is missing", "component_digest")
+            row = table[key]
+            if type(row) is not dict or set(row) != {"code", "modules", "exports", "certificate"}:
+                refuse("expected the code, modules, exports and certificate of a component")
+            visiting.add(key)
+            direct = links(row["certificate"])
+            below = set()
+            for dep in direct:
+                below.update(visit(dep))
+            visiting.remove(key)
+            nodes[key] = restore(key, row, sources, direct, below, table, leaves)
+            closures[key] = below | {key}
+            return closures[key]
+
+        needs = links(certificates.parse(carried.certificate))
+        for digest in needs:
+            visit(digest)
+        if nodes.keys() != table.keys():
+            refuse("the library carries an unrelated component", "component_import")
+    nodes[sha256(raw).hexdigest()] = Library(code, carried, len(raw), needs)
+    return nodes
 
 
 def collect(program, root, std_root):

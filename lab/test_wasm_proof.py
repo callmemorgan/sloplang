@@ -1,11 +1,13 @@
 """A linked module must satisfy its own interface without relying on its producer."""
 
+from base64 import b64decode, b64encode
 from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
 import random
 import shlex
+import shutil
 import subprocess
 import sys
 import unittest
@@ -15,7 +17,7 @@ import z3
 
 from lab import codeproof, linked_memory, test_byte_contracts as binary, test_policy as policy, test_verified as builds
 from lab import bundle, linked_integer, proof_calls, second_tries, verified, wasm_binary, wasm_proof
-from tools import wasm
+from tools import verify, wasm
 
 
 SERVICE = builds.EXAMPLES / "service.slop"
@@ -611,6 +613,203 @@ f._start()
 if (f.selected) for (let x=-3;x<65536;x++)
   assert.equal(f.selected(x), Number(500<=x && x<600))
 """, self.output, *names[1:]], timeout=15, check=True)
+
+
+class ComponentGraphs(unittest.TestCase):
+    """Exercise the same graph through the CLI, the proof checker and a Wasm engine."""
+
+    script = builds.VerifiedBuild.script
+    call = policy.ProofPolicy.call
+
+    def setUp(self):
+        builds.VerifiedBuild.setUp(self)
+        self.env.update(PYTHON=self.script("bare", "exec " + shlex.quote(sys.executable) + ' -I -S "$@"'),
+                        ZIG=binary.ZIG, CC="/no-cc")
+        self.src = self.work / "producer"
+        self.src.mkdir()
+        for name in ("digit", "decimal_pair", "decimal_year", "decimal_hundreds", "decimal_triple"):
+            shutil.copy(builds.EXAMPLES / (name + ".slop"), self.src)
+        self.digit = self.build("digit", "digit_value")
+        self.pair = self.build("decimal_pair", "parse_pair", self.digit)
+
+    def build(self, name, export, *dependencies, extra=(), status=0):
+        path = self.src / (name + ".wasm")
+        flags = [arg for dep in dependencies for arg in ("--component", dep)]
+        run = self.call("wasm", self.src / (name + ".slop"), "--library", export, "--certified",
+                        "--no-z3", "--json", *flags, *extra, "-o", path, status=status, timeout=180)
+        if status:
+            return json.loads(run.stderr)["code"]
+        self.built = json.loads(run.stdout)
+        return path
+
+    def test_offline_chain_diamond_and_two_more_calls_into_their_shared_graph(self):
+        year = self.build("decimal_year", "parse_year", self.pair)
+        hundreds = self.build("decimal_hundreds", "hundreds", self.digit)
+        triple = self.build("decimal_triple", "parse_triple", self.pair, hundreds)
+        raw = triple.read_bytes()
+        self.build("decimal_triple", "parse_triple", hundreds, self.pair)
+        self.assertEqual(triple.read_bytes(), raw)
+        self.assertEqual([f["name"] for f in self.built["functions"]], ["parse_triple"])
+        (self.src / "codes.slop").write_text("""use decimal_triple.{parse_triple}
+use decimal_year.{parse_year}
+pub fn status(d:u8)->u16 requires 48<=d<=57 ensures out==200+d-48 = parse_triple(50,48,d)
+pub fn year(d:u8)->u16 requires 48<=d<=57 ensures out==2020+d-48 = parse_year(50,d)
+""")
+        final = self.build("codes", "status", year, triple, extra=("--export", "year"))
+        paths = [self.digit, self.pair, hundreds, year, triple, final]
+        digests = {p.stem: sha256(p.read_bytes()).hexdigest() for p in paths}
+        subprocess.run([binary.NODE, "-e", """
+const assert = require("node:assert/strict")
+function load(i, ...names) {
+  const m = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[i]))
+  assert.deepEqual(WebAssembly.Module.imports(m), [])
+  const f = new WebAssembly.Instance(m).exports
+  assert.deepEqual(Object.keys(f).sort(), ["memory", ...names].sort())
+  return f
+}
+const {digit_value} = load(1, "digit_value"), {parse_pair} = load(2, "parse_pair")
+const {hundreds} = load(3, "hundreds"), {parse_year} = load(4, "parse_year")
+const {parse_triple} = load(5, "parse_triple"), {status, year} = load(6, "status", "year")
+for (let a=0; a<256; a++) for (let b=0; b<256; b++) {
+  const valid = 48<=a && a<=57 && 48<=b && b<=57
+  const n = 10*(a-48)+b-48
+  assert.equal(parse_pair(a,b), valid ? n : 255)
+  assert.equal(parse_year(a,b), valid ? 2000+n : 65535)
+  for (let c=0; c<256; c++)
+    assert.equal(parse_triple(a,b,c), valid && 48<=c && c<=57 ? 10*n+c-48 : 65535)
+}
+for (let a=0; a<10; a++) {
+  assert.equal(digit_value(a+48), a)
+  assert.equal(hundreds(a+48), a*100)
+  assert.equal(status(a+48), 200+a)
+  assert.equal(year(a+48), 2020+a)
+}
+""", *paths], timeout=15, check=True)
+        self.env["ZIG"] = "/no-linker"
+        pinned = json.loads(self.call("verify", final, "--component", self.digit, "--component", triple, "--json").stdout)
+        self.assertEqual({r["entry"] for r in pinned["components"] if r.get("pinned")}, {"digit", "decimal_triple"})
+        bad = self.call("verify", final, "--component", triple, "--component", final, "--json", status=1)
+        self.assertEqual(json.loads(bad.stderr)["code"], "component_digest")
+        shutil.copy(final, self.output)
+        shutil.rmtree(self.src)
+        report = json.loads(self.call("verify", self.output, "--json").stdout)
+        self.assertEqual(report["format"], bundle.GRAPH)
+        self.assertEqual(report["components"], self.built["bundle"]["components"])
+        self.assertEqual(len(report["components"]), len(paths))
+        self.assertEqual({r["entry"]: r["sha256"] for r in report["components"]}, digests)
+        for row in report["components"]:
+            self.assertTrue(row["certificate"]["replayed"])
+            self.assertEqual(row["certificate"]["solver_queries"], 0)
+        self.assertEqual(sum(digests["digit"] in r["uses"] for r in report["components"]), 2)
+        doc = json.loads(bundle.split(self.output.read_bytes())[1])
+        self.assertEqual(set(doc["components"]), set(digests.values()) - {digests["codes"]})
+        self.assertEqual(len(doc["modules"]), len(paths))
+        text = self.call("verify", self.output).stdout.decode()
+        self.assertEqual(text.count("Uses digit_value from digit"), 2)
+        wanted = self.work / "wanted.slop"
+        expected = "pub fn status(d:u8)->u16 requires 48<=d<=57 ensures 200<=out<=209 = 200\n"
+        wanted.write_text(expected)
+        self.call("verify", self.output, "--expect", wanted)
+        wanted.write_text(expected.replace("209", "208"))
+        bad = self.call("verify", self.output, "--expect", wanted, "--json", status=1)
+        self.assertEqual(json.loads(bad.stderr)["code"], "weaker_postcondition")
+        with patch.object(wasm_proof, "validate", wraps=wasm_proof.validate) as validate:
+            verify.check(self.output.read_bytes(), builds.COMPILER)
+        self.assertEqual(validate.call_count, len(paths))
+
+    def refused(self, data, code):
+        with self.assertRaises(verified.Failure) as caught:
+            verify.check(data, builds.COMPILER)
+        self.assertEqual(caught.exception.fields["code"], code, caught.exception.fields)
+
+    def test_graph_relationships_and_every_embedded_image_are_checked(self):
+        from lab.test_bundle import edit
+
+        hundreds = self.build("decimal_hundreds", "hundreds", self.digit)
+        raw = self.build("decimal_triple", "parse_triple", self.pair, hundreds).read_bytes()
+        code, document = bundle.split(raw)
+        table = json.loads(document)["components"]
+        digit = sha256(self.digit.read_bytes()).hexdigest()
+        pair = sha256(self.pair.read_bytes()).hexdigest()
+        self.refused(edit(raw, lambda d: d["components"].pop(digit)), "component_digest")
+        self.refused(edit(raw, lambda d: d["components"][digit]["certificate"]["unit"].update(
+            component_sha256=pair)), "component_cycle")
+        self.refused(edit(raw, lambda d: d["components"].update({"0"*64: table[digit]})), "component_import")
+        self.refused(edit(raw, lambda d: d["certificate"]["unit"].update(component_sha256=[pair, pair])),
+                     "component_digest")
+        self.refused(edit(raw, lambda d: d["components"][pair]["certificate"]["unit"].update(
+            component_sha256="0"*64)), "component_digest")
+        self.refused(edit(raw, lambda d: d["components"][pair].update(code="!")), "bundle_format")
+        self.refused(edit(raw, lambda d: d["components"][pair].update(exports=["other"])), "component_digest")
+        self.refused(edit(raw, lambda d: d["components"][digit].update(modules=["missing"])), "component_import")
+        self.refused(edit(raw, lambda d: d["components"][digit]["certificate"]["questions"].pop()), "component_digest")
+        for key, row in [*table.items(), (None, None)]:
+            body = b64decode(row["code"]) if row else code
+            # Change a code byte, then just the minimum memory size.
+            for index in (-2, body.index(section(5, b"\x01\x00\x01")) + 4):
+                with self.subTest(key=key, index=index):
+                    changed = bytearray(body)
+                    changed[index] ^= 1
+                    if row:
+                        bad = edit(raw, lambda d: d["components"][key].update(code=b64encode(changed).decode()))
+                    else:
+                        bad = bundle.attach(bytes(changed), document)
+                    self.refused(bad, "component_digest")
+
+    def test_rehashing_the_whole_chain_cannot_authorize_an_invalid_leaf(self):
+        from lab.test_bundle import edit
+        from lab.test_wasm_memory import reader
+
+        raw = self.build("decimal_year", "parse_year", self.pair).read_bytes()
+        code, document = bundle.split(self.digit.read_bytes())
+        pair = self.pair.read_bytes()
+
+        def transplant(leaf):
+            def change(d):
+                d["component"] = b64encode(leaf).decode()
+                d["certificate"]["unit"]["component_sha256"] = sha256(leaf).hexdigest()
+                d["modules"][1] = json.loads(bundle.split(leaf)[1])["modules"][0]
+            parent = edit(pair, change, rehash=True)
+            graph = bundle.graph(parent)
+
+            def replace(d):
+                d["components"] = {k: node.record() for k, node in graph.items()}
+                d["certificate"]["unit"]["component_sha256"] = sha256(parent).hexdigest()
+                d["modules"][2] = json.loads(bundle.split(leaf)[1])["modules"][0]
+            return edit(raw, replace, rehash=True)
+
+        self.assertEqual(transplant(self.digit.read_bytes()), raw)
+        wrong = reader("i32.const 0", name="digit_value", inputs=(32,))
+        self.refused(transplant(bundle.attach(wrong, document)), "code_mismatch")
+        self.refused(transplant(bundle.attach(code.replace(b"digit_value", b"other_value"), document)), "code_format")
+        self.refused(transplant(bundle.attach(reader("get 0", name="digit_value", inputs=(32, 32)), document)),
+                     "code_format")
+        self.refused(transplant(edit(self.digit.read_bytes(), lambda d: d["certificate"]["questions"].pop())),
+                     "certificate_invalid")
+        source = self.src / "digit.slop"
+        source.write_text(source.read_text().replace("out==c-48", "out<=9"))
+        weak = self.build("digit", "digit_value").read_bytes()
+        self.refused(transplant(weak), "certificate_invalid")
+        self.assertEqual(self.build("decimal_year", "parse_year", self.pair, status=1), "component_source")
+
+    def test_conflicting_diamond_and_undeclared_use_of_a_transitive_export(self):
+        # A second, valid digit with identical sources and different memory.
+        original = self.digit.read_bytes()
+        alternate = original.replace(section(5, b"\x01\x00\x01"), section(5, b"\x01\x00\x02"), 1)
+        self.assertNotEqual(original, alternate)
+        self.digit.write_bytes(alternate)
+        hundreds = self.build("decimal_hundreds", "hundreds", self.digit)
+        self.assertEqual(self.build("decimal_triple", "parse_triple", self.pair, hundreds, status=1),
+                         "component_conflict")
+        self.digit.write_bytes(original)
+        (self.src / "both.slop").write_text("""use decimal_pair.{parse_pair}
+use digit.{digit_value}
+pub fn both(a:u8)->u8 requires 48<=a<=57 ensures out==2*(a-48) = parse_pair(48,a)+digit_value(a)
+""")
+        self.assertEqual(self.build("both", "both", self.pair, status=1), "component_export")
+        self.build("both", "both", self.pair, self.digit)
+        self.assertEqual(self.build("decimal_year", "parse_year", self.pair, self.digit, status=1),
+                         "component_import")
 
 
 class Concrete:

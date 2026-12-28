@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from lab import verified
 from tools import wasm
 from tools.wasm import ROOT, TARGET
 
@@ -188,6 +189,50 @@ class WasmTests(unittest.TestCase):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.wasm = self.work / "program with spaces.wasm"
         self.native = self.work / "native"
+
+    def test_three_direct_components_and_a_replaced_last_input(self):
+        def certify(name, export, source, output, components=None):
+            entry = self.work / (name + ".slop")
+            entry.write_text(source)
+            return wasm.build(entry, output, root=None, compiler=SLOPC, zig=ZIG, library=export,
+                              certified=True, no_z3=True, component=components)
+
+        paths = []
+        for i in range(3):
+            paths.append(self.work / f"part{i}.wasm")
+            certify(f"part{i}", f"add{i}", f"pub fn add{i}(x:u8)->u16 ensures out==x+{i} = u16(x)+{i}\n", paths[-1])
+        source = """use part0.{add0}
+use part1.{add1}
+use part2.{add2}
+pub fn total(x:u8)->u16 ensures out==3*x+3 = add0(x)+add1(x)+add2(x)
+"""
+        report = certify("sum", "total", source, self.wasm, paths)
+        self.assertEqual(len(report["bundle"]["components"][-1]["uses"]), 3)
+        subprocess.run([NODE, "-e", """
+const m = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))
+const {total} = new WebAssembly.Instance(m).exports
+for (let x=0; x<256; x++) if (total(x)!==3*x+3) throw Error(x)
+""", self.wasm], timeout=15, check=True)
+        before = b"previous build"
+        self.wasm.write_bytes(before)
+        other = self.work / "other.wasm"
+        certify("other", "add2", "pub fn add2(x:u8)->u16 ensures out==x = u16(x)\n", other)
+        with self.assertRaises(verified.Failure) as conflict:
+            certify("sum", "total", source, self.wasm, [*paths, other])
+        self.assertEqual(conflict.exception.fields["code"], "component_conflict")
+        with self.assertRaises(verified.Failure) as overlap:
+            certify("sum", "total", source, paths[-1], paths)
+        self.assertEqual(overlap.exception.fields["code"], "component_output")
+        seal = wasm.seal
+
+        def replace(*args):
+            seal(*args)
+            paths[-1].write_bytes(other.read_bytes())
+
+        with patch.object(wasm, "seal", replace), self.assertRaises(verified.Failure) as stale:
+            certify("sum", "total", source, self.wasm, paths)
+        self.assertEqual(stale.exception.fields["code"], "stale_context")
+        self.assertEqual(self.wasm.read_bytes(), before)
 
     def build(self, entry, root):
         subprocess.run([*CLI, entry, "--root", root, "--zig", ZIG, "-o", self.wasm],

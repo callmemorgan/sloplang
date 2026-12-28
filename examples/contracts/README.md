@@ -1025,7 +1025,25 @@ The second build needs the same Slop sources that went into the first library. I
 
 You can copy just `pair.wasm` to another computer with Slop. The last command checks both libraries offline—without Zig, Z3, or the original sources—and prints each library’s SHA-256 digest and verified exports. To require your exact copy of the first library, add `--component build/digit.wasm` to `./slop verify build/pair.wasm`. A digest identifies the file. It doesn’t tell you who made it.
 
-For now, you can supply one standalone certified library without recursive or generic functions, and neither library can use callbacks.
+## Combine a chain or a diamond
+
+Start with `digit.wasm` and `pair.wasm` from the previous example. [`parse_year`](decimal_year.slop) calls `parse_pair` to read the last two digits of a year, and `parse_pair` calls `digit_value`. You only need to pass the direct dependency on the command line, though the build still needs all three Slop sources.
+
+```sh
+./slop wasm examples/contracts/decimal_year.slop --library parse_year --no-z3 --certified --component build/pair.wasm -o build/year.wasm
+./slop verify build/year.wasm
+```
+
+[`parse_triple`](decimal_triple.slop) calls both [`hundreds`](decimal_hundreds.slop) and `parse_pair`, which both depend on the same `digit.wasm`. Repeat `--component` to pass both branches. Slop checks the shared library once per verification and stores its code and proof once.
+
+```sh
+./slop wasm examples/contracts/decimal_hundreds.slop --library hundreds --no-z3 --certified --component build/digit.wasm -o build/hundreds.wasm
+./slop wasm examples/contracts/decimal_triple.slop --library parse_triple --no-z3 --certified --component build/hundreds.wasm --component build/pair.wasm -o build/triple.wasm
+./slop verify build/triple.wasm
+./slop verify build/triple.wasm --component build/digit.wasm --component build/pair.wasm
+```
+
+`parse_year(50,54)` returns 2026 and `parse_triple(52,48,52)` returns 404. Both parsers return 65535 if any byte isn’t an ASCII digit. The first verification needs only `triple.wasm`. The second also confirms that the embedded libraries match your copies of `digit.wasm` and `pair.wasm` byte for byte.
 
 ## Update a field in an owned vector
 
