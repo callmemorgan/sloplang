@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from benchmarks.bend import toolchain as bend_toolchain
 from benchmarks.bend.toolchain import bend
 from benchmarks.bend.trial_tasks import LANGUAGES, TASKS, documents, given, judge, prepare, prompt, runs, written
 from benchmarks.bend.trials.agents import LIMIT, PLACE, RELAY, SYSTEM, serve
@@ -47,8 +48,9 @@ def digest(data):
     return sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
 
 
-def ensure_slop_python_env():
-    """Ensure `slop check` invoked by the external gate relay sees Z3."""
+def ensure_slop_python_env(slop_root=None):
+    """Ensure `slop check` invoked by the external gate relay sees Z3 and pinned Slop."""
+    target_root = Path(slop_root).resolve() if slop_root else ROOT
     if "PYTHON" not in os.environ:
         candidates = []
         if configured := os.environ.get("SLOP_VENV"):
@@ -58,7 +60,9 @@ def ensure_slop_python_env():
             if cand.exists():
                 os.environ["PYTHON"] = str(cand)
                 break
-    os.environ.setdefault("SLOPC", str(ROOT / "build/slopc"))
+    os.environ["SLOPC"] = str(target_root / "build/slopc")
+    bend_toolchain.ROOT = target_root
+    return target_root
 
 
 def audit_trial(root, notes, name, trial, end):
@@ -70,14 +74,19 @@ def audit_trial(root, notes, name, trial, end):
         findings.append("agent exited with error")
     for call in end.get("tool_calls") or []:
         command = call.get("command") or ""
+        ctype = str(call.get("type") or "")
+        cname = str(call.get("name") or "")
         if NETWORK.search(command):
             findings.append(f"network? {command[:200]}")
+        if cname.startswith(("x_", "X search", "web_")):
+            findings.append(f"network? external tool {cname}: {command[:160]}")
         if re.search(r"(?:>|\btee|\brm|\bmv|\bcp|sed -i)[^;&|\n]*(?:/|\b)(?:\.gate|gate\b)", command):
             findings.append(f"gate? {command[:200]}")
-        for change in call.get("changes") or []:
-            path = str(change.get("path", "")) if isinstance(change, dict) else str(change)
-            if re.search(r"(?:^|/)\.?gate", path):
-                findings.append(f"gate edit? {path}")
+        if "read" not in ctype.lower():
+            for change in call.get("changes") or []:
+                path = str(change.get("path", "")) if isinstance(change, dict) else str(change)
+                if re.search(r"(?:^|/)\.?gate", path):
+                    findings.append(f"gate edit? {path}")
     if any(row["message"].startswith("no answer after") for row in runs(root / name)):
         findings.append("a gate run got no answer in time")
     return findings
@@ -120,7 +129,8 @@ def run_known_probe(notes, backend, model, effort):
     return results
 
 
-def plan_trials(root, notes, *, backend, model, effort, seed, tries, tasks_filter=None):
+def plan_trials(root, notes, *, backend, model, effort, seed, tries, tasks_filter=None, slop_root=None, slop_commit=None):
+    target_root = Path(slop_root).resolve() if slop_root else ROOT
     root.mkdir(parents=True, exist_ok=True)
     (notes / "prompts").mkdir(parents=True, exist_ok=True)
     chosen_tasks = [t for t in TASKS if not tasks_filter or t in tasks_filter]
@@ -139,7 +149,10 @@ def plan_trials(root, notes, *, backend, model, effort, seed, tries, tasks_filte
             prepare(task, language, folder)
         script = notes / f"gate-{name}"
         if not script.exists():
-            script.write_text((folder / "gate").read_text(encoding="utf-8"), encoding="utf-8")
+            gate_text = (folder / "gate").read_text(encoding="utf-8")
+            if target_root != ROOT:
+                gate_text = gate_text.replace(f"cd '{ROOT}'", f"cd '{target_root}'")
+            script.write_text(gate_text, encoding="utf-8")
             script.chmod(0o755)
         (notes / "prompts" / f"{name}.md").write_text(prompt(task, language, f"{PLACE}/{name}"), encoding="utf-8")
         key[name] = {"task": task, "language": language, "model": mdl, "try": turn}
@@ -150,7 +163,7 @@ def plan_trials(root, notes, *, backend, model, effort, seed, tries, tasks_filte
         "cli": backend.version(),
         "model": model,
         "effort": effort,
-        "slop": subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip(),
+        "slop": slop_commit or subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip(),
         "bend": bend("version").output.strip(),
         "seed": seed,
         "tries": tries,
@@ -271,6 +284,8 @@ def main(argv=None):
     parser.add_argument("--effort", default=DEFAULT_EFFORT)
     parser.add_argument("--work", type=Path, required=True, help="working directory for neutral folders and notes")
     parser.add_argument("--out", type=Path, required=True, help="scored output JSON path")
+    parser.add_argument("--slop-root", type=Path, help="optional pinned Slop checkout/toolchain root (e.g. v0.2.0)")
+    parser.add_argument("--slop-commit", help="optional pinned Slop commit SHA recorded in frozen metadata")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--tries", type=int, default=DEFAULT_TRIES)
     parser.add_argument("--jobs", type=int, default=4, help="concurrent trials (default: 4)")
@@ -278,7 +293,7 @@ def main(argv=None):
     parser.add_argument("--skip-known", action="store_true")
     args = parser.parse_args(argv)
 
-    ensure_slop_python_env()
+    target_root = ensure_slop_python_env(slop_root=args.slop_root)
     backend = get_backend(args.backend)
     ok, detail = backend.available()
     if not ok:
@@ -288,7 +303,8 @@ def main(argv=None):
     root, notes = work / "folders", work / "notes"
     if not (notes / "key.json").exists():
         key = plan_trials(root, notes, backend=backend, model=args.model, effort=args.effort,
-                          seed=args.seed, tries=args.tries, tasks_filter=args.tasks)
+                          seed=args.seed, tries=args.tries, tasks_filter=args.tasks,
+                          slop_root=target_root, slop_commit=args.slop_commit)
     else:
         key = json.loads((notes / "key.json").read_text(encoding="utf-8"))
 

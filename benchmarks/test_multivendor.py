@@ -13,6 +13,9 @@ HERE = Path(__file__).resolve().parent / "trials/multivendor"
 RESULTS = HERE / "results"
 ARM_A_SAVED = RESULTS / "arm_a_gpt-6.3-astra.jsonl.xz"
 ARM_B_SAVED = RESULTS / "arm_b_gpt-6.3-astra.json"
+GROK_ARM_A_SAVED = RESULTS / "arm_a_grok-4.7.jsonl.xz"
+GROK_ARM_B_SAVED = RESULTS / "arm_b_grok-4.7.json"
+GROK_GRAPHIC = report.ROOT / "assets/trials-multivendor-grok-4.7.svg"
 V030_SAVED = RESULTS / "v030_ergonomics_gpt-6.3-astra.jsonl.xz"
 PRIVATE = re.compile(
     r"(?<![\w.+-])[\w.+-]+@[\w-]+\.\w{2,}|/home/\w|/Users/\w|"
@@ -253,7 +256,9 @@ class BackendIsolationTests(unittest.TestCase):
             self.assertIn("--no-plan", cmd_a)
             self.assertIn("--no-subagents", cmd_a)
             self.assertIn("--disable-web-search", cmd_a)
-            self.assertEqual(cmd_a[cmd_a.index("--tools") + 1], "")
+            self.assertIn("--disallowed-tools", cmd_a)
+            self.assertIn("run_terminal_command", cmd_a[cmd_a.index("--disallowed-tools") + 1])
+            self.assertEqual(cmd_a[cmd_a.index("--deny") + 1], "*")
             self.assertEqual(cmd_a[cmd_a.index("--permission-mode") + 1], "dontAsk")
             self.assertEqual(cmd_a[cmd_a.index("--leader-socket") + 1], "/tmp/grok-isolated.sock")
 
@@ -266,6 +271,7 @@ class BackendIsolationTests(unittest.TestCase):
                 guest_name="01",
             )
             self.assertEqual(cmd_b[cmd_b.index("--permission-mode") + 1], "bypassPermissions")
+            self.assertNotIn("run_terminal_command", cmd_b[cmd_b.index("--disallowed-tools") + 1])
 
     def test_parse_agy_and_grok_stream_json(self):
         agy_lines = [
@@ -292,17 +298,33 @@ class BackendIsolationTests(unittest.TestCase):
         self.assertEqual(len(pa["tool_calls"]), 1)
 
         grok_lines = [
-            json.dumps({"type": "session", "session_id": "grok-s9", "model": "grok-4.7"}),
-            json.dumps({"type": "text_delta", "delta": {"text": "hello "}}),
-            json.dumps({"type": "text_delta", "delta": {"text": "world"}}),
-            json.dumps({"type": "result", "usage": {"prompt_tokens": 500, "completion_tokens": 80, "reasoning_tokens": 20}}),
+            json.dumps({"type": "system", "subtype": "init", "session_id": "grok-s9", "model": "grok-4.7"}),
+            json.dumps({
+                "type": "tool_call",
+                "subtype": "started",
+                "tool_call": {"shellToolCall": {"args": {"command": "./gate"}}},
+            }),
+            json.dumps({
+                "type": "tool_call",
+                "subtype": "completed",
+                "tool_call": {"shellToolCall": {"args": {"command": "./gate"}}},
+            }),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "hello world"}]}}),
+            json.dumps({
+                "type": "result",
+                "result": "hello world",
+                "usage": {"inputTokens": 500, "outputTokens": 80, "cacheReadTokens": 120, "reasoningTokens": 20},
+            }),
         ]
         pg = backends.parse_grok_stream_json(grok_lines, "grok-4.7")
         self.assertEqual(pg["session_id"], "grok-s9")
         self.assertEqual(pg["reply"], "hello world")
+        self.assertEqual(pg["usage"]["input"], 500)
         self.assertEqual(pg["usage"]["output"], 80)
+        self.assertEqual(pg["usage"]["cache_read"], 120)
         self.assertEqual(pg["usage"]["thinking"], 20)
-        self.assertEqual(pg["tool_calls"], [])
+        self.assertEqual(len(pg["tool_calls"]), 1)
+        self.assertEqual(pg["tool_calls"][0]["command"], "./gate")
 
 
 class AuditAndReportTests(unittest.TestCase):
@@ -466,6 +488,39 @@ class SavedMultiVendorResultsTests(unittest.TestCase):
         self.assertTrue(png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(PRIVATE.findall(svg_path.read_text(encoding="utf-8")), [])
 
+        # Verify saved grok-4.7 Arm A (268 convs) and Arm B (24 trials) archives, tables, and graphic.
+        self.assertTrue(GROK_ARM_A_SAVED.is_file(), f"missing {GROK_ARM_A_SAVED}")
+        self.assertTrue(GROK_ARM_B_SAVED.is_file(), f"missing {GROK_ARM_B_SAVED}")
+        header_ga, rows_ga = report.load_arm_a(GROK_ARM_A_SAVED)
+        self.assertEqual(len(rows_ga), 268)
+        self.assertEqual(header_ga["conversations"], 268)
+        self.assertEqual(sum(r["arm"] == "program" for r in rows_ga), 112)
+        self.assertEqual(sum(r["arm"] == "reading" for r in rows_ga), 120)
+        self.assertEqual(sum(r["arm"] == "verified" for r in rows_ga), 36)
+        for row in rows_ga:
+            for att in row["attempts"]:
+                self.assertEqual(att["model_used"], "grok-4.7")
+
+        data_gb = json.loads(GROK_ARM_B_SAVED.read_text(encoding="utf-8"))
+        self.assertEqual(len(data_gb["trials"]), 24)
+        self.assertEqual(sum(r["language"] == "slop" for r in data_gb["trials"]), 12)
+        self.assertEqual(sum(r["language"] == "bend" for r in data_gb["trials"]), 12)
+        self.assertEqual(sum(bool(r["invalid"]) for r in data_gb["trials"]), 0)
+        self.assertEqual(sum(len(r["audit"]) for r in data_gb["trials"]), 0)
+
+        grok_a_md = report.format_arm_a_markdown(report.summarize_arm_a(rows_ga)).strip()
+        grok_b_md = report.format_arm_b_markdown(report.summarize_arm_b(data_gb), data_gb["frozen"]["model"]).strip()
+        self.assertIn(grok_a_md, readme)
+        self.assertIn(grok_b_md, readme)
+
+        grok_svg = GROK_GRAPHIC
+        grok_png = grok_svg.with_suffix(".png")
+        self.assertTrue(grok_svg.is_file(), f"missing {grok_svg}")
+        self.assertTrue(grok_png.is_file(), f"missing {grok_png}")
+        self.assertEqual(grok_svg.read_text(encoding="utf-8"), report.draw_svg(header_ga, rows_ga, data_gb))
+        self.assertTrue(grok_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(PRIVATE.findall(grok_svg.read_text(encoding="utf-8")), [])
+
         # Verify the saved separate v0.3.0 vs v0.2.0 ergonomics trial archive, table, and graphic.
         self.assertTrue(V030_SAVED.is_file(), f"missing {V030_SAVED}")
         header_v, rows_v = report.load_v030(V030_SAVED)
@@ -492,6 +547,8 @@ class SavedMultiVendorResultsTests(unittest.TestCase):
         blobs = {
             "results/arm_a_gpt-6.3-astra.jsonl.xz": json.dumps({"header": header_a, "rows": rows_a}),
             "results/arm_b_gpt-6.3-astra.json": ARM_B_SAVED.read_text(encoding="utf-8"),
+            "results/arm_a_grok-4.7.jsonl.xz": json.dumps({"header": header_ga, "rows": rows_ga}),
+            "results/arm_b_grok-4.7.json": GROK_ARM_B_SAVED.read_text(encoding="utf-8"),
             "results/v030_ergonomics_gpt-6.3-astra.jsonl.xz": json.dumps({"header": header_v, "rows": rows_v}),
         }
         for path in HERE.rglob("*"):

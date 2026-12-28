@@ -56,9 +56,10 @@ def find_slop_venv():
     raise SystemExit("cannot find a .venv with Z3 for Slop verification (set SLOP_VENV or create .venv)")
 
 
-def ensure_trial_env(data_dir):
+def ensure_trial_env(data_dir, slop_root=None):
     """Unpack frozen tasks and wire local toolchains into `data_dir`."""
     data_dir = Path(data_dir).resolve()
+    slop_target = Path(slop_root).resolve() if slop_root else ROOT
     os.environ["TRIALS_DATA"] = str(data_dir)
     if "TRIALS_GOROOT" not in os.environ:
         goroot = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
@@ -82,7 +83,7 @@ def ensure_trial_env(data_dir):
     slop_link = data_dir / "slop"
     if slop_link.is_symlink() or not slop_link.exists():
         slop_link.unlink(missing_ok=True)
-        slop_link.symlink_to(ROOT)
+        slop_link.symlink_to(slop_target)
 
     if str(RUNNER_DIR) not in sys.path:
         sys.path.insert(0, str(RUNNER_DIR))
@@ -123,7 +124,7 @@ def conv_name(arm, task, lang, model, repeat):
     return f"{arm}--{task}--{lang}--{model}--{repeat}"
 
 
-def build_manifest(plan, backend, tasks_root):
+def build_manifest(plan, backend, tasks_root, slop_commit=None):
     files = {}
     for top, pattern in (
         (tasks_root, "**/*"),
@@ -136,7 +137,7 @@ def build_manifest(plan, backend, tasks_root):
                 rel = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path.relative_to(tasks_root.parent))
                 files[rel] = digest_file(path)
     files["benchmarks/trials/PROTOCOL.md"] = digest_file(TRIALS_DIR / "PROTOCOL.md")
-    slop_sha = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    slop_sha = slop_commit or subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
     tool_versions = {
         "slop_commit": slop_sha,
         "cli": backend.version(),
@@ -154,7 +155,7 @@ def build_manifest(plan, backend, tasks_root):
 
 
 def run_one(arm, task, lang, model, repeat, *, backend, effort, attempts, out_dir, scratch_dir,
-            check_sem, stop_event, note, extra):
+            check_sem, stop_event, note, extra, timeout_s=900):
     import box
     import check
     import drivers
@@ -225,7 +226,7 @@ def run_one(arm, task, lang, model, repeat, *, backend, effort, attempts, out_di
                             state_dir=state_dir,
                             work_dir=work_dir,
                             guest_name=room_id,
-                            timeout_s=900,
+                            timeout_s=timeout_s,
                             stop_event=stop_event,
                         )
                         break
@@ -318,9 +319,12 @@ def main(argv=None):
     parser.add_argument("--effort", default=DEFAULT_EFFORT, help="reasoning effort (default: medium)")
     parser.add_argument("--out", type=Path, required=True, help="results output directory")
     parser.add_argument("--data", type=Path, default=ROOT / "build/trials", help="unpacked trials folder")
+    parser.add_argument("--slop-root", type=Path, help="optional pinned Slop checkout/toolchain root (e.g. v0.2.0)")
+    parser.add_argument("--slop-commit", help="optional pinned Slop commit SHA recorded in manifest")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--parallel", type=int, default=4, help="concurrent conversations (default: 4)")
     parser.add_argument("--checks", type=int, default=3, help="concurrent cgroup checks (default: 3)")
+    parser.add_argument("--timeout", type=int, default=900, help="per-turn model timeout in seconds (default: 900)")
     parser.add_argument("--arms", nargs="+", choices=list(DEFAULT_ARMS), default=list(DEFAULT_ARMS))
     parser.add_argument("--tasks", nargs="+", help="optional task filter, e.g. program/p01 reading/r01 verified/v01")
     parser.add_argument("--languages", nargs="+", help="optional language filter")
@@ -328,7 +332,7 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="print scheduled jobs and exit")
     args = parser.parse_args(argv)
 
-    ensure_trial_env(args.data)
+    ensure_trial_env(args.data, slop_root=args.slop_root)
     import box
     import config
     import languages
@@ -376,7 +380,7 @@ def main(argv=None):
     }
     manifest_path = out_dir / "manifest.json"
     if not manifest_path.exists():
-        save_atomic(manifest_path, build_manifest(plan, backend, config.TASKS))
+        save_atomic(manifest_path, build_manifest(plan, backend, config.TASKS, slop_commit=args.slop_commit))
 
     pending = [job for job in order if not (out_dir / f"{conv_name(*job)}.json").exists()]
     done_before = len(order) - len(pending)
@@ -428,6 +432,7 @@ def main(argv=None):
                     stop_event=stop_event,
                     note=lambda msg, _l=label: print(f"  [{_l}] {msg}", flush=True),
                     extra={"seed": args.seed, "cli": cli_ver, "place": order.index(job) + 1},
+                    timeout_s=args.timeout,
                 )
             except InterruptedError:
                 return

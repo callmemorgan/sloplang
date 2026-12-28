@@ -40,6 +40,38 @@ GROK_AUTH_FILES = (
     "token.json",
 )
 
+# Built-in Grok CLI tools to remove for zero-tool Arm A vs sandboxed Arm B.
+GROK_BASE_DISALLOWED = (
+    "ask_user_question",
+    "send_feedback",
+    "image_gen",
+    "image_edit",
+    "image_to_video",
+    "reference_to_video",
+    "scheduler_create",
+    "scheduler_delete",
+    "scheduler_list",
+    "monitor",
+    "workflow",
+    "enter_plan_mode",
+    "exit_plan_mode",
+)
+GROK_NO_TOOLS_DISALLOWED = (
+    *GROK_BASE_DISALLOWED,
+    "kill_command_or_subagent",
+    "get_command_or_subagent_output",
+    "run_terminal_command",
+    "read_file",
+    "write",
+    "search_replace",
+    "list_dir",
+    "grep",
+    "glob",
+    "todo_write",
+    "search_tool",
+    "use_tool",
+)
+
 # Disable every non-essential tool/feature in Codex. For Arm A (no tools),
 # shell_tool, unified_exec, and code_mode_host are also disabled (fail-closed);
 # for Arm B (sandboxed agent with `gate` relay), shell/code-mode stay enabled
@@ -587,19 +619,38 @@ class CodexBackend(Backend):
 def normalize_stream_usage(raw):
     """Map common JSON/stream-json usage dicts (agy/grok) to canonical token counts."""
     raw = raw or {}
-    input_toks = int(raw.get("input_tokens") or raw.get("prompt_tokens") or raw.get("promptTokenCount") or 0)
-    cache_write = int(raw.get("cache_write_input_tokens") or raw.get("cache_creation_input_tokens") or 0)
+    input_toks = int(
+        raw.get("input_tokens")
+        or raw.get("inputTokens")
+        or raw.get("prompt_tokens")
+        or raw.get("promptTokenCount")
+        or 0
+    )
+    cache_write = int(
+        raw.get("cache_write_input_tokens")
+        or raw.get("cacheWriteTokens")
+        or raw.get("cache_creation_input_tokens")
+        or 0
+    )
     cache_read = int(
         raw.get("cached_input_tokens")
+        or raw.get("cacheReadTokens")
         or raw.get("cache_read_input_tokens")
         or raw.get("cachedContentTokenCount")
         or 0
     )
-    output_toks = int(raw.get("output_tokens") or raw.get("completion_tokens") or raw.get("candidatesTokenCount") or 0)
+    output_toks = int(
+        raw.get("output_tokens")
+        or raw.get("outputTokens")
+        or raw.get("completion_tokens")
+        or raw.get("candidatesTokenCount")
+        or 0
+    )
     thinking_toks = int(
         raw.get("thinking_tokens")
         or raw.get("reasoning_output_tokens")
         or raw.get("reasoning_tokens")
+        or raw.get("reasoningTokens")
         or raw.get("thoughtsTokenCount")
         or 0
     )
@@ -706,17 +757,64 @@ def _parse_vendor_stream_json(lines, requested_model):
             if isinstance(delta.get("text"), str):
                 deltas.append(delta["text"])
         elif kind in ("tool_use", "tool_call", "function_call", "command_execution"):
-            inp = event.get("input") or event.get("arguments") or {}
-            cmd = event.get("command") or (inp.get("command") or inp.get("cmd") if isinstance(inp, dict) else "") or ""
-            tool_calls.append({
-                "type": kind,
-                "name": event.get("name") or event.get("tool") or kind,
-                "command": str(cmd)[:2000],
-            })
+            if event.get("subtype") == "started":
+                continue
+            nested = event.get("tool_call") if isinstance(event.get("tool_call"), dict) else None
+            if nested:
+                for tool_key, body in nested.items():
+                    if not isinstance(body, dict):
+                        continue
+                    args = body.get("args") if isinstance(body.get("args"), dict) else {}
+                    cmd = args.get("command") or args.get("cmd") or ""
+                    changes = []
+                    lower_key = tool_key.lower()
+                    is_mutating = any(tok in lower_key for tok in ("write", "edit", "replace", "delete", "patch", "apply"))
+                    if is_mutating:
+                        for pkey in ("path", "file_path", "filePath", "target_file"):
+                            if isinstance(args.get(pkey), str) and args[pkey]:
+                                changes.append({"path": args[pkey]})
+                    name = tool_key
+                    if tool_key == "function":
+                        fn_name = body.get("name") or ""
+                        res = body.get("result") if isinstance(body.get("result"), dict) else {}
+                        succ = res.get("success") if isinstance(res.get("success"), dict) else {}
+                        if isinstance(succ.get("name"), str) and succ["name"]:
+                            name = succ["name"]
+                        elif isinstance(fn_name, str) and fn_name:
+                            name = fn_name
+                        if not cmd and isinstance(succ.get("input"), str):
+                            cmd = succ["input"]
+                        raw_fn_args = body.get("arguments")
+                        if isinstance(raw_fn_args, str) and raw_fn_args.startswith("{"):
+                            try:
+                                fn_args = json.loads(raw_fn_args)
+                            except ValueError:
+                                fn_args = {}
+                            if isinstance(fn_args, dict) and any(
+                                tok in str(name).lower() for tok in ("write", "edit", "replace", "delete", "patch")
+                            ):
+                                for pkey in ("path", "file_path", "filePath", "target_file"):
+                                    if isinstance(fn_args.get(pkey), str) and fn_args[pkey]:
+                                        changes.append({"path": fn_args[pkey]})
+                    tool_calls.append({
+                        "type": tool_key,
+                        "name": name,
+                        "command": str(cmd)[:2000],
+                        "changes": changes,
+                    })
+            else:
+                inp = event.get("input") or event.get("arguments") or {}
+                cmd = event.get("command") or (inp.get("command") or inp.get("cmd") if isinstance(inp, dict) else "") or ""
+                tool_calls.append({
+                    "type": kind,
+                    "name": event.get("name") or event.get("tool") or kind,
+                    "command": str(cmd)[:2000],
+                    "changes": [],
+                })
         elif not kind and isinstance(event.get("response"), str):
             messages.append(event["response"])
 
-    reply = final_result or (messages[-1] if messages else "".join(deltas))
+    reply = messages[-1] if messages else (final_result or "".join(deltas))
     return {
         "session_id": session_id,
         "reply": reply,
@@ -751,14 +849,14 @@ def _copy_auth_files(src_dirs, dst_dir, allowed_names):
             cand = src_path / fname
             if cand.is_file():
                 target = dst_dir / fname
-                if not target.exists():
-                    shutil.copyfile(cand, target)
-                    os.chmod(target, 0o600)
+                shutil.copyfile(cand, target)
+                os.chmod(target, 0o600)
                 copied.append(target)
     return copied
 
 
-def _run_bwrap_text_turn(cmd, stdin_text, *, timeout_s, stop_event, parser, requested_model, earlier_totals, label):
+def _run_bwrap_text_turn(cmd, stdin_text, *, timeout_s, stop_event, parser, requested_model, earlier_totals, label,
+                         cumulative_usage=True):
     """Execute one isolated non-interactive CLI turn inside bwrap with clean timeouts."""
     started = time.monotonic()
     child = subprocess.Popen(
@@ -802,12 +900,12 @@ def _run_bwrap_text_turn(cmd, stdin_text, *, timeout_s, stop_event, parser, requ
             raise FatalBackendError(combined)
         raise TransientError(combined)
     totals = parsed["usage"]
-    own = delta_usage(totals, earlier_totals)
+    own = delta_usage(totals, earlier_totals) if cumulative_usage else dict(totals)
     return TurnResult(
         reply=parsed["reply"],
         session_id=parsed["session_id"],
         tokens=own,
-        totals=totals,
+        totals=totals if cumulative_usage else None,
         model_used=parsed["model_used"],
         wall_seconds=wall,
         tool_calls=parsed["tool_calls"],
@@ -1089,7 +1187,8 @@ class GrokBackend(Backend):
         prefix = bwrap_base(binds, work_dir, guest_work, writable=False)
         grok_args = [
             *self._common_flags(model, effort, system_prompt),
-            "--tools", "",
+            "--disallowed-tools", ",".join(GROK_NO_TOOLS_DISALLOWED),
+            "--deny", "*",
             "--permission-mode", "dontAsk",
             "--cwd", guest_work,
             "-p",
@@ -1109,6 +1208,7 @@ class GrokBackend(Backend):
         prefix = bwrap_base(binds, work_dir, guest_work, writable=True)
         grok_args = [
             *self._common_flags(model, effort, system_prompt),
+            "--disallowed-tools", ",".join(GROK_BASE_DISALLOWED),
             "--permission-mode", "bypassPermissions",
             "--cwd", guest_work,
             "-p",
@@ -1130,6 +1230,7 @@ class GrokBackend(Backend):
             requested_model=model,
             earlier_totals=earlier_totals,
             label="grok",
+            cumulative_usage=False,
         )
 
     def run_agent(self, model, effort, system_prompt, prompt, *, work_dir, state_dir, log_dir,

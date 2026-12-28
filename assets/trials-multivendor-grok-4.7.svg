@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1204" width="1520" height="1204" font-family="Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif" role="img" aria-label="Cold-start blind trials with grok-4.7">
+<rect width="1520" height="1204" fill="#ffffff"/>
+<text x="60.0" y="64.0" font-size="34" fill="#191919" text-anchor="start" font-weight="700">Cold-start blind trials with xAI Grok grok-4.7</text>
+<text x="60.0" y="98.0" font-size="18" fill="#666666" text-anchor="start" font-weight="400">Medium effort, isolated sandbox, Slop v0.2.0. Cold-start blind trials only — separate from whole-source, language-only, editing, and earlier Claude counts.</text>
+<path d="M60 132.0H1460" stroke="#e4e4e4"/>
+<text x="60.0" y="168.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm A — Program: solve rate</text>
+<text x="60.0" y="194.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">28 tasks, local tools off (see footer), up to 5 attempts (pale = retries)</text>
+<path d="M147.5 212v160" stroke="#e4e4e4"/>
+<text x="136.0" y="234.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<path d="M148.0 216.0h226.0q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-226.0z" fill="#257de0"/>
+<g opacity="0.32"><path d="M379.5 216.0h44.5q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-44.5z" fill="#257de0"/></g>
+<text x="442.0" y="234.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">82% (23/28) · 100% ≤5</text>
+<text x="136.0" y="274.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M148.0 256.0h266.0q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-266.0z" fill="#f47230"/>
+<g opacity="0.32"><path d="M419.5 256.0h4.5q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-4.5z" fill="#f47230"/></g>
+<text x="442.0" y="274.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">96% (27/28) · 100% ≤5</text>
+<text x="136.0" y="314.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M148.0 296.0h266.0q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-266.0z" fill="#f2a600"/>
+<g opacity="0.32"><path d="M419.5 296.0h4.5q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-4.5z" fill="#f2a600"/></g>
+<text x="442.0" y="314.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">96% (27/28) · 100% ≤5</text>
+<text x="136.0" y="354.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Python</text>
+<path d="M148.0 336.0h276.0q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-276.0z" fill="#00b894"/>
+<text x="442.0" y="354.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">100% (28/28)</text>
+<text x="720.0" y="168.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm A — Program: output tokens</text>
+<text x="720.0" y="194.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">Mean per task (with thinking and retries); whisker = 95% CI</text>
+<text x="1460.0" y="206.0" font-size="15" fill="#666666" text-anchor="end" font-weight="400">Slop ÷ lang</text>
+<path d="M807.5 212v160" stroke="#e4e4e4"/>
+<text x="796.0" y="234.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<path d="M808.0 216.0h221.5q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-221.5z" fill="#257de0"/>
+<path d="M973.4 228.0H1108.0M973.4 223.0V233.0M1108.0 223.0V233.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M973.4 228.0H1108.0M973.4 223.0V233.0M1108.0 223.0V233.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1126.0" y="234.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400">51,999 [38,137, 69,181]</text>
+<text x="796.0" y="274.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M808.0 256.0h88.5q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-88.5z" fill="#f47230"/>
+<path d="M873.8 268.0H930.4M873.8 263.0V273.0M930.4 263.0V273.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M873.8 268.0H930.4M873.8 263.0V273.0M930.4 263.0V273.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1126.0" y="274.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400">21,329 [15,180, 28,232]</text>
+<text x="1460.0" y="274.0" font-size="17" fill="#666666" text-anchor="end" font-weight="500">2.44x</text>
+<text x="796.0" y="314.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M808.0 296.0h110.5q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-110.5z" fill="#f2a600"/>
+<path d="M877.2 308.0H989.9M877.2 303.0V313.0M989.9 303.0V313.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M877.2 308.0H989.9M877.2 303.0V313.0M989.9 303.0V313.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1126.0" y="314.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400">26,411 [15,949, 41,937]</text>
+<text x="1460.0" y="314.0" font-size="17" fill="#666666" text-anchor="end" font-weight="500">1.97x</text>
+<text x="796.0" y="354.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Python</text>
+<path d="M808.0 336.0h81.6q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-81.6z" fill="#00b894"/>
+<path d="M867.0 348.0H926.1M867.0 343.0V353.0M926.1 343.0V353.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M867.0 348.0H926.1M867.0 343.0V353.0M926.1 343.0V353.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1126.0" y="354.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400">19,736 [13,602, 27,229]</text>
+<text x="1460.0" y="354.0" font-size="17" fill="#666666" text-anchor="end" font-weight="500">2.63x</text>
+<path d="M60 396.0H1460" stroke="#e4e4e4"/>
+<text x="60.0" y="432.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm A — Reading: solve rate</text>
+<text x="60.0" y="458.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">30 tasks, local tools off (see footer), single attempt</text>
+<path d="M147.5 476v160" stroke="#e4e4e4"/>
+<text x="136.0" y="498.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<path d="M148.0 480.0h257.3q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-257.3z" fill="#257de0"/>
+<text x="442.0" y="498.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">93% (28/30)</text>
+<text x="136.0" y="538.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M148.0 520.0h266.7q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-266.7z" fill="#f47230"/>
+<text x="442.0" y="538.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">97% (29/30)</text>
+<text x="136.0" y="578.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M148.0 560.0h257.3q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-257.3z" fill="#f2a600"/>
+<text x="442.0" y="578.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">93% (28/30)</text>
+<text x="136.0" y="618.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Python</text>
+<path d="M148.0 600.0h276.0q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-276.0z" fill="#00b894"/>
+<text x="442.0" y="618.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">100% (30/30)</text>
+<text x="720.0" y="432.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm A — Reading: output tokens</text>
+<text x="720.0" y="458.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">Mean per task (with thinking); whisker = 95% CI</text>
+<text x="1460.0" y="470.0" font-size="15" fill="#666666" text-anchor="end" font-weight="400">Slop ÷ lang</text>
+<path d="M807.5 476v160" stroke="#e4e4e4"/>
+<text x="796.0" y="498.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<path d="M808.0 480.0h273.2q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-273.2z" fill="#257de0"/>
+<path d="M1026.1 492.0H1148.0M1026.1 487.0V497.0M1148.0 487.0V497.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M1026.1 492.0H1148.0M1026.1 487.0V497.0M1148.0 487.0V497.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1166.0" y="498.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">3,591 [2,825, 4,404]</text>
+<text x="796.0" y="538.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Rust</text>
+<path d="M808.0 520.0h230.8q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-230.8z" fill="#f47230"/>
+<path d="M974.8 532.0H1117.3M974.8 527.0V537.0M1117.3 527.0V537.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M974.8 532.0H1117.3M974.8 527.0V537.0M1117.3 527.0V537.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1166.0" y="538.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">3,042 [2,161, 4,007]</text>
+<text x="1460.0" y="538.0" font-size="17" fill="#666666" text-anchor="end" font-weight="500">1.18x</text>
+<text x="796.0" y="578.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Go</text>
+<path d="M808.0 560.0h229.9q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-229.9z" fill="#f2a600"/>
+<path d="M969.7 572.0H1122.6M969.7 567.0V577.0M1122.6 567.0V577.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M969.7 572.0H1122.6M969.7 567.0V577.0M1122.6 567.0V577.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1166.0" y="578.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">3,030 [2,095, 4,075]</text>
+<text x="1460.0" y="578.0" font-size="17" fill="#666666" text-anchor="end" font-weight="500">1.19x</text>
+<text x="796.0" y="618.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Python</text>
+<path d="M808.0 600.0h238.4q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-238.4z" fill="#00b894"/>
+<path d="M969.2 612.0H1147.8M969.2 607.0V617.0M1147.8 607.0V617.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M969.2 612.0H1147.8M969.2 607.0V617.0M1147.8 607.0V617.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1166.0" y="618.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">3,140 [2,088, 4,401]</text>
+<text x="1460.0" y="618.0" font-size="17" fill="#666666" text-anchor="end" font-weight="500">1.14x</text>
+<path d="M60 660.0H1460" stroke="#e4e4e4"/>
+<text x="60.0" y="696.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm A — Verified (Slop only): solve rate</text>
+<text x="60.0" y="722.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">36 tasks, 0 tools, up to 5 attempts. Verus and Dafny not installed locally.</text>
+<path d="M147.5 740v40" stroke="#e4e4e4"/>
+<text x="136.0" y="762.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<path d="M148.0 744.0h182.7q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-182.7z" fill="#257de0"/>
+<g opacity="0.32"><path d="M336.2 744.0h64.5q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-64.5z" fill="#257de0"/></g>
+<text x="442.0" y="762.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">67% (24/36) · 92% ≤5</text>
+<text x="720.0" y="696.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm A — Verified (Slop only): output tokens</text>
+<text x="720.0" y="722.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">Mean per task (with thinking and retries); whisker = 95% CI</text>
+<path d="M807.5 740v40" stroke="#e4e4e4"/>
+<text x="796.0" y="762.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<path d="M808.0 744.0h237.1q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-237.1z" fill="#257de0"/>
+<path d="M995.8 756.0H1108.0M995.8 751.0V761.0M1108.0 751.0V761.0" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/><path d="M995.8 756.0H1108.0M995.8 751.0V761.0M1108.0 751.0V761.0" stroke="#191919" stroke-width="1.8" stroke-linecap="round"/>
+<text x="1126.0" y="762.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400">86,243 [67,196, 107,318]</text>
+<text x="60.0" y="802.0" font-size="15" fill="#666666" text-anchor="start" font-weight="400">95% CI: [50, 81] first attempt, [81, 100] within five. No Verus or Dafny claim.</text>
+<text x="720.0" y="802.0" font-size="15" fill="#666666" text-anchor="start" font-weight="400">81,342 mean thinking tokens (included in output). 0 tool calls.</text>
+<path d="M60 840.0H1460" stroke="#e4e4e4"/>
+<text x="60.0" y="876.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm B — Slop vs Bend: gate pass rate</text>
+<text x="60.0" y="902.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">6 tasks × 2 tries with shell tools and external gate (pale = retries)</text>
+<text x="720.0" y="876.0" font-size="23" fill="#191919" text-anchor="start" font-weight="600">Arm B — Slop vs Bend: output tokens per trial</text>
+<text x="720.0" y="902.0" font-size="16" fill="#666666" text-anchor="start" font-weight="400">24 blind trials (each dot = 1 trial, with thinking); logarithmic scale</text>
+<path d="M147.5 934v140" stroke="#e4e4e4"/>
+<text x="136.0" y="970.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<path d="M148.0 952.0h225.2q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-225.2z" fill="#257de0"/>
+<g opacity="0.32"><path d="M378.7 952.0h15.3q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-15.3z" fill="#257de0"/></g>
+<text x="412.0" y="963.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">11/12 first · 12/12 accepted</text>
+<text x="412.0" y="984.0" font-size="15" fill="#666666" text-anchor="start" font-weight="400">1.1 mean gate runs · 1,741–72,986 tokens</text>
+<text x="136.0" y="1050.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Bend</text>
+<path d="M148.0 1032.0h100.2q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-100.2z" fill="#c2478f"/>
+<g opacity="0.32"><path d="M253.7 1032.0h140.3q4.0 0 4.0 4.0v16.0q0 4.0 -4.0 4.0h-140.3z" fill="#c2478f"/></g>
+<text x="412.0" y="1043.0" font-size="17" fill="#191919" text-anchor="start" font-weight="400">5/12 first · 12/12 accepted</text>
+<text x="412.0" y="1064.0" font-size="15" fill="#666666" text-anchor="start" font-weight="400">2.5 mean gate runs · 3,756–83,886 tokens</text>
+<text x="60.0" y="1106.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">Task-paired Slop ÷ Bend output-token ratio: 0.46 [0.14, 0.99]</text>
+<path d="M861.4 930V1082" stroke="#e4e4e4"/>
+<text x="861.4" y="1102.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">2,000</text>
+<path d="M996.7 930V1082" stroke="#e4e4e4"/>
+<text x="996.7" y="1102.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">5,000</text>
+<path d="M1099.0 930V1082" stroke="#e4e4e4"/>
+<text x="1099.0" y="1102.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">10,000</text>
+<path d="M1201.4 930V1082" stroke="#e4e4e4"/>
+<text x="1201.4" y="1102.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">20,000</text>
+<path d="M1336.7 930V1082" stroke="#e4e4e4"/>
+<text x="1336.7" y="1102.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">50,000</text>
+<path d="M1439.0 930V1082" stroke="#e4e4e4"/>
+<text x="1439.0" y="1102.0" font-size="15" fill="#666666" text-anchor="middle" font-weight="400">100,000</text>
+<text x="796.0" y="970.0" font-size="18" fill="#191919" text-anchor="end" font-weight="600">Slop</text>
+<circle cx="840.9" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="856.6" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="915.8" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="962.3" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="973.5" cy="976.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="982.5" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1046.8" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1051.7" cy="976.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1085.4" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1141.6" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1368.8" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1392.5" cy="964.0" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M1167.8 938.0V990.0" stroke="#191919" stroke-width="1.6"/>
+<text x="1167.8" y="932.0" font-size="14" fill="#191919" text-anchor="middle" font-weight="500">mean 15,936</text>
+<text x="796.0" y="1050.0" font-size="18" fill="#191919" text-anchor="end" font-weight="400">Bend</text>
+<circle cx="954.5" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1001.6" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1103.7" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1167.5" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1182.9" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1206.3" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1279.6" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1307.9" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1320.2" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1375.6" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1389.5" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1413.1" cy="1044.0" r="5.5" fill="#c2478f" stroke="#ffffff" stroke-width="2"/>
+<path d="M1281.8 1018.0V1070.0" stroke="#191919" stroke-width="1.6"/>
+<text x="1281.8" y="1012.0" font-size="14" fill="#191919" text-anchor="middle" font-weight="500">mean 34,483</text>
+<path d="M60 1128.0H1460" stroke="#e4e4e4"/>
+<text x="60.0" y="1156.0" font-size="15" fill="#666666" text-anchor="start" font-weight="400">Output tokens include thinking and failed attempts. Arm A: 268 conversations, 0 local tools (41 server-side XSearch calls across 15 convs). Arm B: 24 trials, 0 invalid, 0 audit findings.</text>
+<text x="60.0" y="1180.0" font-size="15" fill="#666666" text-anchor="start" font-weight="400">Slop v0.2.0 (564099c0), Rust 1.97.1, Go 1.27.5, Python 3.14.10, Bend 2.0.41. Bend checks proofs with an independent Lean kernel; Slop's gate trusts Z3.</text>
+</svg>

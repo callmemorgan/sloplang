@@ -61,6 +61,11 @@ LANGUAGE_LABEL = {
     "dafny": "Dafny",
     "bend": "Bend",
 }
+VENDOR_LABEL = {
+    "codex": "OpenAI Codex",
+    "grok": "xAI Grok",
+    "agy": "Antigravity",
+}
 ARM_ORDER = {
     "verified": ("slop", "verus", "dafny"),
     "program": ("slop", "rust", "go", "python"),
@@ -406,6 +411,8 @@ def draw_svg(header_a, rows_a, data_b):
     frozen_b = data_b["frozen"]
     model = plan["model"]
     effort = plan["effort"]
+    backend_name = plan.get("backend", "codex")
+    vendor_title = VENDOR_LABEL.get(backend_name, backend_name)
 
     slop_short = (tools.get("slop_commit") or frozen_b.get("slop", ""))[:8]
     rust_ver = _extract_version(tools.get("rustc", ""), r"rustc\s+([0-9.]+)")
@@ -414,7 +421,7 @@ def draw_svg(header_a, rows_a, data_b):
     bend_ver = _extract_version(frozen_b.get("bend", ""), r"bend\s+([0-9.]+)")
 
     shapes = [
-        _svg_text(60, 64, f"Cold-start blind trials with OpenAI Codex {model}", 34, weight=700),
+        _svg_text(60, 64, f"Cold-start blind trials with {vendor_title} {model}", 34, weight=700),
         _svg_text(
             60,
             98,
@@ -471,11 +478,13 @@ def draw_svg(header_a, rows_a, data_b):
         shapes.append(_svg_text(720, y_title + 26, right_sub, 16, SOFT))
         if show_ratio:
             shapes.append(_svg_text(1460, top - 10, "Slop ÷ lang", 15, SOFT, anchor="end"))
-        right_x, right_room = 808, 340
+        right_x = 808
         max_val = max(
             (row["output"][1][1] if row["output"][1] else row["output"][0])
             for row in data["languages"].values()
         )
+        right_room = 340 if max_val < 10000 else 300
+        tok_font = 17 if max_val < 10000 else 15
         scale = right_room / max_val if max_val > 0 else 1.0
         shapes.append(f'<path d="M{right_x - 0.5} {top - 4}v{len(langs) * step}" stroke="{GRID}"/>')
         for i, lang in enumerate(langs):
@@ -486,7 +495,7 @@ def draw_svg(header_a, rows_a, data_b):
             shapes.append(_svg_bar(right_x, mid - thick / 2.0, mean_val * scale, thick, COLORS[lang]))
             if span is not None:
                 shapes.append(_svg_whisker(right_x + span[0] * scale, right_x + span[1] * scale, mid))
-            shapes.append(_svg_text(right_x + right_room + 18, mid + 6, num(mean_val, span), 17))
+            shapes.append(_svg_text(right_x + right_room + 18, mid + 6, num(mean_val, span), tok_font))
             if show_ratio and lang != "slop" and lang in data["ratios"]:
                 rv, _ = data["ratios"][lang]
                 if rv is not None:
@@ -498,13 +507,26 @@ def draw_svg(header_a, rows_a, data_b):
             shapes.append(_svg_text(60, note_y, left_note, 15, SOFT))
             shapes.append(_svg_text(720, note_y, right_note, 15, SOFT))
 
+    prog_tools = sum(r["tool_calls"] for r in summary_a[("program", model)]["languages"].values())
+    read_tools = sum(r["tool_calls"] for r in summary_a[("reading", model)]["languages"].values())
+    prog_sub = (
+        "28 tasks, 0 tools, up to 5 attempts (pale = solved on retries)"
+        if prog_tools == 0
+        else "28 tasks, local tools off (see footer), up to 5 attempts (pale = retries)"
+    )
+    read_sub = (
+        "30 tasks, 0 tools, single attempt"
+        if read_tools == 0
+        else "30 tasks, local tools off (see footer), single attempt"
+    )
+
     # Band 1: Arm A Program
     draw_arm_a_band(
         "program",
         132,
         168,
         "Arm A — Program: solve rate",
-        "28 tasks, 0 tools, up to 5 attempts (pale = solved on retries)",
+        prog_sub,
         "Arm A — Program: output tokens",
         "Mean per task (with thinking and retries); whisker = 95% CI",
     )
@@ -515,7 +537,7 @@ def draw_svg(header_a, rows_a, data_b):
         396,
         432,
         "Arm A — Reading: solve rate",
-        "30 tasks, 0 tools, single attempt",
+        read_sub,
         "Arm A — Reading: output tokens",
         "Mean per task (with thinking); whisker = 95% CI",
     )
@@ -531,7 +553,7 @@ def draw_svg(header_a, rows_a, data_b):
         660,
         696,
         "Arm A — Verified (Slop only): solve rate",
-        "36 tasks, 0 tools, up to 5 attempts. Verus and Dafny not installed locally.",
+        f"{ver['tasks']} tasks, {ver['tool_calls']} tools, up to 5 attempts. Verus and Dafny not installed locally.",
         "Arm A — Verified (Slop only): output tokens",
         "Mean per task (with thinking and retries); whisker = 95% CI",
         extra_notes=(
@@ -589,13 +611,18 @@ def draw_svg(header_a, rows_a, data_b):
     # Arm B dot plot (log scale)
     plot_left, plot_right = 808.0, 1446.0
     all_b_tokens = [r["output_tokens"] for r in valid_b]
-    low = min(140.0, min(all_b_tokens) * 0.8)
+    low = min(140.0, min(all_b_tokens) * 0.8) if max(all_b_tokens) <= 6000 else min(all_b_tokens) * 0.8
     high = max(2800.0, max(all_b_tokens) * 1.25)
 
     def place_log(val):
         return plot_left + (plot_right - plot_left) * log(val / low) / log(high / low)
 
-    ticks = [t for t in (150, 200, 300, 500, 1000, 2000, 3000, 5000) if low <= t <= high]
+    tick_candidates = (
+        (150, 200, 300, 500, 1000, 2000, 3000, 5000)
+        if high <= 6000
+        else (1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000)
+    )
+    ticks = [t for t in tick_candidates if low <= t <= high]
     for tick in ticks:
         tx = place_log(tick)
         shapes.append(f'<path d="M{tx:.1f} 930V1082" stroke="{GRID}"/>')
@@ -619,13 +646,19 @@ def draw_svg(header_a, rows_a, data_b):
     band_rule(1128)
     total_arm_a = len(rows_a)
     total_tools_a = sum(r.get("tool_call_count", 0) for r in rows_a)
+    convs_with_tools = sum(1 for r in rows_a if r.get("tool_call_count", 0) > 0)
     invalid_b = sum(bool(r.get("invalid")) for r in data_b["trials"])
     audit_b = sum(len(r.get("audit") or []) for r in data_b["trials"])
+    tool_note = (
+        f"{total_tools_a} tool calls"
+        if total_tools_a == 0
+        else f"0 local tools ({total_tools_a} server-side XSearch calls across {convs_with_tools} convs)"
+    )
     shapes.append(
         _svg_text(
             60,
             1156,
-            f"Output tokens include thinking and failed attempts. Arm A: {total_arm_a} conversations, {total_tools_a} tool calls. "
+            f"Output tokens include thinking and failed attempts. Arm A: {total_arm_a} conversations, {tool_note}. "
             f"Arm B: {len(data_b['trials'])} trials, {invalid_b} invalid, {audit_b} audit findings.",
             15,
             SOFT,
