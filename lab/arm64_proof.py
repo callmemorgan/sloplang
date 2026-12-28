@@ -174,7 +174,7 @@ class Machine:
         # Nothing about flags or intermediate values from a particular
         # iteration can be used at the head of an arbitrary iteration.
         self.flags = self.division = None
-        self.shift = self.compared = None
+        self.shift = self.compared = self.trial_choice = None
         self.disjunction = self.shifted_or = self.join = None
         self.xor = self.negative = self.positive = None
         self.extensions = self.products = ()
@@ -301,12 +301,19 @@ class Machine:
 
     def select(self, word, bits, rd, rn, rm):
         ops = self.ops
-        guard = self.condition(word >> 12 & 15)
+        cc = word >> 12 & 15
+        guard = self.condition(cc)
         x, y = self.get(rn, bits), self.get(rm, bits)
         if word & (1 << 30):
             y = -1-y
         if word & 0x400:
             y += 1
+        # Opposite conditions on the same flags choose opposite arms.
+        if self.trial_choice is not None:
+            flags, taken = self.trial_choice
+            if flags is self.flags and cc in (taken, taken ^ 1):
+                self.put(rd, bits, x if cc == taken else y)
+                return
         value = ops.If(guard, x, y)
         result = self.put(rd, bits, value)
         if result is not None and self.join:
@@ -659,11 +666,23 @@ class Machine:
                         proof.require(self.ops.Not(state.path), "can reach a native trap")
                     cases.append((state.path, None))
                     break
-                if len(edges) == 2:
-                    guard = state.branch(word)
+                # Binary search often updates both ends with CSEL and
+                # CSINC. Try each half separately when guessing invariants
+                # that depend on a precondition. Split at most once. The
+                # actual proof still checks the original conditional words.
+                split = (proof.trial and proof.promised is not None and state.trial_choice is None
+                         and word & 0x7fe00c00 == 0x1a800000)
+                if len(edges) == 2 or split:
+                    cc = word >> 12 & 15
+                    guard = state.condition(cc) if split else state.branch(word)
                     taken = copy(state)
                     taken.regs = state.regs.copy()
                     taken.path = self.ops.And(state.path, guard)
+                    if split:
+                        taken.trial_choice = state.flags, cc
+                        state.trial_choice = state.flags, cc ^ 1
+                        taken.step(word)
+                        state.step(word)
                     pending.append((taken, edges[0], loops))
                     state.path = self.ops.And(state.path, self.ops.Not(guard))
                 elif word not in (RET, flow.SAVE, flow.FRAME, flow.RESTORE) and word & 0x7c000000 != 0x14000000:
