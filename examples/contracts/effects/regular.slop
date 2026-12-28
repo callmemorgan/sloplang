@@ -1,0 +1,22 @@
+use std.inspect.{ReadError,read_regular}
+
+fn main()->usize
+  ensures (out==0 && read_bytes("note.txt",stdout) && stdout.len<=64 && stderr=="") ||
+          (out==1 && stdout=="" && stderr=="read failed\n") ||
+          (out==2 && stdout=="" && stderr=="too large\n")
+= match read_regular("note.txt",64) {
+  Ok(data)=>{
+    print_bytes(data)
+    0
+  },
+  Err(problem)=>match problem {
+    ReadFailed(e)=>{
+      err_line("read failed")
+      1
+    },
+    TooLarge(path)=>{
+      err_line("too large")
+      2
+    }
+  }
+}

@@ -970,6 +970,18 @@ On a 64-bit native target, replay the [saved proof](supervised_count-native.proo
 
 Slop checks 30 questions about the source and 94 about the [runtime model](../../design/verification.md#parallel-certificates). The proof assumes synchronization, allocation, and I/O succeed, while still accounting for a worker that fails to reply.
 
+### File and worker effects
+
+Run `./slop check examples/contracts/effects/staged.slop`, `./slop check examples/contracts/effects/regular.slop --no-z3`, or `./slop check examples/contracts/effects/workers.slop`. Use `./slop certify FILE -o saved.proof` and `./slop build FILE --proof saved.proof -o program` to save and replay a proof.
+
+`published(path,data)` means this call installed exactly those bytes at that path, while `unpublished(path)` means the call installed nothing there (an older file may still exist). The [staged example](effects/staged.slop) finishes or cancels every file, and failed writes block publication. Because a late error can leave the complete file visible, the example returns 2 for `CreationUnknown`. Inspect the destination before retrying.
+
+`read_bytes(path,data)` records a successful read of a pinned regular file. The limit is capped at half the largest `usize`. The [reader](effects/regular.slop) checks one byte past that limit and returns no partial data on a size, read, or close error.
+
+The [worker example](effects/workers.slop) submits two batches. Only `Confirmed(Value(n))` contributes to a successful total. `Uncertain(Some(answer))` can carry a value even when its acknowledgement was lost, and any failed or missing reply must reach the caller as a failure.
+
+The current native profile keeps staging inside the creating function and checks one named pure handler and one fold borrowing a fresh team from `main`. It supports straight-line batches and fixed loops of one to eight iterations, and these builds keep the C runtime checks. The verifier checks application contracts against source-pinned models of the library and runtime. It does not verify the operating system.
+
 ---
 
 ## Saved proofs and the TypeScript reader

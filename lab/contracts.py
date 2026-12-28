@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .replay_terms import Term
 
 from . import bit_logic, bit_sets, byte_logic, chunk_logic, data_types, definitions, loan_check, output_logic, proof_calls
-from . import static_calls, storage, tally
+from . import effect_logic, file_logic, static_calls, storage, tally, worker_logic
 from .focus_proof import Failure
 from .induction import PROOF_ONLY, frame_allowance, loops, preorder, proof_order
 
@@ -458,12 +458,16 @@ class Program:
         # obligations, but a fresh and a cached proof have the same callers.
         self.runtime_calls = {name: tuple(c for c in fn.body.calls(self.static.targets) if c in self.functions)
                               for name, fn in self.functions.items()}
+        self.operations, self.opaque, self.effect_users = {}, set(), {}
+        self.effect_modules = effect_logic.plan(self) if data.get("effect_modules") else {}
         self.equations = proof_calls.Equations(self.functions, self.static)
         self.definitions = definitions.find(self)
         # What Z3 leaves open gets a second look without a solver, for at most this many steps.
         # A record read involves several arrays. The local search can often
         # supply a small checked witness for all of them at once.
-        retry = self.definitions or self.writable_slices or (self.storage or {}).get("record_widths")
+        # Effect contracts can connect several traces through a helper.
+        retry = (self.definitions or self.writable_slices or self.effect_modules
+                 or (self.storage or {}).get("record_widths"))
         self.second_look = 8_000_000 if retry else 0
         clauses = [item.node for group in (self.functions, self.layouts, self.union_decls)
                    for item in group.values()]
@@ -622,7 +626,8 @@ class Program:
             # Only after the proof has failed. Never use a concrete run to
             # discharge an obligation, or to explain another function's error.
             info = error.diagnostic
-            if ("inputs" in info and info.get("function") == fn.name and info.get("file") == self.paths[fn.file]
+            if (fn.symbol not in self.effect_users and "inputs" in info
+                    and info.get("function") == fn.name and info.get("file") == self.paths[fn.file]
                     and info.get("witness") in ("induction", "contract", "input", "count")):
                 from . import evaluate
                 info["execution"] = evaluate.example(self, fn, info["inputs"])
@@ -727,6 +732,7 @@ class Program:
             if not executable and not selected.post and selected.symbol not in self.definitions:
                 self.reject(selected, selected.node.args[0], "missing_contract",
                             "the selected function needs an ensures clause")
+        effects = effect_logic.verify(self) if self.effect_modules else None
         self.parallel = chunk_logic.plan(self)
         self.dispatchers = chunk_logic.dispatchers(self.functions) if self.parallel else set()
         if self.parallel and "supervision" in self.parallel:
@@ -741,6 +747,8 @@ class Program:
         self.cached.clear()
         solver = None if self.replaying else settings(self.ops, logic=self.logic)
         order, self.recursive, layers = self.equations.plan(self, graph)
+        if effects:
+            file_logic.slots(self, order)
         self.unused = self.idle() if self.definitions else set()
         if self.unused:
             graph = {s: tuple(t for t in calls if t not in self.unused) for s, calls in graph.items() if s not in self.unused}
@@ -798,6 +806,7 @@ class Program:
             **({"storage": self.storage} if self.storage else {}),
             **({"output": self.output.report()} if self.output.direct else {}),
             **({"parallel": self.parallel} if self.parallel else {}),
+            **({"effect_proof": effects} if effects else {}),
             **({"data_types": [t.report(self.paths) for t in self.types.instances.values()]}
                if self.types.instances else {}),
             "proved": self.data["name"], "effects": self.effects,
@@ -1009,6 +1018,8 @@ class Products:
 
 
 def values(model, value):
+    if value is None:
+        return None
     if isinstance(value, static_calls.Reference):
         index = values(model, value.tag)
         if not 0 <= index < len(value.labels):
@@ -1312,6 +1323,9 @@ class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, Contr
         self.strong_progress = False
         self.scope = fn
         self.streams = program.output.used[fn.symbol] if isinstance(fn, Function) else ()
+        if program.effect_modules:
+            self.files = file_logic.Files(self)
+            self.workers = worker_logic.Fold(self)
         # A cache hit skips earlier declarations. Keep their allocation
         # order out of array and caller proofs so cold and warm witnesses
         # agree. Even collecting a checked helper can change a scalar model.
@@ -1374,6 +1388,8 @@ class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, Contr
         # printing even if the current body never writes to that stream.
         for stream in self.streams:
             possible[stream] = self.trace(f.node)
+        if self.program.effect_modules:
+            self.files.abstract(f, possible, f.node)
         return possible
 
     def verify(self):
@@ -1383,6 +1399,7 @@ class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, Contr
         allowed = {"state", "io", "alloc"} if f.stdin else {"state"}
         if self.program.storage or self.program.data["target"] is None:
             allowed.add("alloc")
+        allowed.update(self.program.effect_users.get(f.symbol, ()))
         if f.symbol in self.program.dispatchers:
             allowed.update(("alloc", "parallel"))
         if f.symbol in self.program.supervisors:
@@ -1433,6 +1450,9 @@ class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, Contr
             changes = merge(self.ops, taken, change, changes)
             exits = self.ops.Or(exits, taken)
         after = {**self.initial, **changes}
+        if self.program.effect_modules:
+            self.files.finish(after, exits)
+            self.workers.finish(after, exits)
         for clause in f.post:
             promise = self.claim(clause, after, self.initial)
             # A symbolic back edge is neither a normal nor an early exit.

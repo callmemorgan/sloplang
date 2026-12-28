@@ -530,6 +530,8 @@ def assumptions(report):
         yield "Assumes enough stack space for recursive calls"
     if report.get("storage", {}).get("requires_successful_allocation"):
         yield "Assumes allocation succeeds"
+    if "effect_proof" in report:
+        yield from report["effect_proof"]["assumptions"]
     if "input" in report:
         yield "Assumes stdin was read successfully"
     if "output" in report:
@@ -537,6 +539,8 @@ def assumptions(report):
     if "parallel" in report:
         if "supervision" in report["parallel"]:
             yield "Only confirmed worker results contribute to a successful supervised fold"
+            if "workers" not in report.get("effect_proof", {}):
+                yield from report["parallel"]["supervision"].get("assumptions", ())
         yield "Assumes worker synchronization succeeds"
         if (report["parallel"]["requires_successful_allocation"]
                 and not report.get("storage", {}).get("requires_successful_allocation")):

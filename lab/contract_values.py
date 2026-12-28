@@ -124,6 +124,12 @@ class SymbolicValues:
             env[stream] = self.trace(site) if stream in effects.writes[fn.symbol] else self.literal(b"")
 
     def fresh(self, ty, site):
+        if ty == "Unit" and self.program.effect_modules:
+            return None
+        if ty in self.program.opaque:
+            if ty.endswith("_Job"):
+                return self.workers.job(ty, site)
+            return data_types.Product(ty, {})
         if ty in storage.HANDLES:
             # A handle carries no logical state or identity. No proof can
             # infer what a second read through an alias would see.
@@ -204,6 +210,8 @@ class SymbolicValues:
     def payload_equal(self, ty, left, right, node):
         # The enclosing union establishes one concrete layout on both
         # sides. Do not infer nominal record types from field spellings.
+        if ty in self.program.opaque:
+            self.unsupported(node, "equality on an opaque handle")
         if ty in self.program.bounds or ty == "Bool":
             return self.words.compare(operator.eq, left, right)
         if ty in self.program.static.types:

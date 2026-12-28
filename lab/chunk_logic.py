@@ -81,7 +81,9 @@ def plan(program):
     try:
         model = prove_chunks.check(program.data["usize_bits"], program.evidence)
         if supervised:
+            from . import worker_logic
             model["supervision"] = prove_receipts.check(program.data["usize_bits"], program.evidence)
+            model["supervision"]["assumptions"] = list(worker_logic.assumptions())
     except (ValueError, OSError) as exc:
         program.reject(sites[0][0], sites[0][1], "chunk_model", str(exc))
     return {**model, "calls": rows, "requires_successful_synchronization": True,

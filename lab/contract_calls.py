@@ -142,6 +142,9 @@ class Calls:
             return self.storage_operation(node, env, path, op)
         name, *args = node.args
         symbol = name.text
+        if symbol in self.program.operations:
+            from . import effect_logic
+            return effect_logic.call(self, node, env, path)
         if symbol in storage.CONSTRUCTORS:
             return self.arena_handle(node, args, env, path)
         if symbol == "usize_max":
@@ -310,6 +313,10 @@ class Calls:
         if target.result != "Unit":
             after["out"] = self.fresh(target.result, node)
         self.add_streams(target, after, node)
+        if self.program.effect_modules:
+            self.files.abstract(target, after, node)
+            self.files.invoke(target, after, path, node)
+            self.workers.invoke(target, after, path)
         for clause in target.post:
             self.add(self.ops.Implies(path, self.predicate(clause, after, actual, owner=target)))
         if d := self.program.definitions.get(target.symbol):

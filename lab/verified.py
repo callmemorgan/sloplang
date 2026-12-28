@@ -19,10 +19,14 @@ from lab.proof_cache import cache_directory
 from lab.solver import bundled, ignored
 
 
-def confirm(command, revision, report=None):
+def confirm(command, revision, report=None, *, mapped=False):
     """A post-check can reject a stale snapshot, never supply replacement code."""
     try:
-        view = native(command)
+        if mapped or report and "effect_proof" in report:
+            from lab import effect_logic
+            view = effect_logic.snapshot(command)
+        else:
+            view = native(command)
     except Failure as exc:
         if exc.status != 1:
             raise
@@ -34,6 +38,9 @@ def confirm(command, revision, report=None):
 
 def confirm_helpers(report):
     """The runtime helpers must still be the ones that this report relies on."""
+    if "effect_proof" in report:
+        from lab import effect_logic
+        effect_logic.confirm(report["effect_proof"])
     if storage := report.get("storage"):
         from lab import prove_vector
         if prove_vector.source_digest() != storage["runtime_helpers_sha256"]:
@@ -108,7 +115,7 @@ def target_checks(program, report):
     if "output" in report:
         check += ("_Static_assert(CHAR_BIT == 8 && '\\n' == 10 && '0' == 48 && '-' == 45, "
                   '"proof output encoding mismatch");\n')
-    if program.typed_slices or program.storage or "parallel" in report:
+    if program.typed_slices or program.storage or "parallel" in report or "effect_proof" in report:
         check += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
                   '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
         storage = program.storage or {}
@@ -126,9 +133,9 @@ def target_checks(program, report):
     if "parallel" in report:
         block = report["parallel"]["chunk_bytes"]
         check += f'_Static_assert(SLOP_CHUNK_BYTES == {block}, "proof chunk size mismatch");\n'
-        if "supervision" in report["parallel"]:
-            check += ('_Static_assert(SLOP_JOB_LIMIT == 32 && sizeof(SlopCrewRow) <= 2*sizeof(size_t), '
-                      '"proof worker layout mismatch");\n')
+    if "supervision" in report.get("parallel", {}) or "workers" in report.get("effect_proof", {}):
+        check += ('_Static_assert(SLOP_JOB_LIMIT == 32 && sizeof(SlopCrewRow) <= 2*sizeof(size_t), '
+                  '"proof worker layout mismatch");\n')
     if report.get("requires_sufficient_stack"):
         # A native proof checked descent without a ceiling on the initial
         # rank. Don't let a counted runtime impose an unproved ceiling.
@@ -162,7 +169,13 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
 
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
-    data = native([*command, "--proof-library" if library else "--proof-unit"])
+    try:
+        data = native([*command, "--proof-library" if library else "--proof-unit"])
+    except Failure as error:
+        if library:
+            raise
+        from lab import effect_logic
+        data = effect_logic.checked_tree(command, error)
     program = Program(data, evidence=evidence, operations=deferred, terms=terms if lazy else None)
     if data["edits"] or program.paths[0] != os.path.realpath(command[command.index("--file")+1]):
         raise Failure("stale_context", "expected the unmodified entry source")
@@ -176,7 +189,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
     try:
         report = program.verify(cache, executable=not library, library=library, target=target)
     except Rejected as exc:
-        confirm(command, revision)
+        confirm(command, revision, mapped=bool(program.effect_modules))
         if on_reject is not None:
             on_reject(program, exc.diagnostic)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
@@ -330,7 +343,7 @@ def replay_generated(command, report, evidence, *, library=False):
     """Regenerate every question from the sources before publishing proof or code."""
     from lab import native_kernel
     data = evidence.serialize()
-    confirm(command, report["revision"])
+    confirm(command, report["revision"], report)
     result = prove_unit(command, library=library, evidence=native_kernel.Evidence(data))
     _, checked, _ = result
     for field in ("revision", "modules", "c_sha256", "functions", "target", "usize_bits", "obligations"):
@@ -393,7 +406,7 @@ def checked_unit(command, cache, *, library, reader, lazy):
         if reader or not batch.bound or error.fields["code"] not in ("certificate_open", "certificate_limit"):
             raise
         revision = batch.program.data["revision"]
-        confirm(command, revision)
+        confirm(command, revision, mapped=bool(batch.program.effect_modules))
         try:
             result = build_unit(command, library=library, no_z3=True)
         except Failure as retry:
@@ -463,7 +476,8 @@ def whole_program(args, command):
         report["c_sha256"] = sha256(code).hexdigest()
     else:
         from lab import proven_arithmetic
-        code, report["arithmetic"] = proven_arithmetic.release(code, program, keep=args.keep_checks)
+        keep = args.keep_checks or bool(program.effect_modules)
+        code, report["arithmetic"] = proven_arithmetic.release(code, program, keep=keep)
         report["c_sha256"] = sha256(code).hexdigest()
     confirm_proof(report)
     return code, report, entry

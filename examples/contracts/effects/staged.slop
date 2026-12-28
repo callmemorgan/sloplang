@@ -1,0 +1,16 @@
+use std.fs.{CreateError,create_new,write_chunk,finish_new,cancel_new}
+
+fn main()->usize
+  ensures (out==0 && published("note.txt","hello\n")) ||
+          (out==1 && unpublished("note.txt")) ||
+          (out==2 && (unpublished("note.txt") || published("note.txt","hello\n")))
+= match create_new("note.txt") {
+  Err(e)=>1,
+  Ok(file)=>match write_chunk(file,"hello\n") {
+    Err(e)=>match cancel_new(file) { Ok=>1, Err(c)=>1 },
+    Ok=>match finish_new(file) {
+      Ok=>0,
+      Err(reason)=>match reason { NotCreated(e)=>1, CreationUnknown(e)=>2 }
+    }
+  }
+}

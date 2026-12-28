@@ -120,6 +120,10 @@ class Expressions:
                 ty = a[0].text
                 arg = self.integer(evaluate(a[1]), a[1])
                 return bit_logic.operand(self, arg, ty, node, logic)
+            if self.program.effect_modules and a[0].text in worker_logic.PREDICATES:
+                return self.workers.access(a[0].text[4:], [evaluate(arg) for arg in a[1:]], node, logic)
+            if self.program.effect_modules and a[0].text in file_logic.PREDICATES:
+                return self.files.predicate(node, env, evaluate)
             if a[0].text == "count_byte":
                 self._check_count_byte(node)
                 view = self.require_bytes(evaluate(a[1]), a[1])
@@ -197,6 +201,9 @@ class Expressions:
         if k in ("call", "implicit_call", "method") and path is not None:
             return self.call(node, env, path)
         if k in ("ok", "err") and path is not None:
+            if (len(a) == 1 and k == "ok" and self.program.effect_modules and
+                    self.program.results.get(node.ty, [None])[0] == "Unit"):
+                return Outcome(self.ops.BoolVal(True), None, self.fresh(self.program.results[node.ty][1], node))
             if len(a) != 2 or node.ty not in self.program.results:
                 self.unsupported(node, "a Result without a value payload")
             success, error = self.program.results[node.ty]
@@ -589,7 +596,8 @@ class Expressions:
 
 
 # Load the shared types after the class so either module can be imported first.
-from . import (bit_logic, byte_logic, data_types, definitions, output_logic, proof_calls, static_calls, storage)
+from . import (bit_logic, byte_logic, data_types, definitions, file_logic, output_logic, proof_calls, static_calls,
+               storage, worker_logic)
 from .contracts import (ARITHMETIC, COMPARE, EXPLICIT, Function, Marker, OPERATORS, Option, Outcome, Record,
                         SLICE_ELEMENTS, Slice, Union, literal, merge, truncating_division)
 from .induction import PROOF_ONLY

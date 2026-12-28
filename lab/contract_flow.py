@@ -419,6 +419,10 @@ class ControlFlow:
                 fact = self.ops.Implies(guard, self.predicate(node, env, self.initial))
             self.add(fact)
         elif node.kind in ("loop", "range_loop"):
+            if self.program.effect_modules and any(k in self.program.stateful or k in self.program.effect_users
+                                                   for k in node.calls(self.program.static.targets)):
+                from . import worker_logic
+                return worker_logic.unroll(self, node, env, path)
             self.loop(node, env, path)
         elif node.kind == "match":
             self.match(node, env, path, returns=False)
