@@ -31,6 +31,8 @@ Nobody touched `differences`, but its proof needed that clause. Each line that s
 
 Slop reads the old files from Git into a temporary folder. It never changes your files, your branch or the index.
 
+Run `slop changes --affected` to see which programs need a fresh check and which tests depend on changed files, without running tests or checking proofs. The report follows imports in both versions and picks up changes to suite rows, checking `tests.tsv`, then `examples/tests.tsv`, or the file you pass with `--suite`. With `--json`, `stale_checks` and `affected_tests` list the changed files behind each entry. The list shows which files need a fresh check.
+
 ## What counts as a regression
 
 | Section | Regression | Shown, but not a regression |

@@ -54,7 +54,7 @@ class CliTests(unittest.TestCase):
             self.assertIn(mode, help_text)
         self.assertIn(b"--matches", self.invoke("focus", "--help").stdout)
         self.assertIn(b"--version", help_text)
-        self.assertIn(b"slop outline < FILE\n", help_text)
+        self.assertIn(b"slop outline < FILE", help_text)
         self.assertIn(b"standard input", self.invoke("outline", "--help").stdout)
         for args in [(), ("other",), ("outline", "extra"), ("build", "file"), ("check",),
                      ("build", "-o", "out", "-o", "again", "file"), ("build", "file", "-o"),
@@ -76,6 +76,65 @@ class CliTests(unittest.TestCase):
         self.assertFalse(result.stderr)
         self.assertFalse((self.work / "build").exists())
         self.invoke("--version", "unexpected", status=2)
+
+    def test_one_command_at_a_time(self):
+        overview = self.invoke("--help").stdout
+        self.assertLess(len(overview), 1500)
+        for name in ("build", "check", "run", "focus", "guide"):
+            result = self.invoke(name, "--help")
+            self.assertIn(f"usage: slop {name}".encode(), result.stdout)
+            self.assertNotIn(b"slop migrate", result.stdout)
+            self.assertFalse(result.stderr)
+        self.assertIn(b"slop migrate", self.invoke("--help", "--all").stdout)
+
+    def test_conflicts_name_both_options_and_do_not_read_values_as_flags(self):
+        for first, second in (("--partial", "--hosted"), ("--no-z3", "--cache-dir cache"),
+                              ("--no-verify", "--keep-checks"), ("--proof path", "--no-z3"),
+                              ("--verify", "--partial"), ("--hosted", "--require-code-proof")):
+            for pair in ((first, second), (second, first)):
+                flags = [opt for group in pair for opt in group.split()]
+                result = subprocess.run([SLOP, "run", "x.slop", *flags], cwd=self.work, env=self.env, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                for option in (first, second):
+                    self.assertIn(option.split()[0].encode(), result.stderr.splitlines()[0])
+        self.write("main.slop", "fn main()->Unit = print_line(arg(0))\n")
+        self.assertEqual(self.invoke("run", "main.slop", "--", "--verify").stdout, b"--verify\n")
+
+    def test_interactive_stdin_and_missing_output_parent(self):
+        master, slave = os.openpty()
+        with os.fdopen(master, "rb"), os.fdopen(slave, "rb") as terminal:
+            for args in (("outline",), ("fmt",), ("fmt", "--check"), ("fmt", "--diff")):
+                done = subprocess.run([SLOP, *args], cwd=self.work, env=self.env, stdin=terminal,
+                                      capture_output=True, timeout=5)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn(b"pipe", done.stderr.lower())
+        done = self.invoke("build", "x.slop", "-o", "missing dir/app", status=2)
+        self.assertIn(b"missing dir", done.stderr)
+        self.assertNotIn(b"mktemp", done.stderr)
+
+    def test_installed_prefix_only_suggests_repairs_available_there(self):
+        install = self.work / "prefix/lib/slop"
+        install.mkdir(parents=True)
+        script = shutil.copy(SLOP, install)
+        for args in (("check", "main.slop"), ("focus", "main"), ("test",), ("outline",)):
+            done = subprocess.run([script, *args], env=self.env, input=b"", capture_output=True)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn(b"Reinstall", done.stderr)
+            self.assertNotIn(b"make check", done.stderr)
+
+    def test_stdin_limit_is_decimal_and_opt_in(self):
+        self.write("input.slop", "fn main(in src:[u8])->Unit = print_num(src.len)\n")
+        for size in ("-1", "01", "1+2", "3;exit", "2147483648", "99999999999999999"):
+            self.invoke("run", "input.slop", "--stdin-limit", size, status=2)
+        self.invoke("check", "input.slop", "--stdin-limit", "5", status=2)
+        self.assertEqual(self.invoke("run", "--stdin-limit", "3", "input.slop", data=b"abc").stdout, b"3\n")
+        self.assertIn(b"stdin_chunk", self.invoke("run", "--stdin-limit", "3", "input.slop", data=b"abcd", status=2).stderr)
+        data = b"x" * ((16 << 20) + 1)
+        error = self.invoke("run", "input.slop", data=data, status=2).stderr
+        self.assertIn(b"16 MiB", error)
+        self.assertIn(b"stdin_chunk", error)
+        self.invoke("build", "input.slop", "--stdin-limit", str(len(data)), "-o", "larger")
+        self.assertEqual(subprocess.check_output([self.work / "larger"], input=data), f"{len(data)}\n".encode())
 
     def test_run_keeps_input_arguments_cwd_and_status(self):
         self.env["TMPDIR"] = self.tmp.name
@@ -416,6 +475,23 @@ class ProjectCli(unittest.TestCase):
         self.assertEqual(self.call("test", "--list"), "other\n")
         self.assertIn("other", self.call("cover", "--json"))
         self.assertIn("hello", self.call("test", "--list", cwd=ROOT).splitlines())
+
+    def test_completions_follow_the_usage_lines(self):
+        for shell in ("bash", "zsh", "fish"):
+            script = self.call("completions", shell)
+            for word in ("--signature", "--stdin-limit", "--affected", "prune", "doctor"):
+                self.assertIn(word, script)
+            if shutil.which(shell):
+                subprocess.run([shell, "-n"], input=script, text=True, check=True, capture_output=True)
+        bash = self.call("completions", "bash")
+        results = subprocess.check_output(["bash", "--norc"], text=True, input=bash + """
+COMP_WORDS=(slop focus --s)
+COMP_CWORD=2
+_slop
+echo "${COMPREPLY[@]}"
+""").split()
+        self.assertIn("--save", results)
+        self.assertNotIn("--stdin-limit", results)
 
     def test_init_never_replaces_an_existing_file_or_link(self):
         folder = self.project / "nested/a new project"

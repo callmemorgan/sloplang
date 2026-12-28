@@ -554,8 +554,8 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(run("help"), (0, text))
 
     def test_a_mistake_shows_only_the_command_at_hand(self):
-        usage = re.findall(r"^(?:usage:|      ) slop (.+\n(?: {20,}.+\n)*)", run("--help")[1], re.M)
-        last = "Run slop --help for all options or slop guide for the language.\n"
+        usage = re.findall(r"^(?:usage:|      ) slop (.+\n(?: {20,}.+\n)*)", run("--help", "--all")[1], re.M)
+        last = "Run slop COMMAND --help for options, or slop guide for the language.\n"
         unknown = "slop: unknown option --no-such-option\n"
         cases = {"build --no-such-option": unknown, "check --no-such-option": unknown, "run --no-such-option": unknown,
                  "focus area --no-such-option": unknown, "focus area weight --file x --body --json --no-such-option": unknown,
@@ -576,16 +576,18 @@ class GuideTests(unittest.TestCase):
 
     def test_usage_lines_show_only_what_works(self):
         """Nothing is checked or built here, because `false` stands in for the compiler and for Python. The launcher refuses a command with status 2."""
-        lines = re.findall(r"^(?:usage:|      ) slop ((?:build|check|run) .+)", run("--help")[1], re.M)
+        lines = re.findall(r"^(?:usage:|      ) slop ((?:build|check|run) .+)", run("--help", "--all")[1], re.M)
         # These options go with all others.
-        commands = sorted(set().union(*(ways(re.sub(r"\[(--root DIR|--std-root DIR|--json)\] ", "", line)) for line in lines)))
+        commands = sorted(set().union(*(ways(re.sub(r"\[(--root DIR|--std-root DIR|--json)\] ", "", line.replace("BYTES", "4096"))) for line in lines)))
         self.assertGreater(len(commands), 200)
         found = self.at_once(lambda command: run(*command.split(), folder=self.work, SLOPC=FALSE, PYTHON=FALSE)[0], commands)
         self.assertEqual([command for command, status in zip(commands, found) if status != 1], [])
 
     def test_focus_knows_the_options_in_its_usage(self):
-        text = run("--help")[1]
-        self.assertEqual(run("focus", "area", "--help"), (0, text))
+        text = run("--help", "--all")[1]
+        help_text = run("focus", "--help")
+        self.assertEqual(run("focus", "area", "--help"), help_text)
+        self.assertNotIn("slop build", help_text[1])
         options = sorted(set(re.findall(r"--[a-z0-9-]+", "".join(re.findall(r"^       slop focus .+\n(?: {20,}.+\n)*", text, re.M)))))
         self.assertGreater(len(options), 30)
         found = self.at_once(lambda option: run("focus", "area", option, folder=self.work, SLOPC=FALSE, PYTHON=FALSE)[1], options)
@@ -593,7 +595,9 @@ class GuideTests(unittest.TestCase):
 
     @unittest.skipUnless(tiktoken, "needs tiktoken")
     def test_it_stays_short(self):
-        self.assertLessEqual(len(tiktoken.get_encoding("o200k_base").encode(GUIDE)), LIMIT)
+        encoding = tiktoken.get_encoding("o200k_base")
+        self.assertLessEqual(len(encoding.encode(GUIDE)), LIMIT)
+        self.assertLessEqual(len(encoding.encode(run("--help")[1])), 320)
 
     def test_every_example_is_proved(self):
         self.assertGreater(len(EXAMPLES), 10)
@@ -637,7 +641,7 @@ class GuideTests(unittest.TestCase):
                 self.assertRegex(text, re.compile(message, re.M))
 
     def test_these_programs_have_all_quoted_code(self):
-        usage = run("--help")[1]
+        usage = run("--help", "--all")[1]
         commands = "|".join(re.findall(r"^(?:usage:|      ) slop (\S+)", usage, re.M)).split("|")
         right, wrong = (re.sub(r"[^\S\n]", "", "\n".join(programs)) for programs in (
             [*EXAMPLES, *FILES, *FILES.values(), RIGHT, PROVED, MAIN], [program for _, program, message in quoted_programs() if message]))

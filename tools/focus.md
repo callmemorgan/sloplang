@@ -1,8 +1,8 @@
 # Native Focus
 
-Focus shows a function with its dependencies, finds callers and checks proposed edits in memory. It can also preview a new union case across files. It never writes your files or runs the edited program. To change a name everywhere it's used, try [`slop rename`](rename.md). To see what fits in an unfinished expression, try [`slop holes`](holes.md).
+Focus shows a function with its dependencies, finds callers and checks proposed edits in memory. It can also preview a new union case across files. Focus leaves your files untouched unless you pass `--save`. To change a name everywhere it's used, try [`slop rename`](rename.md). To see what fits in an unfinished expression, try [`slop holes`](holes.md).
 
-After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Only the optional [`--prove` step](#prove-an-edit) and the [project view](#look-up-names-in-a-project) call Python. Proofs also need Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
+After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. The optional [`--prove` step](#prove-an-edit), [project view](#look-up-names-in-a-project), `--signature`, and `--save` call Python. Proofs also need Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
 
 [Look up names](#look-up-names-in-a-project) · [Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Preview an import](#preview-an-import-and-a-body) · [Prove an edit](#prove-an-edit) · [Try a type change](#add-a-reply-case) · [Fix a blocked write](#find-the-view-blocking-a-write) · [Use JSON revisions](#positions-and-revisions)
 
@@ -141,6 +141,10 @@ Focus counts named callbacks and constructor uses, including references inside u
 
 ## Check a proposed edit
 
+With Python 3.12 or later, use `--signature 'fn name(parameters)->Type'` to preview a new signature. Slop keeps the body, contracts, and visibility, then checks the selected program in memory with the new signature. Pass `--no-verify` for a program with contracts—a signature preview does not prove them.
+
+Use `--save` instead of `--preview` to write a checked signature, body edit, or new union case. For a body edit, add `--prove` to require a proof before saving. Pass the revision from `--json` with `--against` to reject a stale edit. Slop rechecks the revision right before replacing the files.
+
 ```sh
 ./slop focus count --file examples/overlap.slop --replace 'hits+1' '1+hits'
 printf '%s\n' '["hits+1","1+hits"]' | ./slop focus count --file examples/overlap.slop --patch
@@ -226,7 +230,7 @@ END
 
 1. Read the opening view. It includes the original `revision`, byte ranges, context and staged import. `checked:false` means this view can describe a draft with a type error. To reopen a known revision, pass `--against REVISION` on the command line.
 2. Send one UTF-8 JSON object per line. Use `{"body":"expression"}` or `{"replace":["old","new"]}`. Each proposal starts from the opening source and inherits the staged import. A replacement must match exactly once in the original body. Represent line breaks inside a string with `\n`. A request may take up to 64 KiB including its newline.
-3. Read one reply per request. The first proposal above returns an `error` with a counterexample. The second returns `proved`, the exact `edits`, the number of checked functions, effects, solver settings or certificate details and any `safety_only` rows. Apply the byte ranges to the opening revision in reverse order to preview a patch. Focus never writes to the source file or runs a proposal.
+3. Read one reply per request. The first proposal above returns an `error` with a counterexample. The second returns `proved`, the exact `edits`, the number of checked functions, effects, solver settings or certificate details and any `safety_only` rows. Apply the byte ranges to the opening revision in reverse order to preview a patch. Proof sessions never write to the source file or run a proposal.
 
 Use `--details` for the full per-function report and revision on each success. With `--cache-dir DIR --cache-stats`, successful replies include `cache_stats`. If you change a source file or update Slop while a session is open, the next proposal ends the session with `stale_context` and exit status 1. An oversized request ends it with status 2. Normal end of input returns 0 even if some proposals failed. Always inspect the reply to each proposal.
 

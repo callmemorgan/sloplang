@@ -404,6 +404,44 @@ class ChangesTests(unittest.TestCase):
         self.write({"lib/m.slop": self.NEXT + "// More.\n"})
         self.assertEqual(self.changes(), [f"! {name}.slop after: one of its imports is missing: gone.x" for name in ("one", "two")])
 
+    def test_affected_follows_transitive_imports_and_suite_rows_without_execution(self):
+        suite = "hit\tapp.slop\t\t3\\n\t\t0\nother\tother.slop\t\t\t\t0\n"
+        self.commit({"app.slop": self.MAIN, "other.slop": "fn main()->Unit = ()\n",
+                     "lib/m.slop": "use lib.helper.{bump}\npub fn next(n:usize)->usize = bump(n)\n",
+                     "lib/helper.slop": "pub fn bump(n:usize)->usize = n+1\n", "tests.tsv": suite})
+        rev = self.commit({"lib/helper.slop": "pub fn bump(n:usize)->usize = n+2\n"})
+        fail = self.temporary / "cc"
+        fail.write_text(f"#!/bin/sh\ntouch '{self.temporary}/called'\nexit 99\n")
+        fail.chmod(0o755)
+        before = self.run_tool("HEAD~1", rev, "--affected", "--json", CC=str(fail))
+        self.assertEqual(before.returncode, 0, before.stderr)
+        result = json.loads(before.stdout)
+        self.assertFalse(result["tested"])
+        self.assertEqual(result["stale_checks"], [{"file": "app.slop", "changed": ["lib/helper.slop"], "removed": False}])
+        self.assertEqual(result["affected_tests"], [{"name": "hit", **result["stale_checks"][0]}])
+        self.write({"tests.tsv": "hit\tapp.slop\t\t3\\n\t\t1\n"})
+        done = self.run_tool("--affected", "--suite", "tests.tsv", "--json", CC=str(fail))
+        rows = json.loads(done.stdout)["affected_tests"]
+        self.assertEqual([(r["name"], r["changed"], r["removed"]) for r in rows],
+                         [("hit", ["tests.tsv"], False), ("other", ["tests.tsv"], True)])
+        self.assertFalse((self.temporary / "called").exists())
+        self.assertIn("Affected tests", self.run_tool("--affected", "--markdown").stdout)
+        self.assertEqual(self.run_tool("HEAD", "--affected", "--strict").returncode, 2)
+
+    def test_mapping_uses_the_default_suite_for_each_revision_and_respects_entry(self):
+        first = "a\tone.slop\t\t\t\t0\nb\ttwo.slop\t\t\t\t0\n"
+        program = "fn main()->Unit = ()\n"
+        self.commit({"examples/tests.tsv": first, "one.slop": program, "two.slop": program})
+        self.write({"two.slop": program + "// changed\n"})
+        data = json.loads(self.run_tool("--affected", "--json").stdout)
+        self.assertEqual((data["suite"], [r["name"] for r in data["affected_tests"]]), ("examples/tests.tsv", ["b"]))
+        self.write({"tests.tsv": first.replace("one.slop", "one\\x2eslop")})
+        data = json.loads(self.run_tool("--entry", "one.slop", "--affected", "--json").stdout)
+        self.assertEqual(data["stale_checks"], [])
+        self.assertEqual(data["affected_tests"], [{"name": "a", "file": "one.slop", "removed": False, "changed": ["tests.tsv"]}])
+        self.write({"tests.tsv": "broken\n"})
+        self.assertEqual(self.run_tool("--affected").returncode, 2)
+
     def test_unchecked_order_is_independent_of_worker_completion(self):
         names = [f"{letter}.slop" for letter in "zbdcefa"]
         self.commit({name: "fn main()->Unit = ()\n" for name in names})

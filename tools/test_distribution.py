@@ -48,6 +48,9 @@ class Distribution(unittest.TestCase):
         self.assertEqual(json.loads(self.command(moved, "slop", "cache", "status", "--json"))["entries"], 0)
         self.command(moved, "slop", "init", moved.name)
         self.assertTrue((self.project/moved.name/"main.slop").is_file())
+        self.assertIn(b"--signature", self.command(moved, "slop", "completions", "bash"))
+        self.assertIn(b"fn main()", self.command(moved, "slop", "focus", "main", "--file", "main.slop",
+                                                  "--signature", "fn main()->usize", "--no-verify"))
         self.assertEqual(self.command(moved, "slop", "guide"), (ROOT/"design/short-guide.md").read_bytes())
         self.assertEqual((moved/release.LIB/"UPGRADE.md").read_bytes(), (ROOT/"UPGRADE.md").read_bytes())
         migration = json.loads(self.command(moved, "slop", "migrate", "--from", "0.2.0", "--to", "0.3.0",

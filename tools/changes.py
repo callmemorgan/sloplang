@@ -346,6 +346,11 @@ class Changes:
         # A library inside the project has its own old and new version.
         inside = os.path.relpath(self.std, self.root)
         self.library = None if inside.split(os.sep)[0] == ".." else inside
+        self.mapping = getattr(args, "affected", False)
+        if self.mapping:
+            self.suites = [os.path.relpath(os.path.abspath(args.suite), self.root)] if args.suite else ["tests.tsv", "examples/tests.tsv"]
+            if self.suites[0].split(os.sep)[0] == "..":
+                raise Problem("usage", "--suite must be inside the project")
 
     def repository(self):
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False)
@@ -401,7 +406,7 @@ class Changes:
         return False
 
     def wanted(self, path, link=False):
-        return path.endswith(".slop") or link or bool(self.args.suite)
+        return path.endswith(".slop") or link or (path in self.suites if self.mapping else bool(self.args.suite))
 
     def working(self):
         """The files in the folder, also new ones, but not those that Git ignores."""
@@ -425,9 +430,9 @@ class Changes:
             elif os.path.islink(file):
                 found[short] = "link", os.fsencode(os.readlink(file))
             elif os.path.isfile(file):
-                if self.wanted(path):
+                if self.wanted(short):
                     found[short] = "file", Path(file).read_bytes()
-            elif tag == b"S" and self.wanted(path, head.startswith(b"120000")):
+            elif tag == b"S" and self.wanted(short, head.startswith(b"120000")):
                 # A sparse checkout leaves out files that nobody deleted.
                 sparse[short] = "link" if head.startswith(b"120000") else "file", head.split()[1]
         for (path, (kind, _)), data in zip(sparse.items(), self.contents([name for _, name in sparse.values()])):
@@ -1195,6 +1200,63 @@ class Changes:
 
     # Tests
 
+    def test_rows(self, side, files):
+        """Validate suite data with the runner's list mode. Never start a test program."""
+        path = next((name for name in self.suites if name in files), None)
+        if path is None:
+            return None, {}
+        kind, data = files[path]
+        if kind != "file":
+            raise Problem("usage", f"{path} must be a regular suite file")
+        listed = subprocess.run([cover.ROOT / "build/slop-test", "--list", "--suite", "./" + path],
+                                cwd=side.folder, stdin=subprocess.DEVNULL, capture_output=True)
+        if listed.returncode:
+            raise Problem("usage", listed.stderr.decode(errors="replace").strip())
+        rows = [line.removesuffix(b"\r") for line in data.split(b"\n") if line not in (b"", b"\r") and not line.startswith(b"#")]
+        return path, {name.decode(): row for name, row in zip(listed.stdout.splitlines(), rows, strict=True)}
+
+    def affected(self, before, now, changed, moved):
+        """A check depends on its entry and transitive imports, including the old paths of moved files."""
+        old_path, old = self.test_rows(self.old, before)
+        new_path, new = self.test_rows(self.new, now)
+        if self.args.suite and not (old_path or new_path):
+            raise Problem("usage", f"cannot find suite {self.args.suite}")
+        checks, tests = [], []
+        selected = None
+        if self.args.entry:
+            selected = {os.path.relpath(os.path.realpath(path), self.root) for path in self.args.entry}
+            selected |= {self.back[path, "main"][0] for path in selected if (path, "main") in self.back}
+        for path in sorted(selected if selected is not None else self.new.mains | self.old.mains):
+            causes = set()
+            for side in (self.old, self.new):
+                if path in side.mains:
+                    causes |= (side.base(path)[1] or side.partial.get(path, {path})) & moved
+            if causes:
+                checks.append({"file": path, "changed": sorted(causes), "removed": path not in self.new.files})
+        for name in sorted(old.keys() | new.keys()):
+            causes = set()
+            included = selected is None
+            if old.get(name) != new.get(name):
+                causes.add(new_path if name in new else old_path)
+            for rows, side in ((old, self.old), (new, self.new)):
+                if name not in rows:
+                    continue
+                source = os.fsdecode(cover.ESCAPE.sub(cover.unescape, rows[name].split(b"\t")[1]))
+                path = os.path.relpath(os.path.realpath(os.path.join(side.folder, source)), side.folder)
+                if selected and path in selected:
+                    included = True
+                # Suite imports start at --root. If the target or an import is
+                # missing, a previous pass is no evidence about this test.
+                files = side.closure(path, "") if path in side.mains else None
+                if files is None:
+                    causes.add(source)
+                else:
+                    causes |= files & moved
+            if causes and included:
+                tests.append({"name": name, "file": source, "changed": sorted(causes), "removed": name not in new})
+        return {"files": sorted(changed), "stale_checks": checks, "affected_tests": tests, "suite": new_path or old_path,
+                "tested": False, "unchecked": sorted(self.unchecked, key=lambda row: (row["file"], row["version"], row["message"]))}
+
     def suite(self, side, *options):
         path = os.path.relpath(os.path.realpath(self.args.suite), self.root)
         if not os.path.isfile(os.path.join(side.folder, path)):
@@ -1298,6 +1360,8 @@ class Changes:
 
     def compared(self, before, now):
         with self.versions(before, now) as (changed, moved, plans):
+            if self.mapping:
+                return self.affected(before, now, changed, moved)
             results = {self.old: {}, self.new: {}}
             with ThreadPoolExecutor(JOBS) as pool:
                 try:
@@ -1378,6 +1442,21 @@ def report(result):
     print("\n".join(lines(result)))
 
 
+def report_affected(result, markdown):
+    for title, key in (("Stale checks", "stale_checks"), ("Affected tests", "affected_tests")):
+        print(f"### {title}\n" if markdown else title)
+        for row in result[key]:
+            label = row.get("name", row["file"]) + (" (removed)" if row["removed"] else "")
+            line = f"{label}  ←  {', '.join(row['changed'])}"
+            print("- " + code(line) if markdown else "  " + clean(line))
+        if not result[key]:
+            print("  No suite found." if key == "affected_tests" and not result["suite"] else "  None")
+    if result["unchecked"]:
+        print("### Not checked\n" if markdown else "Not checked")
+        for _, line in folded(result["unchecked"]):
+            print("- " + code(line) if markdown else "  " + clean(line))
+
+
 def code(words):
     """Text from the source can't leave its code span."""
     words = clean(words)
@@ -1416,7 +1495,9 @@ def main():
     parser.add_argument("--suite", metavar="FILE", help="also run the tests in this suite, for both versions")
     parser.add_argument("--jobs", metavar="N", type=int, default=1, help="run up to N tests at once")
     parser.add_argument("--timeout", metavar="MS", type=int, help="stop a test after this many milliseconds")
-    parser.add_argument("--strict", action="store_true", help="exit with 1 after a regression, or if part of the change couldn't be checked. Needs BASE")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--strict", action="store_true", help="exit with 1 after a regression, or if part of the change couldn't be checked. Needs BASE")
+    mode.add_argument("--affected", action="store_true", help="List affected tests and stale checks without running tests.")
     form = parser.add_mutually_exclusive_group()
     form.add_argument("--json", action="store_true", help="print one JSON object, or the error as JSON")
     form.add_argument("--markdown", action="store_true", help="print a comment for a pull request")
@@ -1439,7 +1520,10 @@ def main():
     except OSError as error:
         complain(args, Problem("usage", f"{error.filename}: {error.strerror}" if error.filename else str(error)), "changes")
         return 2
-    if (status := deliver("changes", args, result, markdown if args.markdown else report)) is not None:
+    show = markdown if args.markdown else report
+    if args.affected:
+        show = lambda result: report_affected(result, args.markdown)
+    if (status := deliver("changes", args, result, show)) is not None:
         return status
     return int(args.strict and not result["passed"])
 

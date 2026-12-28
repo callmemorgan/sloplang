@@ -19,6 +19,8 @@ python3 -m venv .venv
 
 `make check` builds the compiler, compares two successive generations of C, and runs the [example suite](examples/tests.tsv) along with the outline and Focus checks. The final command verifies [the greeting](examples/contracts/README.md#prove-what-a-program-prints) and prints `Hello from Slop!`. To explore further, run `./slop --help` for the available commands or `./slop guide` for [the language in one document](design/short-guide.md).
 
+Run `slop COMMAND --help` for a single command, or `slop --help --all` for every option. For tab completion, run `source <(slop completions bash)` in Bash, `source <(slop completions zsh)` after `compinit` in Zsh, or `slop completions fish | source` in Fish.
+
 If you checked out a release tag, follow the guide that came with it—the [changelog](CHANGELOG.md) tracks what shipped in each release and what came after `v0.3.0`.
 
 ### Apple Silicon
@@ -86,7 +88,7 @@ This one-line program copies raw input to standard output without adding a newli
 fn main(in src:[u8])->Unit = print_bytes(src)
 ```
 
-When `main` takes `in src:[u8]`, the [driver](bootstrap/README.md#standard-input) reads through EOF with a default limit of 16 MiB. A zero-argument `main` reads only when you ask, for example with `stdin_chunk(65536)`. Either form can return `Unit` or a `usize` exit status.
+A [`main(in src:[u8])` program](bootstrap/README.md#standard-input) reads up to 16 MiB by default. To raise the limit to 32 MiB, pass `--stdin-limit 33554432` to `slop build` or `slop run`. For larger streams, use `stdin_chunk` in a zero-argument `main`. Either form can return `Unit` or a `usize` exit status.
 
 ```sh
 printf 'one two\nthree' | ./slop run --no-verify examples/wc.slop

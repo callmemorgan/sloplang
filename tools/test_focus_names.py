@@ -59,6 +59,90 @@ class FocusNamesTests(unittest.TestCase):
         found = json.loads(self.focus("pick", "double", "--json"))
         self.assertEqual([(row["name"], row["file"]) for row in found["symbols"]], [("pick", "main.slop"), ("double", "lib/math.slop")])
 
+    def test_signature_preview_keeps_contracts_and_checks_callers(self):
+        path = self.work / "main.slop"
+        before = b"// x\r\npub fn f(n:u8)->u8 !{}\r\n  ensures out==n\r\n= n\r\nfn main()->Unit = print_num(widen(f(2)))\r\n"
+        path.write_bytes(before)
+        options = ("f", "--file", "main.slop", "--no-verify", "--signature")
+        proposed = "fn f(n:u8)->u8"
+        result = json.loads(self.focus(*options, proposed, "--json"))
+        edit, = result["edits"]
+        after = before.replace(b" !{}", b"")
+        self.assertEqual(before[:edit["start"]] + edit["text"].encode() + before[edit["end"]:], after)
+        self.assertEqual(self.focus(*options, proposed, "--preview"), after.decode().replace("\r\n", "\n"))
+        for signature in ("fn f(n:u8)->Bool", "fn f(n m:u8)->u8", "fn g(n:u8)->u8",
+                          "fn f(n:u8)->u8 = 0\nfn extra(n:u8)->u8", "fn f(n:u8)->u8 ensures out==0"):
+            self.problem(1, *options, signature, "--save")
+            self.assertEqual(path.read_bytes(), before)
+        path.chmod(0o640)
+        self.focus(*options, proposed, "--against", result["revision"], "--save")
+        self.assertEqual(path.read_bytes(), after)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+
+    def test_save_rechecks_revision_and_never_writes_a_failed_edit(self):
+        path = self.work / "main.slop"
+        args = ("pick", "--file", "main.slop")
+        key = json.loads(self.focus(*args, "--json"))["revision"]
+        self.write({"lib/math.slop": MATH + "// changed\n"})
+        stale = self.problem(1, *args, "--against", key, "--body", "1", "--save", "--json")
+        self.assertEqual(json.loads(stale)["code"], "stale_context")
+        self.problem(1, *args, "--body", "false", "--save")
+        self.problem(2, *args, "--body", "1", "--save", "--preview")
+        self.assertEqual(path.read_text(), MAIN)
+        data = json.loads(self.focus(*args, "--replace", "half(1)", "42", "--save", "--json"))
+        self.assertEqual(data["saved"], [str(path)])
+        self.assertEqual(path.read_text(), MAIN.replace("half(1)", "42"))
+        self.assertFalse(list(self.work.glob(".slop-focus-*")))
+
+    def test_library_signature_does_not_add_main_or_save_an_unchecked_body(self):
+        path = self.work / "lib/math.slop"
+        args = ("half", "--file", str(path), "--signature", "fn half(x:usize)->usize !{}")
+        self.focus(*args, "--save")
+        self.assertEqual(path.read_text(), MATH.replace("half(x:usize)->usize", "half(x:usize)->usize !{}"))
+        generic = "pub fn f[T:Copy](x:T)->T = x\n"
+        path.write_text(generic)
+        args = ("f", "--file", str(path), "--signature", "fn f[T:Copy](x:T)->usize")
+        self.assertFalse(json.loads(self.focus(*args, "--json"))["body_checked"])
+        self.problem(1, *args, "--save")
+        self.assertEqual(path.read_text(), generic)
+
+    def test_dependency_changed_after_preview_cancels_save(self):
+        compiler = self.outside / "compiler"
+        compiler.write_text(f'''#!/bin/sh
+"{COMPILER}" "$@" || exit $?
+case "$*" in *--preview*) echo "// changed" >> lib/math.slop ;; esac
+''')
+        compiler.chmod(0o755)
+        message = self.problem(1, "pick", "--file", "main.slop", "--body", "0", "--save", "--json", SLOPC=str(compiler))
+        self.assertEqual(json.loads(message)["code"], "stale_context")
+        self.assertEqual((self.work / "main.slop").read_text(), MAIN)
+        self.assertFalse(list(self.work.glob(".slop-focus-*")))
+
+    def test_save_only_after_a_successful_proof(self):
+        path = self.work / "main.slop"
+        source = "fn f(n:u8)->u8 ensures out==n = n\nfn main()->Unit = ()\n"
+        path.write_text(source)
+        args = ("f", "--file", "main.slop", "--prove", "--save", "--body")
+        self.problem(1, *args, "0")
+        self.assertEqual(path.read_text(), source)
+        self.focus(*args, "n+0")
+        self.assertEqual(path.read_text(), source.replace("= n\n", "= n+0\n"))
+
+    def test_save_multi_file_case_and_refuse_linked_files(self):
+        source = "use model.{Choice}\nfn pick(c:Choice)->usize = match c { One => 1 }\nfn main()->Unit = print_num(pick(One))\n"
+        self.write({"model.slop": "pub type Choice = One\n", "main.slop": source})
+        args = ("Choice", "--file", "main.slop", "--add-case", "Two", "--arm", "2", "--save")
+        linked = self.work / "linked"
+        linked.hardlink_to(self.work / "model.slop")
+        self.problem(1, *args)
+        self.assertEqual((self.work / "main.slop").read_text(), source)
+        self.assertEqual(linked.read_text(), "pub type Choice = One\n")
+        linked.unlink()
+        result = json.loads(self.focus(*args, "--json"))
+        self.assertEqual([Path(p).name for p in result["saved"]], ["main.slop", "model.slop"])
+        self.assertIn("Two => 2", (self.work / "main.slop").read_text())
+        self.assertIn("One | Two", (self.work / "model.slop").read_text())
+
     def test_folders(self):
         lib = self.work / "lib"
         self.assertIn("math.slop:3-3 ", self.focus("half", folder=lib))
