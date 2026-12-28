@@ -1,18 +1,51 @@
 # Sloplang roadmap
 
-**M7 through M51 and M54 through M65 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**Starting with `v0.4.0`, milestones are numbered per release (`0.4-M1`, `0.4-M2`, …).** Earlier shipped milestones (`M1–M65`, `V1–V43`, and `B1–B15`) remain below under their original headings so existing links keep working. The [seven goals](futures.md) share a small language core, and [proofs](verification.md#verified-builds) are the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
-| [Since v0.2.0](#since-v020) | Upgrade a project, move an owned payload, or check a proof on Apple Silicon. |
-| [V32a onward · Put the proofs to work](#put-the-proofs-to-work) | Time a proved loop without its overflow checks, then see what comes next. |
-| [V33 onward · Correctness you can distribute](#make-correctness-something-you-can-distribute) | Find a gap in a contract, then follow the work toward a library that proves itself. |
-| [M7–M12 · One report, seven goals](#milestones-after-m6) | Change a filter. Check its callers, measure allocations and handle a lost worker reply. |
-| [M13–M21 · Pipelines and edits](#pipelines-and-edits) | Borrow a slice, pass a callback and keep the first failing row. Compare three complete repairs. |
-| [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and find a misclassified payload. |
-| [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link and validate UTF-8 across read boundaries. |
+| [v0.4.0 · 0.4-M1 to 0.4-M8](#v040) | Planned work for the next release: effect proofs, default native-kernel checking, ARM64/Wasm parity, runtime speedups, owned map values, local packages, blind trials, and automated releases. |
+| [Shipped in v0.3.0](#shipped-in-v030) | Upgrade a project, move an owned payload, or check a proof on Apple Silicon. |
+| [V32a onward · Put the proofs to work](#put-the-proofs-to-work) | Time a proved loop without its overflow checks, then see what shipped for `--partial`. |
+| [V33 onward · Correctness you can distribute](#make-correctness-something-you-can-distribute) | Find a gap in a contract, then follow the work toward libraries that prove themselves. |
+| [M7–M12 · One report, seven goals](#milestones-after-m6) | Change a filter, check its callers, measure allocations, and handle a lost worker reply. |
+| [M13–M21 · Pipelines and edits](#pipelines-and-edits) | Borrow a slice, pass a callback, and keep the first failing row. Compare three complete repairs. |
+| [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and catch a misclassified payload. |
+| [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link, and validate UTF-8 across read boundaries. |
 
-## Since v0.2.0
+## v0.4.0
+
+With `v0.3.0` out, every previously listed `M`, `B`, and `V` milestone except `V40` is delivered. The `v0.4.0` cycle restarts milestone numbering at `0.4-M1` and focuses on checking proofs with the native kernel by default, verifying real file and worker effects, landing waiting runtime and ownership features, expanding multi-vendor cold-start trials, and automating multi-platform releases.
+
+```mermaid
+flowchart LR
+    M1["0.4-M1 · File and worker effects (V40)"]
+    M2["0.4-M2 · Default native-kernel checks"]
+    M3["0.4-M3 · ARM64 and Wasm proof parity"]
+    M4["0.4-M4 · Runtime speedups and shared cache"]
+    M5["0.4-M5 · Owned maps and disjoint slices"]
+    M6["0.4-M6 · Local packages with digests"]
+    M7["0.4-M7 · Multi-vendor trials and tooling"]
+    M8["0.4-M8 · Automated v* tag releases"]
+    M2 --> M1
+    M2 --> M3
+    M4 --> M5
+    M5 --> M6
+    M6 --> M8
+```
+
+| Milestone | Status | Acceptance test |
+| --- | --- | --- |
+| 0.4-M1 · File and worker effects (`V40`) | Planned | `slop check` verifies contracts for programs using `std.fs` staged files (`NewFile` publication and cancellation), bounded regular-file reads (`std.inspect.read_regular`), failure paths, and `std.workers` chunk folds. Reject any path that drops a staged file, ignores an unconfirmed worker reply, or promises output that a failure path skips, and state every runtime and OS assumption in the proof report. |
+| 0.4-M2 · Default native-kernel checking (`V42b`) | Planned | `slop check`, `slop build`, and `slop verify` check proof certificates through `build/slop-verify` (matching the Lean-proved kernel rules) instead of trusting Z3 alone. Fuzz the Python question encoder (`lab/contracts.py`, `lab/replay_terms.py`), add earlier `--no-z3` cutoffs with exact file and line diagnostics, lift `--no-z3` above its 5/17 Bend-homework baseline, and reject tampered certificates or mismatched question lists. |
+| 0.4-M3 · Apple Silicon ARM64 and multi-component proof parity | Planned | Extend Apple Silicon ARM64 Mach-O machine-code proofs from closed commands and scalar libraries to borrowed-slice and loop libraries (matching [`examples/contracts/byte_search.slop`](../examples/contracts/byte_search.slop) on x86-64 and Wasm). Extend `--certified --component` Wasm composition from two components to chains and trees verified offline without sources, Zig, or Z3. Reject a one-byte instruction edit, a weakened export contract, or a stale component digest. |
+| 0.4-M4 · Runtime speedups, cross-program proof cache, and shorter help | Planned | Review the proof models and land out-of-line assertion failures ([`assertions.patch`](../benchmarks/bend/prototypes/assertions.patch)) and local-copy vector growth ([`growing-vectors.patch`](../benchmarks/bend/prototypes/growing-vectors.patch)), keeping instruction and cycle measurements separate from token counts. Share module-level proofs across programs in [`lab/shared_cache.py`](../lab/shared_cache.py) to remove the `2.7×` cold-importer penalty. Trim `slop --help` from roughly 2,100 tokens toward 300 while keeping subcommand help complete, and report the 16 MiB `main(in src:[u8])` limit with an opt-in build flag and `stdin_chunk` guidance. |
+| 0.4-M5 · Owned map values and disjoint writable slice borrows | Planned | Store, replace, and remove owned values (`Vec`, `ByteVec`, and owning records or unions) inside maps with single-drop cleanup on every path. Allow a single call to borrow two writable sub-slices of the same vector when a proof shows they cannot overlap. Reject any overlapping call, use after removal, or unproved split at compile or check time, and confirm clean ASan/UBSan runs with zero leaks. |
+| 0.4-M6 · Local packages with stable identities and lockable digests | Planned | Import local packages outside a single checkout root using explicit manifest entries, stable module identities, and content digests checked by `slopc`, `slop focus`, and proof certificates. Reject silent dependency drift, path escapes, and symlinked package roots, and verify identical builds and proof replay across two different checkout directories. |
+| 0.4-M7 · Multi-vendor blind trials and agent/editor tooling polish | Planned | Run the frozen [cold-start blind trials](../benchmarks/trials/multivendor/README.md) with Gemini 4 Neon (`agy`) and Grok 4.7 (`grok`) alongside `gpt-6.3-astra`, plus a separate `v0.3.0` trial measuring the effect of clearer diagnostics, owning unions, and linear `NewFile` (keeping trial results separate from whole-source counts, language-only comparisons, and scripted editing costs). Add signature previews and direct save to `slop focus`, map edits to affected tests and stale checks in `slop changes`, unify the version string across CLI, LSP, and MCP, and close the four follow-ups from `4a34b082` (`tools/cover.py` launcher flags, deterministic `slop changes --json` ordering, MCP `missing_cases`, and multi-word `CC` in `tools/library.py`). |
+| 0.4-M8 · Automated multi-platform `v*` tag release pipeline | Planned | Add a release workflow triggered on signed `v*` tags after Linux and `macos-15` checks pass. Build and test `slop-VERSION-src.tar.gz` (checking cross-OS byte-for-byte identity), `linux-x86_64`, `linux-arm64`, static `linux-x86_64-musl` (via Zig), and `macos-arm64` archives along with `api-diff.txt` and combined `SHA256SUMS`, uploading verified assets to a draft GitHub Release ready for publication. |
+
+## Shipped in v0.3.0
 
 The B numbers come from [Lessons from Bend](bend-lessons.md#what-we-propose). Each row describes the part that shipped. The [changelog](../CHANGELOG.md) lists changes by release.
 
@@ -81,7 +114,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 | V37 · [Dynamic storage](../examples/contracts/README.md#update-a-field-in-an-owned-vector) · Delivered | Prove which fields change in a vector of records, and check growth, copying, moves, and cleanup under the runtime assumptions (including successful allocation). |
 | V38 · [Certified Wasm components](../examples/contracts/README.md#combine-two-certified-libraries) · Delivered | Prove a caller against one standalone library’s exported contracts, check the linked instructions, and replay both proofs offline from the combined module. |
 | V39 · [Programs that carry their evidence](verification.md#libraries-with-their-own-evidence) · First library delivered | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |
-| V40 · Effects | Establish what a program does with files, output, failures and workers. |
+| V40 · Effects (planned as [0.4-M1](#v040)) | Establish what a program does with files, output, failures and workers. |
 | V41 · [The trusted core](verification.md#a-proof-of-the-kernels-rules) · Rules of the proof kernel delivered | Justify the checker's basic rules without relying on the checker. The rules of the proof kernel have a proof in Lean, and a checker with that proof accepts every saved proof in the repository. Still trusted: the Python kernel itself, `slopc`, the source rules and the encoder that writes the questions. |
 | V42 · [Native Slop proof kernel](../docs/verification.md#replay-saved-proofs-with-the-native-slop-kernel) · Delivered | Check a certificate against trusted questions with `build/slop-verify` alone, or run `make check-native-kernel` to rebuild questions from source with Python and replay saved proofs in Slop. |
 | V43 · [Recursive functions in contracts](verification.md#recursive-functions-in-contracts) · Delivered | Let a contract use a sum, a count or another function that calls itself. Prove that it ends before anyone uses it, with Z3 and without it. Refuse a definition that no function can meet, and any claim that only holds outside its domain. |
