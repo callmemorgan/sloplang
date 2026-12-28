@@ -29,11 +29,11 @@ def main():
     shell = parser.parse_args().shell
     options = choices()
     commands = " ".join([*options, "--help"])
+    subcommands = [(name, values) for name, values in options.items() if not name.startswith("-")]
     if shell == "fish":
         print(f"complete -c slop -f -n '__fish_use_subcommand' -a '{commands}'")
-        for name, values in options.items():
-            if not name.startswith("-"):
-                print(f"complete -c slop -n '__fish_seen_subcommand_from {name}' -a '{values}'")
+        for name, values in subcommands:
+            print(f"complete -c slop -n '__fish_seen_subcommand_from {name}' -a '{values}'")
         return
     bash = shell == "bash"
     print("_slop() {")
@@ -42,7 +42,7 @@ def main():
     print(f"        choices='{commands}'")
     print("    else")
     print('        case "${COMP_WORDS[1]}" in' if bash else '        case "$words[2]" in')
-    for name, values in options.items():
+    for name, values in subcommands:
         print(f"            {name}) choices='{values}' ;;")
     print("        esac")
     print("    fi")

@@ -128,6 +128,37 @@ case "$*" in *--preview*) echo "// changed" >> lib/math.slop ;; esac
         self.focus(*args, "n+0")
         self.assertEqual(path.read_text(), source.replace("= n\n", "= n+0\n"))
 
+    def test_save_forwards_proof_cache_stats_and_outcomes(self):
+        path = self.work / "main.slop"
+        path.write_text("fn f(n:u8)->u8 ensures out==n = n\nfn main()->Unit = ()\n")
+        cache = self.outside / "proof cache"
+        args = ("f", "--file", path, "--body", "n+0", "--prove", "--cache-dir", cache, "--cache-stats", "--save")
+        done = self.run_tool(*args, "--outcomes", "--json", SLOP_CACHE_MAX_GB="1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["saved"], [str(path)])
+        self.assertEqual(result["outcomes"][0]["status"], "unique")
+        self.assertIn("= n+0\n", path.read_text())
+        stats = json.loads(done.stderr)
+        self.assertEqual(stats["checked"], 2)
+        self.assertTrue(stats["stored"], stats)
+        self.assertTrue(cache.is_dir())
+        again = self.run_tool(*args, SLOP_CACHE_MAX_GB="1")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("Saved", again.stdout)
+        self.assertEqual(json.loads(again.stderr)["reused"], 2)
+
+    def test_save_rejects_incompatible_proof_options_before_reading_source(self):
+        for flags, message in (
+            (("--add-case", "New", "--prove"), "--add-case cannot be combined with --prove"),
+            (("--body", "0", "--prove", "--outcomes"), "--outcomes requires --json"),
+            (("--body", "0", "--cache-dir", "cache"), "require --prove"),
+            (("--body", "0", "--cache-stats"), "require --prove"),
+        ):
+            with self.subTest(flags=flags):
+                error = self.problem(2, "f", "--file", "missing.slop", "--save", *flags)
+                self.assertIn(message, error)
+
     def test_save_multi_file_case_and_refuse_linked_files(self):
         source = "use model.{Choice}\nfn pick(c:Choice)->usize = match c { One => 1 }\nfn main()->Unit = print_num(pick(One))\n"
         self.write({"model.slop": "pub type Choice = One\n", "main.slop": source})

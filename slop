@@ -64,12 +64,13 @@ print_help() {
         '       slop receipt FILE [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--skip proof|tests|inputs] [--json]' \
         '       slop refs FILE[:LINE[:COLUMN]] [--symbol NAME] [--callers] [--root DIR] [--std-root DIR] [--json]' \
         '       slop mcp [--root DIR] [--std-root DIR] [--read-only]' \
-        '       slop lsp [--root DIR] [--std-root DIR] [--contracts]' \
+        '       slop lsp [--root DIR] [--std-root DIR] [--contracts] [--stdio]' \
         '       slop changes [BASE [HEAD]] [--strict | --affected] [--entry FILE] [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--json | --markdown]' \
-        '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
-        '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
-        '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--library NAME [--certified]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
-        '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--max-seconds N] [--max-memory MIB] [--json]' \
+        '       slop certify FILE [--library NAME] [--root DIR] [--std-root DIR] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
+        '       slop lib FILE [--root DIR] [--std-root DIR] [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
+        '       slop wasm FILE [--root DIR] [--std-root DIR] [--zig PATH] [--compiler PATH] [--verify | --no-verify] [--no-z3 | --proof FILE]' \
+        '                      [--library NAME [--certified [--component LIBRARY.wasm ...]]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
+        '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--component LIBRARY.wasm ...] [--max-seconds N] [--max-memory MIB] [--json]' \
         '       slop fuzz FILE [NAME ...] [--runs N] [--seed N] [--timeout MS] [--input JSON] [--root DIR] [--std-root DIR] [--json]' \
         '       slop grep|fd|du|jq|awk|csv|diff|parallel|xargs [arguments...]' \
         '       slop doctor [--json]' \
@@ -169,6 +170,8 @@ command_help() {
             printf '%s\n' "Use --signature 'fn NAME(...) -> TYPE' to preview a new signature. Add --save to write a checked edit." \
                 'Use --json to get a revision. A byte range requires --against.' \
                 'Pass --body - or --patch to read an expression or a JSON [old,new] pair from stdin.' \
+                'With --prove, use --cache-dir DIR [--cache-stats] to choose a private proof cache.' \
+                'Use --json with --outcomes when previewing or saving an edit.' \
                 'Focus proofs do not emit C. Repeat --import when using its revision with --against.' ;;
     esac
     exit 0
@@ -799,7 +802,7 @@ if [ "$mode" = check ]; then
     exit 0
 fi
 
-work='' child='' canary='' answer='' stop=TERM
+work='' child='' canary='' answer='' stop=TERM starting=''
 # Ctrl-C reaches every process in the group, so the program already has it. A
 # plain kill can reach this shell alone. The canary waits in the same group and
 # tells the two apart, because a signal to the whole group ends it. If something
@@ -811,8 +814,17 @@ canary_lives() {
     read -r answer <&8
 }
 has_signal() { [ -n "$answer" ] && ! canary_lives; }
+record_pid() {
+    if [ "$starting" = canary ]; then canary=$!; else child=$!; fi
+    starting=''
+}
 cleanup() {
     trap '' HUP INT QUIT TERM
+    # A signal can arrive after the fork but before the parent records $!.
+    # Before the fork, $! still names the previous job, even after a wait.
+    if [ -n "$starting" ] && [ -n "${!-}" ] && [ "$!" != "$previous_pid" ]; then
+        record_pid
+    fi
     if [ -n "$child" ]; then
         has_signal 2>/dev/null || kill -s "$stop" "$child" 2>/dev/null || :
     fi
@@ -836,7 +848,12 @@ trap 'exit 143' TERM
 # signals the caller left at their defaults. Probe in the foreground.
 restore='' theirs='' signal_perl=''
 env_path=$(command -v env) || :
-if [ "$(uname -s 2>/dev/null)" = Darwin ] && command -v genv >/dev/null; then env_path=$(command -v genv); fi
+if [ "$(uname -s 2>/dev/null)" = Darwin ] && command -v genv >/dev/null; then
+    env_path=$(command -v genv)
+elif command -v gnuenv >/dev/null; then
+    # Ubuntu's uutils env only lists changes requested on its command line.
+    env_path=$(command -v gnuenv)
+fi
 if signals=$(LC_ALL=C "$env_path" --list-signal-handling /bin/sh -c : 2>&1); then
     case $signals in *'INT '*) ;; *) restore=INT ;; esac
     case $signals in *'QUIT '*) ;; *) restore=${restore:+$restore,}QUIT ;; esac
@@ -852,6 +869,9 @@ elif [ -z "${BASH_VERSION-}" ]; then
     trap 'exit 131' QUIT
 fi
 start_child() {
+    previous_pid=${!-}
+    starting=$1
+    shift
     (
         trap - INT QUIT
         if [ -n "$theirs" ]; then their_paths; fi
@@ -868,10 +888,10 @@ start_child() {
         fi
         exec "$@"
     ) <&3 3<&- 8<&- 9>&- &
+    record_pid
 }
 run_child() {
-    start_child "$@"
-    child=$!
+    start_child child "$@"
     status=0
     wait "$child" || status=$?
     child=
@@ -943,8 +963,7 @@ else
     if mkfifo "$work/ask" "$work/answer" 2>/dev/null; then
         exec 8<>"$work/answer" 9<>"$work/ask"
         # Ctrl-\ ends the canary too, and its core dump would help nobody.
-        start_child /bin/sh -c 'ulimit -c 0; exec cat' 3<"$work/ask" >"$work/answer" 2>/dev/null
-        canary=$!
+        start_child canary /bin/sh -c 'ulimit -c 0; exec cat' 3<"$work/ask" >"$work/answer" 2>/dev/null
         # Keep just the reading end, so that a read ends when the canary does.
         exec 8<"$work/answer"
         # Some shells start it with Ctrl-C ignored. It answers once that is over.

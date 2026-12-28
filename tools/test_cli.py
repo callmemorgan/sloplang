@@ -1,6 +1,6 @@
 """Exercise the launcher from outside the checkout."""
 
-from contextlib import closing
+from contextlib import closing, suppress
 import json
 import os
 import resource
@@ -19,6 +19,13 @@ from tools import test_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOP = ROOT / "slop"
+COMMAND_FLAGS = {
+    "wasm": ("--root", "--std-root", "--zig", "--component", "--compiler"),
+    "verify": ("--component",),
+    "certify": ("--root", "--std-root"),
+    "lib": ("--root", "--std-root"),
+    "lsp": ("--stdio",),
+}
 
 
 class CliTests(unittest.TestCase):
@@ -86,6 +93,13 @@ class CliTests(unittest.TestCase):
             self.assertNotIn(b"slop migrate", result.stdout)
             self.assertFalse(result.stderr)
         self.assertIn(b"slop migrate", self.invoke("--help", "--all").stdout)
+
+    def test_command_help_without_python_includes_the_tool_options(self):
+        for command, flags in COMMAND_FLAGS.items():
+            with self.subTest(command=command):
+                usage = self.invoke(command, "--help").stdout.decode()
+                for flag in flags:
+                    self.assertIn(flag, usage)
 
     def test_conflicts_name_both_options_and_do_not_read_values_as_flags(self):
         for first, second in (("--partial", "--hosted"), ("--no-z3", "--cache-dir cache"),
@@ -323,9 +337,9 @@ chmod +x "$last"
 """, executable=True))
         self.write("main.slop", "fn main()->Unit = ()")
 
-    def signal_run(self, sent, *, group, status, output):
+    def signal_run(self, sent, *, group, status, output, launcher=SLOP):
         with self.subTest(sent=sent.name, group=group), subprocess.Popen(
-            [SLOP, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env, start_new_session=True,
+            [launcher, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env, start_new_session=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as p:
             try:
@@ -334,9 +348,11 @@ chmod +x "$last"
                 (os.killpg if group else os.kill)(p.pid, sent)
                 out, err = p.communicate(timeout=10)
                 self.assertEqual((p.returncode, out, err), (status, output, b""))
-            finally:
-                if p.poll() is None:
+            except BaseException:
+                # A child can still hold the pipes open after the launcher exits.
+                with suppress(ProcessLookupError):
                     os.killpg(p.pid, signal.SIGKILL)
+                raise
         self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_terminal_interrupt_reaches_the_program_and_cleans_workspace(self):
@@ -355,6 +371,21 @@ exit 23
             # which passes a hangup on as SIGTERM.
             self.signal_run(sent, group=True, status=status, output=sent.name[3:].encode() + b"\n")
             self.signal_run(sent, group=False, status=status, output=alone)
+
+    def test_interrupt_before_the_launcher_records_the_program_pid(self):
+        # Hold the parent just after the fork until the signal interrupts wait.
+        fork = ") <&3 3<&- 8<&- 9>&- &"
+        script = SLOP.read_text()
+        self.assertEqual(script.count(fork), 1)
+        script = script.replace(fork, fork + '\n    if [ -n "$theirs" ]; then wait "$!"; fi')
+        launcher = self.write("slop", script, executable=True)
+        self.env["SLOPC"] = str(ROOT / "build/slopc")
+        self.write_linker("""#!/bin/sh
+trap 'echo QUIT; exit 23' QUIT
+echo ready
+while [ -f "$0" ]; do :; done
+""")
+        self.signal_run(signal.SIGQUIT, group=False, status=131, output=b"QUIT\n", launcher=launcher)
 
     def test_run_leaves_no_second_process_and_no_core_dump(self):
         # The launcher runs cat next to the program. This one is slow to end and
@@ -481,6 +512,12 @@ class ProjectCli(unittest.TestCase):
             script = self.call("completions", shell)
             for word in ("--signature", "--stdin-limit", "--affected", "prune", "doctor"):
                 self.assertIn(word, script)
+            self.assertEqual(script.count("--version"), 1)
+            for command, flags in COMMAND_FLAGS.items():
+                marker = f"__fish_seen_subcommand_from {command}'" if shell == "fish" else f"{command}) choices="
+                line, = (line for line in script.splitlines() if marker in line)
+                for flag in flags:
+                    self.assertIn(flag, line)
             if shutil.which(shell):
                 subprocess.run([shell, "-n"], input=script, text=True, check=True, capture_output=True)
         bash = self.call("completions", "bash")
@@ -547,6 +584,46 @@ exit 1
         self.assertFalse(self.store.exists())
         self.assertFalse((self.project / "ran").exists())
         self.assertFalse((self.project / "__pycache__").exists())
+
+    def test_doctor_recognizes_the_checkout_compiler(self):
+        compiler = ROOT / "build/slopc"
+        for path in ("build/slopc", str(compiler)):
+            with self.subTest(path=path):
+                data = json.loads(self.call("doctor", "--json", cwd=ROOT, env={"SLOPC": path}))
+                self.assertEqual(data["tools"]["slopc"], str(compiler))
+                self.assertTrue(data["pass_cache"]["eligible"], data["pass_cache"])
+
+    def test_doctor_finds_the_driver_of_a_multi_word_cc(self):
+        zig = self.work / "zig"
+        zig.symlink_to(sys.executable)
+        self.env["PATH"] = f"{self.work}:{self.env['PATH']}"
+        for cc in ("zig cc", shlex.quote(str(zig)) + " cc", str(zig)):
+            with self.subTest(cc=cc):
+                data = json.loads(self.call("doctor", "--json", env={"CC": cc}))
+                self.assertEqual(data["tools"]["cc"], str(zig))
+                self.assertTrue(data["pass_cache"]["eligible"], data["pass_cache"])
+        for cc in ("'unfinished", "  "):
+            with self.subTest(cc=cc):
+                data = json.loads(self.call("doctor", "--json", env={"CC": cc}))
+                self.assertIsNone(data["tools"]["cc"])
+        zig.unlink()
+        zig.write_text("#!/bin/sh\ntouch ran\n")
+        zig.chmod(0o755)
+        data = json.loads(self.call("doctor", "--json", env={"CC": "zig cc"}))
+        self.assertIn("cc is a #! script", "\n".join(data["pass_cache"]["reasons"]))
+        self.assertFalse((self.project / "ran").exists())
+
+    def test_doctor_does_not_trust_project_compilers(self):
+        local = self.project / "build/slopc"
+        local.parent.mkdir()
+        local.symlink_to(sys.executable)
+        for path in ("build/slopc", str(local)):
+            with self.subTest(path=path):
+                env = {"SLOPC": path, "CC": shlex.quote(path) + " cc"}
+                data = json.loads(self.call("doctor", "--json", env=env))
+                self.assertIsNone(data["tools"]["slopc"])
+                self.assertIsNone(data["tools"]["cc"])
+                self.assertFalse(data["pass_cache"]["eligible"])
 
     def test_doctor_lists_every_blocker_and_does_not_run_shims(self):
         script = self.work / "cc"

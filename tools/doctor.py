@@ -6,26 +6,40 @@ import json
 import os
 from pathlib import Path
 import resource
+import shlex
 import sys
 
 from cache_cli import ROOT, cache, inspect_directory, limit_bytes
 
 
-def executable(command):
-    """Only inspect absolute tool paths. Don't search the project or execute a candidate."""
+def executable(command, *, trusted=None):
+    """Only Slop's own compiler can come from the project. Never execute a candidate."""
     here = Path.cwd()
     if os.sep in command:
         candidates = [Path(command)]
     else:
         candidates = (Path(folder) / command for folder in os.get_exec_path())
     for path in candidates:
-        if not path.is_absolute() or ".." in path.parts:
+        if trusted is not None and path.resolve() == trusted:
+            path = trusted
+        elif not path.is_absolute() or ".." in path.parts:
             continue
-        if here != Path("/") and (path.is_relative_to(here) or path.resolve().is_relative_to(here)):
+        elif here != Path("/") and (path.is_relative_to(here) or path.resolve().is_relative_to(here)):
             continue
         if path.is_file() and os.access(path, os.X_OK):
             return str(path)
     return None
+
+
+def c_compiler(command):
+    # Like slop lib, prefer a literal executable path even if it contains spaces.
+    if binary := executable(command):
+        return binary
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    return executable(words[0]) if words else None
 
 
 def z3_version():
@@ -70,9 +84,9 @@ def diagnose():
     compiler = os.environ.get("SLOPC")
     zig = os.environ.get("ZIG")
     tools = {
-        "slopc": executable(compiler) if compiler else None,
+        "slopc": executable(compiler, trusted=ROOT / "build/slopc") if compiler else None,
         "slop-verify": None,
-        "cc": executable(os.environ.get("CC") or "cc"),
+        "cc": c_compiler(os.environ.get("CC") or "cc"),
         "Python": sys.version.split()[0],
         "Z3": z3_version(),
         "zig": executable(zig or "zig"),

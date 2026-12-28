@@ -18,9 +18,13 @@ COMPILER = compiler_path()
 
 def digest(directory):
     """Independent encoding, sorting each path component by its filesystem bytes."""
+    if directory.is_symlink():
+        raise ValueError(directory)
     result = sha256()
     paths = sorted(directory.rglob("*.slop"), key=lambda p: tuple(map(os.fsencode, p.relative_to(directory).parts)))
     for path in paths:
+        if path.is_symlink():
+            raise ValueError(path)
         if path.is_file():
             for value in (os.fsencode(path.relative_to(directory)), path.read_bytes()):
                 result.update(b"%d:" % len(value) + value)
@@ -175,6 +179,18 @@ class Packages(unittest.TestCase):
         self.lock.write_text(self.row)
         (self.root / "math").mkdir()
         self.error("package_conflict")
+
+    def test_digest_and_locked_build_reject_a_symlinked_unused_source(self):
+        source = self.pkg / "nested/unused.slop"
+        source.parent.mkdir()
+        source.write_text("// locked but never imported\n")
+        self.lock.write_text(f"math ../pkg {digest(self.pkg)}\n")
+        target = source.rename(self.work / "original")
+        source.symlink_to(target)
+        with self.assertRaises(ValueError):
+            digest(self.pkg)
+        self.assertIn(b"unused.slop", self.invoke("--package-digest", self.pkg, status=1))
+        self.assertIn("unused.slop", self.error("package_source"))
 
     def test_links_and_non_regular_sources_are_never_followed(self):
         original = self.lock.rename(self.work / "manifest")

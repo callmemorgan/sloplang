@@ -26,6 +26,8 @@ def request(command, args, source=None):
             except (ValueError, KeyError):
                 sys.stderr.buffer.write(done.stderr)
         sys.exit(done.returncode if done.returncode > 0 else 1)
+    if done.stderr:
+        sys.stderr.buffer.write(done.stderr)
     return json.loads(done.stdout)
 
 
@@ -135,7 +137,7 @@ def edit(args):
     else:
         command = [ROOT / "slop", "focus", args.name] if args.prove else native
         command += [*base, "--against", revision, "--preview"]
-        for option in ("body", "add_case", "bind", "arm", "append_main"):
+        for option in ("body", "add_case", "bind", "arm", "append_main", "cache_dir"):
             if (value := getattr(args, option)) is not None:
                 command += ["--" + option.replace("_", "-"), value]
         for option in ("replace", "range"):
@@ -143,7 +145,7 @@ def edit(args):
                 command += ["--" + option, *values]
         for pair in args.arm_at:
             command += ["--arm-at", *pair]
-        for option in ("patch", "prove", "no_z3", "no_verify", "outcomes"):
+        for option in ("patch", "prove", "no_z3", "no_verify", "outcomes", "cache_stats"):
             if getattr(args, option):
                 command += ["--" + option.replace("_", "-")]
         result = request(command, args)
@@ -166,7 +168,7 @@ def main():
     parser = argparse.ArgumentParser(prog="slop focus", description=__doc__, allow_abbrev=False)
     parser.add_argument("name")
     parser.add_argument("--file", required=True)
-    for key in ("root", "std-root", "against", "bind", "arm", "append-main"):
+    for key in ("root", "std-root", "against", "bind", "arm", "append-main", "cache-dir"):
         parser.add_argument("--" + key)
     parser.add_argument("--import", dest="use")
     parser.add_argument("--arm-at", nargs=2, action="append", default=[])
@@ -181,19 +183,26 @@ def main():
     mode.add_argument("--prove", action="store_true")
     mode.add_argument("--no-verify", action="store_true")
     parser.add_argument("--no-z3", action="store_true")
+    parser.add_argument("--cache-stats", action="store_true")
     parser.add_argument("--outcomes", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if args.signature is not None and (args.prove or args.use):
         parser.error("--signature cannot be combined with --prove or --import")
+    if args.add_case is not None and args.prove:
+        parser.error("--add-case cannot be combined with --prove")
     if not args.add_case and (args.arm or args.arm_at or args.append_main or args.bind):
         parser.error("--arm, --arm-at, --append-main and --bind require --add-case")
     if (args.range or args.arm_at) and not args.against:
         parser.error("--range and --arm-at require --against")
     if args.no_z3 and not args.prove:
         parser.error("--no-z3 requires --prove")
+    if (args.cache_dir is not None or args.cache_stats) and not args.prove:
+        parser.error("--cache-dir and --cache-stats require --prove")
     if args.outcomes and not args.prove:
         parser.error("--outcomes requires --prove")
+    if args.outcomes and not args.json:
+        parser.error("--outcomes requires --json with --save")
     if not args.save and args.signature is None:
         parser.error("expected --save or --signature")
     try:

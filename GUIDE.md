@@ -19,6 +19,8 @@ python3 -m venv .venv
 
 `make check` builds the compiler, compares two successive generations of C, and runs the [example suite](examples/tests.tsv) along with the outline and Focus checks. The final command verifies [the greeting](examples/contracts/README.md#prove-what-a-program-prints) and prints `Hello from Slop!`. To explore further, run `./slop --help` for the available commands or `./slop guide` for [the language in one document](design/short-guide.md).
 
+To start your own project, run `./slop init my-project` to create `main.slop`, `tests.tsv`, and `.gitignore` in that directory. Run `./slop doctor` to check your tools and spot anything that might stop Slop from reusing passing tests. Use `./slop cache status` to see how much space the [shared cache](design/shared-cache.md#where-the-records-live) uses.
+
 Run `slop COMMAND --help` for a single command, or `slop --help --all` for every option. For tab completion, run `source <(slop completions bash)` in Bash, `source <(slop completions zsh)` after `compinit` in Zsh, or `slop completions fish | source` in Fish.
 
 If you checked out a release tag, follow the guide that came with it—the [changelog](CHANGELOG.md) tracks what shipped in each release and what came after `v0.3.0`.
@@ -525,6 +527,8 @@ printf 'one two\nthree' | ./slop run --no-verify --root . examples/first_line.sl
 
 This prints `one two`. Setting the project root to `.` lets [local imports](bootstrap/README.md#local-modules) reach the compiler directory; without it, project imports start in the entry file's directory.
 
+To import code from a sibling directory or a copy inside your project, list the [local package](docs/packages.md) in `slop.packages` at the project root. Slop checks the package's digest on every build, even with `--no-verify`.
+
 ## Standard library
 
 Your project and the standard library have separate [import roots](bootstrap/README.md#standard-library-root), so you can place an application anywhere without copying Slop's library into it. To use a different library, point `--std-root` at a trusted directory containing files such as `io.slop` and `process.slop`.
@@ -538,7 +542,7 @@ Import only the names you use, and put `use` lines before any definitions—as i
 | Carry two values together | [`std.pair`](std/pair.slop) | `Pair`, `swap` |
 | Transform a success or error | [`std.result`](std/result.slop) | `map_ok`, `map_error`, `and_then` |
 | Read or extend a vector of copyable values | [`std.vec`](std/vec.slop) | `get`, `first`, `last`, `extend`, `copy` |
-| Look up a value or read entries in key order | [`std.map`](std/map.slop) | `Map`, `empty`, `lookup`, `put`, `entry_at`, `size`, `clear` |
+| Look up a value or read entries in key order | [`std.map`](std/map.slop) | `Map`, `empty`, `lookup`, `put`, `remove`, `entry_at`, `size`, `clear` |
 | Pass work through a [bounded queue](design/card.md#bounded-queues) | [`std.queue`](std/queue.slop) | `bounded`, `queued`, `try_send`, `try_receive`, `close`, `stop` |
 | [Read integers from text](#read-numbers-and-lines) | [`std.parse`](std/parse.slop) | `parse_nums`, `try_parse_nums`, `try_parse_num`, `NumError` |
 | [Read text line by line](#read-numbers-and-lines) | [`std.lines`](std/lines.slop) | `next_line` |

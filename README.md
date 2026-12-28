@@ -85,6 +85,7 @@ The first command builds and runs the [verified contract suite](examples/contrac
 | --- | --- |
 | Install, package or upgrade Slop | [`make install`](docs/development.md#install-slop-outside-a-checkout) · [`make dist`](docs/development.md#build-release-archives) · [Upgrade guide](UPGRADE.md) · [`slop migrate`](docs/development.md#upgrade-a-slop-project) |
 | Learn the language and stdlib | [Language guide](GUIDE.md) · [Syntax card](design/card.md#native-compiler) · [Agent one-pager](design/short-guide.md) (`./slop guide`) |
+| Import code from another project | [Local packages and `slop.packages` locks](docs/packages.md) |
 | Manage ownership | [Borrow or move a tagged union’s payload](design/card.md#tagged-unions-and-records) · [Finish, cancel or transfer a staged file](UPGRADE.md#give-each-staged-file-one-owner) |
 | Write and replay proofs | [Verification guide](docs/verification.md) · [Worked contract examples](examples/contracts/README.md) · [Proof kernel](design/proof-kernel.md) · [`build/slop-verify`](docs/verification.md#replay-saved-proofs-with-the-native-slop-kernel) |
 | Build native or Wasm libraries | [Libraries & WebAssembly](docs/libraries.md) |
