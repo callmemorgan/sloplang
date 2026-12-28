@@ -124,6 +124,7 @@ class Isolation(unittest.TestCase):
         proof, library = self.work / "proof", self.work / "library.wasm"
         library.write_bytes(test_bundle.honest())
         commands = [
+            ("doctor", "--json"), ("cache", "status", "--json"),
             ("check", "main.slop"), ("check", "main.slop", "--no-verify"), ("run", "main.slop"),
             ("build", "main.slop", "-o", self.work / "program"), ("build", "--partial", "main.slop", "-o", self.work / "partial"),
             ("certify", "main.slop", "-o", proof), ("certify", "main.slop", "--recheck", proof),
@@ -303,7 +304,7 @@ fn main()->Unit !{io,env,alloc} = {
         self.assertGreater(len(starts), 4)
         for line in starts:
             with self.subTest(line=line):
-                self.assertRegex(line, r'"\$python" \$alone "\$root/(lab|tools)/')
+                self.assertRegex(line, r'"\$python" (?:\$alone "\$root/(lab|tools)/|-I -S -c )')
         for path in [*ROOT.glob("lab/*.py"), *ROOT.glob("tools/*.py"), *ROOT.glob("tools/fuzzing/*.py")]:
             if not path.name.startswith("test_"):
                 for line in re.findall(r"sys\.executable.*", path.read_text()):

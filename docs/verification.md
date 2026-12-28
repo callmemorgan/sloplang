@@ -23,7 +23,7 @@ fn main()->usize !{}
 = if add_one(41)==42 then 0 else 1
 ```
 
-For this example you can [build without Z3](#build-without-z3-or-a-saved-proof) or [prove a proposed edit](../tools/focus.md#prove-edits-without-z3) before saving it. For the default verifier, run `make check` and install Z3 with Python 3.11 or later. (For the full contributor test and benchmark environment, see [docs/development.md](development.md#development-setup).)
+For this example you can [build without Z3](#build-without-z3-or-a-saved-proof) or [prove a proposed edit](../tools/focus.md#prove-edits-without-z3) before saving it. For the default verifier, run `make check` and install Z3 with Python 3.12 or later. (For the full contributor test and benchmark environment, see [docs/development.md](development.md#development-setup).)
 
 ```sh
 python3 -m venv .venv
@@ -131,7 +131,7 @@ When every function in a native program is verified, Slop drops all overflow che
 
 ## Speed up one part of a program
 
-You don't have to prove an entire program to speed up part of it. [This program](../examples/compare_files.slop) prints how many bytes differ between two files. Slop can't prove the file-reading code yet, but it can prove [the counting library](../examples/contracts/differences.slop) when you build with `--partial`. You'll need Python 3.11 or later and [Z3](#verify-a-program-before-you-run-it), or you can add `--no-z3`.
+You don't have to prove an entire program to speed up part of it. [This program](../examples/compare_files.slop) prints how many bytes differ between two files. Slop can't prove the file-reading code yet, but it can prove [the counting library](../examples/contracts/differences.slop) when you build with `--partial`. You'll need Python 3.12 or later and [Z3](#verify-a-program-before-you-run-it), or you can add `--no-z3`.
 
 ```sh
 ./slop build --partial examples/compare_files.slop --root . -o build/compare_files
@@ -217,7 +217,7 @@ The message points to the open claim and suggests what to try. In a loop, check 
 
 ## Save and replay a proof
 
-The [status filter](../examples/contracts/service.slop) comes with a [saved proof](../examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.
+The [status filter](../examples/contracts/service.slop) comes with a [saved proof](../examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.12 or later.
 
 ```sh
 make check-certificate
@@ -286,7 +286,7 @@ Across all 52 saved proofs (2,079 questions covering both 32-bit and 64-bit targ
 
 ## Check the contract suite without Z3
 
-From the repository root, run the [contract suite](../examples/contracts/tests.tsv) with the native compiler and Python 3.11 or later.
+From the repository root, run the [contract suite](../examples/contracts/tests.tsv) with the native compiler and Python 3.12 or later.
 
 ```sh
 make check-no-z3
@@ -298,7 +298,7 @@ Slop generates a fresh proof, checks it against the source, and builds the progr
 
 ## Build without Z3 or a saved proof
 
-You can prove and run the [increment example](../examples/contracts/increment.slop) with the native compiler, the usual C toolchain, and Python 3.11 or later. Run these commands from the repository root:
+You can prove and run the [increment example](../examples/contracts/increment.slop) with the native compiler, the usual C toolchain, and Python 3.12 or later. Run these commands from the repository root:
 
 ```sh
 make ready
@@ -339,7 +339,7 @@ For a machine-readable report, add `--json` and look for `"code": "precondition"
 
 ## Make a proof without Z3
 
-The [increment example](../examples/contracts/increment.slop) adds one to a byte. Its precondition rules out 255. Slop can find the proof, check it and save it with just the native compiler and Python 3.11 or later. Start in the repository root.
+The [increment example](../examples/contracts/increment.slop) adds one to a byte. Its precondition rules out 255. Slop can find the proof, check it and save it with just the native compiler and Python 3.12 or later. Start in the repository root.
 
 ```sh
 make ready
@@ -443,7 +443,7 @@ Slop reads the contracts and types from the older version; the old code still ha
 
 ## Build with a saved proof
 
-On Linux x86-64 you can build [the increment example](../examples/contracts/increment.slop) using [its native 64-bit certificate](../examples/contracts/increment.proof). You need the usual bootstrap tools and Python 3.11 or later. You can run these commands without installing Z3.
+On Linux x86-64 you can build [the increment example](../examples/contracts/increment.slop) using [its native 64-bit certificate](../examples/contracts/increment.proof). You need the usual bootstrap tools and Python 3.12 or later. You can run these commands without installing Z3.
 
 ```sh
 make ready

@@ -404,6 +404,15 @@ class ChangesTests(unittest.TestCase):
         self.write({"lib/m.slop": self.NEXT + "// More.\n"})
         self.assertEqual(self.changes(), [f"! {name}.slop after: one of its imports is missing: gone.x" for name in ("one", "two")])
 
+    def test_unchecked_order_is_independent_of_worker_completion(self):
+        names = [f"{letter}.slop" for letter in "zbdcefa"]
+        self.commit({name: "fn main()->Unit = ()\n" for name in names})
+        self.write({name: "fn main()->usize = true\n" for name in names})
+        for seed in ("1", "2"):
+            done = self.run_tool("HEAD", "--json", PYTHONHASHSEED=seed)
+            rows = json.loads(done.stdout)["unchecked"]
+            self.assertEqual([row["file"] for row in rows], sorted(names))
+
     def test_an_edit_during_the_checks(self):
         self.commit({"app.slop": self.MAIN, "lib/m.slop": self.NEXT})
         loud = self.temporary / "slopc"

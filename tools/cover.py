@@ -522,7 +522,9 @@ class Suite:
     def cc(self, folder, *options, input=None):
         """Run the C compiler in a folder of ours. It would prefer a header in the current folder, such as one called runtime.h, to Slop's own."""
         command = os.environ.get("CC") or "cc"
-        result = self.commands.run([os.path.abspath(command) if os.sep in command else command, "-std=c11", "-O2", "-ftree-vectorize", "-fstack-clash-protection", "-pthread", *options], folder, input, group=True)
+        flags = ["-std=c11", "-O2", "-ftree-vectorize", "-fstack-clash-protection", "-Wno-unused-command-line-argument",
+                 "-fno-optimize-sibling-calls", "-Wframe-larger-than=262144", "-DSLOP_CHECK_FRAMES", "-pthread"]
+        result = self.commands.run([os.path.abspath(command) if os.sep in command else command, *flags, *options], folder, input, group=True)
         if result.returncode:
             text = result.stderr.decode(errors="replace").strip()
             raise Problem("build", f"the C compiler failed: {text[:4000]}")
@@ -757,7 +759,7 @@ def report(args, result):
 def main():
     parser = argparse.ArgumentParser(prog="slop cover", description=__doc__)
     parser.add_argument("tests", metavar="NAME", nargs="*", help="run only these tests")
-    parser.add_argument("--suite", metavar="FILE", default="examples/tests.tsv", help="the test suite (default: examples/tests.tsv)")
+    parser.add_argument("--suite", metavar="FILE", help="test suite to run (default: tests.tsv, then examples/tests.tsv)")
     parser.add_argument("--root", metavar="DIR", help="the folder where imports start (default: the current folder)")
     parser.add_argument("--std-root", metavar="DIR", help="the standard library to build with")
     parser.add_argument("--jobs", metavar="N", type=int, default=1, help="run up to N tests at once")
@@ -771,6 +773,8 @@ def main():
     parser.add_argument("--check", action="store_true", help="exit with 1 if a shown branch or function never ran")
     parser.add_argument("--json", action="store_true", help="print one JSON object, or the error as JSON")
     args = parser.parse_args()
+    if args.suite is None:
+        args.suite = "tests.tsv" if os.path.lexists("tests.tsv") else "examples/tests.tsv"
     gc.disable()
     handle_signals()
     if sys.stderr is None:

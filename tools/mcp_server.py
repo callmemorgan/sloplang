@@ -16,6 +16,7 @@ import re
 import secrets
 import select
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -63,6 +64,11 @@ HINTS = (("Check --root", "Check the --root of slop mcp"), ("Check --std-root", 
          ("Pass --suite FILE to run tests", "Pass suite to run tests"), ("Use slop cover to list them", "Use slop_focus with suite to list them"),
          ("Try a longer --timeout", "Run slop receipt with a longer --timeout"), ("more with --json", "more with format json"), ("Add --all to try them", "Pass all to try them"),
          ("--entry leaves", "entry leaves"), (", with a --file that declares", ", with a file that declares"))
+
+
+def slop_version():
+    """Ask the matching launcher, also when a client starts the server directly."""
+    return subprocess.check_output([cover.ROOT / "slop", "--version"], text=True).strip().removeprefix("slop ")
 
 
 def revision(source):
@@ -139,7 +145,7 @@ def detail(row, source=b""):
         label = "" if told else f": {row['expected' if row['code'] == 'missing_effect' else 'actual']}"
         return f"{text}{label} ({' -> '.join(row['via'])}{' -> ...' if row.get('via_truncated') else ''})"
     if "missing" in row:
-        return f"{text} (missing {row['missing']})"
+        return f"{text} (missing {', '.join(row.get('missing_cases') or [row['missing']])})"
     if row.get("expected") and row.get("actual") and not told:
         who = f"argument {row['argument']} of {row['callee'].rpartition('.')[2]}: " if "argument" in row and "callee" in row else ""
         return f"{text} ({who}expected {row['expected']}, got {row['actual']})"
@@ -1581,7 +1587,7 @@ class Tools:
                     return told(side, next(iter(file.values())), cover.worded(row), code=row.get("code"))
                 place = name
             return told(side, place, detail(row, side.files.get(place) or self.project.now[True].get(place, b"")), row.get("line"), row.get("column"), 2 * (row.get("category") == "syntax"), row.get("start"), row.get("end"),
-                        **{key: row[key] for key in ("code", "expected", "actual", "argument", "missing") if key in row})
+                        **{key: row[key] for key in ("code", "expected", "actual", "argument", "missing", "missing_cases") if key in row})
 
         def earlier(path, base):
             """The first mistake in the old version of a file, which can have been a program or a library."""
@@ -1929,7 +1935,7 @@ class Server:
             # A call of the session before can still be running.
             self.waiting.put((None, None, None))
             self.reply(id, {"protocolVersion": wanted if wanted in VERSIONS else VERSIONS[0], "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "slop", "title": "Slop", "version": "0.3.0"}, "instructions": INSTRUCTIONS})
+                            "serverInfo": {"name": "slop", "title": "Slop", "version": slop_version()}, "instructions": INSTRUCTIONS})
         elif method == "ping":
             self.reply(id, {})
         elif method == "tools/list":

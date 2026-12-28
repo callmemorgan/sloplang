@@ -6,7 +6,7 @@ Set up Python, Z3, and optional Zig dependencies to run the full test suites, be
 
 ## Install Slop outside a checkout
 
-With Python 3.11 or later, GNU Make, and a C11 compiler, run these commands from the source directory.
+With Python 3.12 or later, GNU Make, and a C11 compiler, run these commands from the source directory.
 
 ```sh
 make install PREFIX="$HOME/.local"
@@ -27,7 +27,7 @@ Archive timestamps default to zero. Set `SOURCE_DATE_EPOCH` to use a fixed times
 
 ## Development setup
 
-Install Python 3.11 or later and the development dependencies for the lab, reference compilers, and benchmarks. This also installs the solver used for normal builds.
+Install Python 3.12 or later and the development dependencies for the lab, reference compilers, and benchmarks. This also installs the solver used for normal builds.
 
 ```sh
 python3 -m venv .venv

@@ -467,7 +467,7 @@ class UnchangedTests(unittest.TestCase):
     # Each of these can lead the tools to files that nobody has listed.
     LOOKUPS = ("CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "CCC_OVERRIDE_OPTIONS",
                "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT", "LD_RUN_PATH", "GNUTARGET", "GLIBC_TUNABLES",
-               "DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES", "PYTHONPATH", "PYTHONHOME")
+               "DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES", "PYTHONPATH", "PYTHONHOME", "Z3_LIBRARY_PATH")
 
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop saved "))).resolve()
@@ -904,6 +904,18 @@ chmod +x "$1" """)
         self.run_suite(ran="flaky")
         self.run_suite(ran="")
 
+    def test_passes_need_no_find_at_all(self):
+        tools = self.work / "path"
+        tools.mkdir()
+        for name in ("find", "gfind"):
+            path = tools / name
+            path.write_text(f'#!/bin/sh\ntouch "{self.work}/called"\nexit 1\n')
+            path.chmod(0o755)
+        env = {"PATH": f"{tools}:{os.environ['PATH']}"}
+        self.run_suite("one", ran="one", env=env)
+        self.run_suite("one", ran="", env=env)
+        self.assertFalse((self.work / "called").exists())
+
     def test_the_clock_does_not_hide_an_edit(self):
         """After somebody sets the clock back, a new edit looks older than the start of the run."""
         deep = self.project / "lib/deep.slop"
@@ -911,14 +923,9 @@ chmod +x "$1" """)
         deep.write_text(broken)
         for name, text in (("good", good), ("broken", broken)):
             (self.work / name).write_text(text)
-        tools = self.work / "path"
-        tools.mkdir()
-        (tools / "find").write_text(f"""#!/bin/sh
-case "$*" in *-cnewer*) exit 0 ;; esac
-exec {shutil.which("find")} "$@"
-""")
-        (tools / "find").chmod(0o755)
-        env = {"PATH": f"{tools}:{os.environ['PATH']}"}
+        python = self.tool("python", f"""case "$*" in *saved_passes.py" tools "*) exit 0 ;; esac
+exec "{sys.executable}" "$@" """)
+        env = {"PYTHON": str(python)}
         real = f'"{self.work}/slopc" --std-root "{ROOT}/std" "$@"'
         compiler = self.slop / "build/slopc"
         self.tool("compiler", f"""case "$*" in *--index*|*--module-map*) exec {real} ;; esac
@@ -1057,20 +1064,15 @@ exit $status""", compiler)
         for name, text in (("good", deep.read_text()), ("broken", deep.read_text().replace("hi", "BROKEN"))):
             (self.work / name).write_text(text)
         deep.write_text((self.work / "broken").read_text())
-        tools = self.work / "path"
-        tools.mkdir()
-        find = shutil.which("find")
-        (tools / "find").write_text(f"""#!/bin/sh
-case "$*" in *lib/deep.slop*) ;; *) exec {find} "$@" ;; esac
+        python = self.tool("python", f"""case "$*" in *saved_passes.py" look "*lib/deep.slop*) ;; *) exec "{sys.executable}" "$@" ;; esac
 if mkdir "{self.work}/looked" 2>/dev/null; then
     cat "{self.work}/good" > "{deep}"
-    exec {find} "$@"
+    exec "{sys.executable}" "$@"
 fi
-{find} "$@"
+"{sys.executable}" "$@"
 cat "{self.work}/broken" > "{deep}"
 """)
-        (tools / "find").chmod(0o755)
-        self.run_suite("one", ran="one", env={"PATH": f"{tools}:{os.environ['PATH']}"})
+        self.run_suite("one", ran="one", env={"PYTHON": str(python)})
         self.assertTrue((self.work / "looked").exists())
         self.assertEqual(self.records(), [])
         deep.write_text((self.work / "broken").read_text())
@@ -1320,7 +1322,10 @@ exec "{sys.executable}" "$@" """)
             runpy.run_path(sys.argv[0], run_name="__main__")
         """))
         python = self.work / "python"
-        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{hook}" "$@"\n')
+        python.write_text(f'''#!/bin/sh
+case "$*" in */lab/verified.py*) exec "{sys.executable}" "{hook}" "$@" ;; esac
+exec "{sys.executable}" "$@"
+''')
         python.chmod(0o755)
         for name in ("increment", "first_line", "parallel_count", "supervised_count", "reserve", "readings"):
             subprocess.run([ROOT / "slop", "check", ROOT / f"examples/contracts/{name}.slop"], check=True,

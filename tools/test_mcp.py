@@ -182,6 +182,7 @@ class McpTests(unittest.TestCase):
     def test_a_session(self):
         client = self.start()
         hello = client.ask("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+        self.assertEqual(f"slop {hello['serverInfo']['version']}\n", subprocess.check_output([ROOT / "slop", "--version"], text=True))
         self.assertEqual((hello["protocolVersion"], hello["capabilities"], hello["serverInfo"]["name"]), ("2025-03-26", {"tools": {"listChanged": False}}, "slop"))
         client.send("notifications/initialized")
         self.assertEqual(client.ask("ping"), {})
@@ -1124,6 +1125,10 @@ class McpTests(unittest.TestCase):
         self.write({"lib/more.slop": "fn hidden(n:usize)->usize = n\npub fn more()->usize = hidden(1)\n", "n.slop": "type R = A | B\nfn one(r:R)->usize = match r { A => 1, B => 2 }\nfn two(n:usize)->usize = n\nfn three(r:R)->usize = {\n  match r { A => 1, B => 2 }\n}\nfn main()->Unit = print_num(one(A)+two(1)+three(A))\n"})
         client = self.start()
         self.assertIn("in one: non-exhaustive match (missing n.slop.C). So are these: three (n.slop:5)\n", client.text("edit", edits=[{"file": "n.slop", "old_text": "A | B", "new_text": "A | B | C"}]))
+        edits = [{"file": "n.slop", "old_text": "A | B", "new_text": "A | B | C | D"}]
+        row = client.data("edit", edits=edits)["problems"][0]
+        self.assertEqual((row["missing"], row["missing_cases"]), ("n.slop.C", ["n.slop.C", "n.slop.D"]))
+        self.assertIn("missing n.slop.C, n.slop.D", client.text("edit", edits=edits))
         for code, told in (("double(1)", "unknown function double. Does it need use lib.math.{double}?"), ("byte_len(\"\")", "unknown function byte_len. Does it need use std.text.{byte_len}?"), ("hidden(1)", "unknown function hidden. lib/more.slop has one, but it isn't pub"), ("nope(1)", "unknown function nope\n")):
             self.assertIn(told, client.text("edit", edits=[{"file": "n.slop", "old_text": "print_num(one(A)+two(1)+three(A))", "new_text": f"print_num({code})"}]))
 

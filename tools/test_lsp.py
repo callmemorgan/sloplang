@@ -1093,7 +1093,8 @@ class LspTests(unittest.TestCase):
         client = self.client(start=False)
         self.assertEqual(client.ask("textDocument/hover", {})["code"], -32002)
         client.tell("textDocument/didOpen", {"textDocument": {}})
-        self.assertEqual(client.ask("initialize", {"processId": None, "rootUri": None, "capabilities": {}})["serverInfo"]["name"], "slop")
+        info = client.ask("initialize", {"processId": None, "rootUri": None, "capabilities": {}})["serverInfo"]
+        self.assertEqual(f"{info['name']} {info['version']}\n", subprocess.check_output([ROOT / "slop", "--version"], text=True))
         self.assertEqual(client.ask("initialize", {"capabilities": {}})["code"], -32600)
         self.assertEqual(client.ask("textDocument/nonsense", {})["code"], -32601)
         self.assertEqual(client.ask("textDocument/hover", {})["code"], -32602)

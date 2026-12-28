@@ -2,7 +2,7 @@
 
 Write `_` where you haven't decided on an expression yet. `slop holes` tells you which type that place needs and what you could write there. It checks every suggestion with the compiler first and never changes your file.
 
-Run [`make check`](../README.md#build-and-run) first. This command also needs Python 3.11 or later.
+Run [`make check`](../README.md#build-and-run) first. This command also needs Python 3.12 or later.
 
 Save this as `slowest.slop`:
 

@@ -42,6 +42,12 @@ class Distribution(unittest.TestCase):
         moved = root.rename(self.work/("moved "+root.name))
         self.assertEqual((moved/"bin/slopc").resolve(), moved/release.LIB/"build/slopc")
         self.assertEqual(self.command(moved, "slop", "--version"), subprocess.check_output([ROOT/"slop", "--version"]))
+        self.env["SLOP_CACHE_DIR"] = str(self.work/"private cache")
+        doctor = json.loads(self.command(moved, "slop", "doctor", "--json"))
+        self.assertEqual(Path(doctor["tools"]["slopc"]), moved/release.LIB/"build/slopc")
+        self.assertEqual(json.loads(self.command(moved, "slop", "cache", "status", "--json"))["entries"], 0)
+        self.command(moved, "slop", "init", moved.name)
+        self.assertTrue((self.project/moved.name/"main.slop").is_file())
         self.assertEqual(self.command(moved, "slop", "guide"), (ROOT/"design/short-guide.md").read_bytes())
         self.assertEqual((moved/release.LIB/"UPGRADE.md").read_bytes(), (ROOT/"UPGRADE.md").read_bytes())
         migration = json.loads(self.command(moved, "slop", "migrate", "--from", "0.2.0", "--to", "0.3.0",

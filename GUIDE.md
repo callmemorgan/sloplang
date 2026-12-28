@@ -23,7 +23,7 @@ If you checked out a release tag, follow the guide that came with it—the [chan
 
 ### Apple Silicon
 
-On an Apple Silicon Mac, install the Xcode Command Line Tools and run `make check` from the repository root. You can build the compiler and run all 40 examples without Python, though verification requires Python 3.11 or later with the virtual environment above.
+On an Apple Silicon Mac, install the Xcode Command Line Tools and run `make check` from the repository root. You can build the compiler and run all 40 examples without Python, though verification requires Python 3.12 or later with the virtual environment above.
 
 To also check the seed, the eight [command-line tools](apps/README.md), and the TypeScript front end, run:
 

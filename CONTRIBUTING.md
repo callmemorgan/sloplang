@@ -34,7 +34,7 @@ make -s check check-apps CFLAGS=-O0 APPFLAGS=-O0
 
 Run `make check` and `make check-apps` without those overrides to test the normal builds.
 
-For broader test suites, install the [development dependencies](docs/development.md#development-setup) (Python 3.11 or later) and pick the targets that cover your change. See the full table in [docs/development.md](docs/development.md), including `make test`, `make check-tests`, `make check-focus`, `make check-unused`, `make check-arena`, `make check-cache`, `make check-verified`, `make check-kernel-proof`, `make check-map`, and `make verify-seed`.
+For broader test suites, install the [development dependencies](docs/development.md#development-setup) (Python 3.12 or later) and pick the targets that cover your change. See the full table in [docs/development.md](docs/development.md), including `make test`, `make check-tests`, `make check-focus`, `make check-unused`, `make check-arena`, `make check-cache`, `make check-verified`, `make check-kernel-proof`, `make check-map`, and `make verify-seed`.
 
 Only run behavioral repair scoring on trusted inputs: it compiles and executes edited native code with no sandbox.
 

@@ -1,9 +1,11 @@
 """Exercise the launcher from outside the checkout."""
 
+from contextlib import closing
 import json
 import os
 import resource
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -11,6 +13,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from lab import shared_cache
+from tools import test_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOP = ROOT / "slop"
@@ -66,7 +71,8 @@ class CliTests(unittest.TestCase):
         self.env.update(PATH="", SLOPC="/no-compiler", CC="/no-cc")
         result = subprocess.run([script, "--version"], cwd=self.work, env=self.env,
                                 capture_output=True, timeout=5, check=True)
-        self.assertEqual(result.stdout, b"slop 0.3.0\n")
+        self.assertRegex(result.stdout, rb"^slop \d+\.\d+\.\d+\n\Z")
+        self.assertEqual(result.stdout, self.invoke("--version").stdout)
         self.assertFalse(result.stderr)
         self.assertFalse((self.work / "build").exists())
         self.invoke("--version", "unexpected", status=2)
@@ -370,3 +376,191 @@ exit 23
                 if mode == "xargs":
                     args.insert(0, "--xargs")
                 self.assertEqual(output.decode().splitlines(), args)
+
+
+class ProjectCli(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop cli "))).resolve()
+        self.project = self.work / "project"
+        self.project.mkdir()
+        self.store = self.work / "cache"
+        self.env = dict(os.environ, PYTHON=sys.executable, SLOP_CACHE_DIR=str(self.store))
+        for name in (*test_runner.UnchangedTests.LOOKUPS, "CC", "SLOPC", "ZIG", "SLOP_CACHE_MAX_GB"):
+            self.env.pop(name, None)
+
+    def call(self, *args, env=None, status=0, cwd=None, **kwargs):
+        done = subprocess.run([SLOP, *args], cwd=cwd or self.project, env=self.env | (env or {}),
+                              capture_output=True, text=True, timeout=60, **kwargs)
+        self.assertEqual(done.returncode, status, (args, done.stdout, done.stderr))
+        if status == 0:
+            self.assertEqual(done.stderr, "")
+        return done.stdout if status == 0 else done.stderr
+
+    def test_init_and_suite_discovery(self):
+        self.call("init")
+        self.assertEqual(sorted(os.listdir(self.project)), [".gitignore", "main.slop", "tests.tsv"])
+        self.call("check", "main.slop")
+        self.assertIn("1/1 passed", self.call("test"))
+        self.assertIn("1/1 tests passed", self.call("cover"))
+        self.assertIn("no check failed", self.call("receipt", "main.slop"))
+        self.assertIn("1 of 1 test passed", self.call("receipt", "main.slop", "--suite", "tests.tsv"))
+        (self.project / "examples").mkdir()
+        other = self.project / "examples/tests.tsv"
+        suite = self.project / "tests.tsv"
+        other.write_text(suite.read_text().replace("hello", "other"))
+        self.assertEqual(self.call("test", "--list"), "hello\n")
+        self.assertEqual(self.call("test", "--list", "--suite", other), "other\n")
+        self.assertIn("hello", self.call("cover", "--json"))
+        self.assertIn("other", self.call("cover", "--suite", other, "--json"))
+        suite.unlink()
+        self.assertEqual(self.call("test", "--list"), "other\n")
+        self.assertIn("other", self.call("cover", "--json"))
+        self.assertIn("hello", self.call("test", "--list", cwd=ROOT).splitlines())
+
+    def test_init_never_replaces_an_existing_file_or_link(self):
+        folder = self.project / "nested/a new project"
+        self.call("init", folder)
+        main = folder / "main.slop"
+        main.write_text("mine")
+        self.assertIn("already exists", self.call("init", folder, status=2))
+        self.assertEqual(main.read_text(), "mine")
+        (self.project / ".gitignore").symlink_to(self.work / "missing")
+        self.call("init", status=2)
+        self.assertEqual(set(os.listdir(self.project)), {"nested", ".gitignore"})
+        self.assertFalse((self.work / "missing").exists())
+
+    def test_guard_precedes_python_tools_but_native_commands_still_work(self):
+        python = self.work / "old python"
+        python.write_text(f'''#!/bin/sh
+case "$*" in
+    *-c*) exec {shlex.quote(sys.executable)} -I -S -c "import sys; sys.version_info = (3, 9); $4" ;;
+esac
+echo SyntaxError >&2
+exit 1
+''')
+        python.chmod(0o755)
+        self.env["PYTHON"] = str(python)
+        (self.project / "main.slop").write_text("fn main()->usize ensures out==0 = 0\n")
+        for args in (("check", "main.slop"), ("focus", "main", "--file", "main.slop", "--prove"),
+                     ("test",), ("cover",), ("cache", "status"), ("init",), ("lsp",), ("mcp",)):
+            with self.subTest(args=args):
+                error = self.call(*args, status=2)
+                self.assertIn("Python 3.12", error)
+                self.assertNotIn("SyntaxError", error)
+        data = json.loads(self.call("build", "main.slop", "-o", "program", "--json", status=2))
+        self.assertEqual(data["code"], "proof_dependencies")
+        self.assertFalse((self.project / "program").exists())
+        self.call("check", "--no-verify", "main.slop")
+
+    def test_doctor_does_not_use_the_project_or_write_a_cache(self):
+        for name in ("cc", "zig", "bin/cc", "bin/zig", ".venv/lib/python3.12/site-packages/ziglang/zig"):
+            tool = self.project / name
+            tool.parent.mkdir(parents=True, exist_ok=True)
+            tool.write_text("#!/bin/sh\ntouch ran\n")
+            tool.chmod(0o755)
+        (self.project / "z3.py").write_text("open('ran', 'w').close()\n")
+        self.env.update(PATH=f".::bin:{self.project}/bin:{self.project}", PYTHONPATH=".")
+        data = json.loads(self.call("doctor", "--json"))
+        self.assertEqual(set(data["tools"]), {"slopc", "slop-verify", "cc", "Python", "Z3", "zig"})
+        for name in ("cc", "zig"):
+            self.assertIsNone(data["tools"][name])
+        self.assertEqual(data["SLOP_CACHE_DIR"], str(self.store))
+        self.assertFalse(self.store.exists())
+        self.assertFalse((self.project / "ran").exists())
+        self.assertFalse((self.project / "__pycache__").exists())
+
+    def test_doctor_lists_every_blocker_and_does_not_run_shims(self):
+        script = self.work / "cc"
+        script.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(self.work / 'ran'))}\n")
+        script.chmod(0o755)
+        self.env.update({name: "/nonexistent" for name in test_runner.UnchangedTests.LOOKUPS})
+        # The dynamic loader interprets these itself. Empty is enough to block reuse.
+        self.env.update(LD_PRELOAD="", LD_AUDIT="", GLIBC_TUNABLES="", CC=str(script), SLOP_CACHE_DIR="cache", SLOP_CACHE_MAX_GB="0")
+
+        def limited():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 20, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+
+        data = json.loads(self.call("doctor", "--json", preexec_fn=limited))
+        self.assertFalse(data["pass_cache"]["eligible"])
+        issues = "\n".join(data["pass_cache"]["reasons"])
+        for name in (*test_runner.UnchangedTests.LOOKUPS, "ulimit -f", "#!", "SLOP_CACHE_DIR", "absolute", "SLOP_CACHE_MAX_GB"):
+            self.assertIn(name, issues)
+        self.assertFalse((self.work / "ran").exists())
+        self.assertFalse((self.project / "cache").exists())
+
+    def test_cache_status_prune_and_clear(self):
+        def report(action):
+            return json.loads(self.call("cache", action, "--json"))
+
+        self.assertEqual(report("status")["entries"], 0)
+        self.assertFalse(self.store.exists())
+        with closing(shared_cache.BlobStore(self.store)) as store:
+            store.publish([(kind, str(k) * 64, b"x") for k, kind in enumerate(("proof", "solver", "test"))])
+        before = report("status")
+        self.assertEqual(before["counts"], {"proof": 1, "solver": 1, "test": 1})
+        for k, kind in enumerate(("proof", "solver", "test")):
+            os.utime(self.store / shared_cache.BlobStore.name(kind, str(k) * 64), (k, k))
+        self.env["SLOP_CACHE_MAX_GB"] = str(before["bytes"] / 2 / (1 << 30))
+        self.assertEqual(report("prune")["removed"], 2)
+        self.assertEqual(report("status")["counts"]["test"], 1)
+        temp = self.store / ("." + shared_cache.BlobStore.name("proof", "1" * 64) + "." + "a" * 20)
+        temp.touch(mode=0o600)
+        self.assertEqual(report("clear")["removed"], 1)
+        self.assertFalse(temp.exists())
+        self.assertEqual(report("status")["bytes"], 0)
+        self.assertTrue((self.store / shared_cache.LOCK).is_file())
+
+    def test_cache_keeps_foreign_names_links_fifos_and_public_files(self):
+        self.store.mkdir(mode=0o700)
+        other = self.work / "keep"
+        other.write_bytes(b"keep")
+        other.chmod(0o600)
+        names = [self.store / shared_cache.BlobStore.name("test", str(k) * 64) for k in range(5)]
+        names[0].symlink_to(other)
+        names[1].hardlink_to(other)
+        os.mkfifo(names[2], 0o600)
+        names[3].mkdir()
+        names[4].write_bytes(b"public")
+        names[4].chmod(0o644)
+        (self.store / "other").write_bytes(b"unrelated")
+        keep = set(self.store.iterdir())
+        for action in ("status", "prune", "clear"):
+            self.assertEqual(json.loads(self.call("cache", action, "--json"))["entries"], 0)
+            self.assertTrue(keep.issubset(self.store.iterdir()))
+            self.assertEqual(other.read_bytes(), b"keep")
+        lock = self.store / shared_cache.LOCK
+        lock.unlink()
+        lock.symlink_to(other)
+        self.assertIn("lock", self.call("cache", "clear", status=2))
+        self.assertEqual(other.read_bytes(), b"keep")
+
+    def test_cache_rejects_untrusted_directories(self):
+        self.store.mkdir(mode=0o755)
+        self.store.chmod(0o755)
+        (self.work / "link").symlink_to(self.store)
+        (self.project / ".git").mkdir()
+        for path in ("relative", self.store, self.work / "link/subdir", self.project / "store"):
+            with self.subTest(path=path):
+                self.env["SLOP_CACHE_DIR"] = str(path)
+                for action in ("status", "prune", "clear"):
+                    self.call("cache", action, status=2)
+                self.assertIn("SLOP_CACHE_DIR", self.call("doctor"))
+        self.assertFalse(list(self.store.iterdir()))
+        self.assertFalse((self.project / "store").exists())
+
+    def test_multi_word_cc_and_literal_compiler_path(self):
+        driver = self.work / "compiler driver"
+        driver.write_text(f'''#!/bin/sh
+if [ "$1" = cc ]; then shift; fi
+exec {shlex.quote(shutil.which("cc"))} "$@"
+''')
+        driver.chmod(0o755)
+        compilers = [str(driver), shlex.quote(str(driver)) + " cc"]
+        if sys.platform == "linux" and (zig := shutil.which(os.environ.get("ZIG") or "zig")):
+            compilers.append(shlex.quote(zig) + " cc")
+        for cc in compilers:
+            with self.subTest(cc=cc):
+                self.call("lib", ROOT / "std/bounds.slop", "--export", "fits_range", "--no-z3",
+                          "-o", "bounds.lib", env={"CC": cc})
+                self.call("lib", ROOT / "std/bounds.slop", "--export", "fits_range", "--no-z3",
+                          "--recheck", "bounds.lib")

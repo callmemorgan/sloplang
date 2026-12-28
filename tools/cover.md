@@ -14,7 +14,7 @@ examples/unhex.slop: 13 of 17 branches ran
 
 No test gives `unhex` a character that isn't a hexadecimal digit, or an odd number of digits.
 
-`slop cover` needs Python and a C compiler. Without options, it uses the [example suite](../examples/tests.tsv). Test your own project with `--suite` and `--root`, as you would with [`slop test`](testing.md#write-a-suite):
+`slop cover` needs Python and a C compiler. Without `--suite`, it looks for `tests.tsv` in the current directory first, then falls back to [the example suite](../examples/tests.tsv). Test your own project with `--suite` and `--root`, as you would with [`slop test`](testing.md#write-a-suite):
 
 ```sh
 /path/to/slop cover --suite tests.tsv --root .

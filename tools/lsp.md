@@ -2,7 +2,7 @@
 
 `slop lsp` gives an editor what the compiler knows. While you type, it marks mistakes, shows signatures and effects, finds every use of a name, renames it across files, formats code and suggests what fits in place of a `_`. It works with any editor that speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) (LSP).
 
-Build Slop with `make check` first. The server needs Python 3.11 or newer. Then tell your editor how to start it.
+Build Slop with `make check` first. The server needs Python 3.12 or newer. Then tell your editor how to start it.
 
 In Neovim 0.11 or newer, add this to `init.lua`:
 

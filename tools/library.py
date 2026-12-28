@@ -5,6 +5,8 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,12 +98,20 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
                      "-Wl,-dead_strip,-no_compact_unwind",
                      "-Xlinker", "-install_name", "-Xlinker", "@loader_path/" + output.name]
         else:
-            flags = ["-O3", "-fPIC", "-shared", "-ffunction-sections", "-fdata-sections",
-                     "-nostdlib", "-s", "-Wl,--hash-style=sysv,--gc-sections,--build-id=none,-z,defs,-e,0",
+            # The checked ELF profile has no relocations to bind. Zig otherwise
+            # adds BIND_NOW tags and saves a frame pointer even for leaf functions.
+            flags = ["-O3", "-fPIC", "-shared", "-ffunction-sections", "-fdata-sections", "-fomit-frame-pointer",
+                     "-nostdlib", "-s", "-Wl,--hash-style=sysv,--gc-sections,--build-id=none,-z,defs,-z,lazy,-e,0",
                      "-Xlinker", "-T", "-Xlinker", ROOT / "tools/library.ld"]
-        subprocess.run([cc or os.environ.get("CC", "cc"), "-std=c11", *flags,
+        cc = cc or os.environ.get("CC") or "cc"
+        # An explicit path may itself contain spaces. Never run CC through a shell.
+        driver = [cc] if shutil.which(cc) else shlex.split(os.fspath(cc))
+        if not driver:
+            raise ValueError("expected a compiler in CC")
+        env = {"ZIG_LOCAL_CACHE_DIR": str(Path(tmp).absolute() / "cache"), **os.environ}
+        subprocess.run([*driver, "-std=c11", *flags,
                         "-fno-asynchronous-unwind-tables", "-I", ROOT / "bootstrap",
-                        unit, "-o", candidate], stdin=subprocess.DEVNULL, check=True)
+                        unit, "-o", candidate], stdin=subprocess.DEVNULL, check=True, env=env)
         validate(command, report, spec, candidate, destination=output)
         verified.check_destination(report, output)
         os.replace(candidate, output)

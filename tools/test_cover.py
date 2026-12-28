@@ -27,6 +27,13 @@ class CoverTest(unittest.TestCase):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop cover "))).resolve()
         self.enterContext(mock.patch.dict(os.environ, SLOPC=str(COMPILER)))
 
+    def test_coverage_build_keeps_the_launcher_stack_guards(self):
+        commands = mock.Mock()
+        commands.run.return_value.returncode = 0
+        cover.Suite.cc(SimpleNamespace(commands=commands), self.work, "main.c")
+        flags = commands.run.call_args.args[0]
+        self.assertTrue({"-fno-optimize-sibling-calls", "-Wframe-larger-than=262144", "-DSLOP_CHECK_FRAMES"} <= set(flags))
+
     def write(self, files, tests):
         """Write programs and a suite. A test is its name, program, expected stdout and arguments. It can also have an exit code."""
         for name, text in files.items():

@@ -2,7 +2,7 @@
 
 `slop rename` renames one declaration and everything that refers to it, across every file that uses it. Strings, comments and other things with the same name stay as they are. If it can't make the whole change safely, it changes nothing and tells you why.
 
-Run [`make check`](../README.md#build-and-run) first. Renaming also needs Python 3.11 or later.
+Run [`make check`](../README.md#build-and-run) first. Renaming also needs Python 3.12 or later.
 
 ```sh
 ./slop rename Failed Refused --file examples/reply.slop --preview # show the changes

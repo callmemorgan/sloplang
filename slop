@@ -43,6 +43,9 @@ print_help() {
         '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--max-seconds N] [--max-memory MIB] [--json]' \
         '       slop fuzz FILE [NAME ...] [--runs N] [--seed N] [--timeout MS] [--input JSON] [--root DIR] [--std-root DIR] [--json]' \
         '       slop grep|fd|du|jq|awk|csv|diff|parallel|xargs [arguments...]' \
+        '       slop doctor [--json]' \
+        '       slop cache (status | prune | clear) [--json]' \
+        '       slop init [DIR]' \
         '       slop guide' \
         '       slop --version' \
         '' \
@@ -170,6 +173,22 @@ find_python() {
     case $python in */*) ;; *) python=$(command -v "$python") || :; case $python in /*) ;; *) python=/missing/python3 ;; esac ;; esac
     alone="-E${PYTHONUSERBASE:+ -s}${PYTHONDONTWRITEBYTECODE:+ -B}"
 }
+# Check before Python parses any of our files. Isolated mode keeps -c from
+# putting the current folder on the import path. Native commands need no Python.
+python_ready() {
+    "$python" -I -S -c 'import sys; sys.exit(2 if sys.version_info < (3, 12) else 0)' </dev/null >/dev/null
+}
+require_python() {
+    python_ready && return
+    status=$?
+    message='Slop needs Python 3.12 or later. Set PYTHON to a compatible interpreter.'
+    if [ -n "${1-}" ]; then
+        printf '{"category":"proof","code":"proof_dependencies","message":"%s"}\n' "$message" >&2
+    else
+        printf 'slop: %s\n' "$message" >&2
+    fi
+    exit "$status"
+}
 # Print how the tests are built, or nothing if this run doesn't build them.
 test_policy() {
     policy=--verify
@@ -186,6 +205,10 @@ test_policy() {
     done
     printf '%s\n' "$policy"
 }
+# These can lead a tool to files that aren't listed here. Doctor uses the same list.
+pass_variables='CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS
+    LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT LD_RUN_PATH GNUTARGET GLIBC_TUNABLES
+    DEPENDENCIES_OUTPUT SUNPRO_DEPENDENCIES PYTHONPATH PYTHONHOME Z3_LIBRARY_PATH'
 # Describe everything outside a test suite that can change a result. That is
 # Slop, the C compiler and the system, plus the verifier's own files, Python and
 # Z3 for a verified build. A test that passed runs again once any of them changes.
@@ -195,10 +218,7 @@ test_tools() {
     # Sort names in the same way everywhere.
     LC_ALL=C
     export LC_ALL
-    # These can lead a tool to files that aren't listed here.
-    for name in CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS \
-        LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT LD_RUN_PATH GNUTARGET GLIBC_TUNABLES \
-        DEPENDENCIES_OUTPUT SUNPRO_DEPENDENCIES PYTHONPATH PYTHONHOME Z3_LIBRARY_PATH; do
+    for name in $pass_variables; do
         eval "value=\${$name+set}"
         [ -z "$value" ] || return 1
     done
@@ -251,12 +271,12 @@ test_tools() {
             case ${source##*/} in test_*) ;; *) set -- "$@" "$source" ;; esac
         done
     else
-        set -- "$@" "$SLOP_TEST_HELPER" "$root/lab/proof_cache.py" "$root/lab/shared_cache.py"
+        set -- "$@" "$SLOP_TEST_HELPER" "$root/lab/shared_cache.py"
     fi
     # Look at the links and at the files behind them. A file that was moved away
     # and back keeps its contents and its time, but not the time of its status.
-    sums=$(hash "$@" 2>/dev/null) && changed=$("$SLOP_TEST_FIND" "$@" -cnewer "$work/+start" && "$SLOP_TEST_FIND" -L "$@" -cnewer "$work/+start") &&
-        [ -z "$changed" ] || return 1
+    sums=$(hash "$@" 2>/dev/null) &&
+        "$SLOP_TEST_PYTHON" -I -S "$SLOP_TEST_HELPER" tools "$work/+start" "$@" || return 1
     about=$({
         # Only the last part of each name, because the launcher can be called by several paths.
         printf '%s\n' "$sums" | sed 's|^\([^ ]*\).*/|\1 |'
@@ -334,6 +354,7 @@ case $asked in
         fi
         if [ -n "$plain" ] && [ -n "$project" ]; then
             command -v "$python" >/dev/null || fail 'Looking up names in a project needs Python. Pass one name and --file to do without.'
+            require_python
             exec "$python" $alone "$root/tools/focus_names.py" "$@"
         fi
         case $1 in -*)
@@ -393,6 +414,7 @@ case $asked in
                 --range) skip=3 ;;
                 --prove)
                     command -v "$python" >/dev/null || fail 'Focus proofs need Python. See GUIDE.md.'
+                    require_python "$json"
                     exec "$python" $alone "$root/lab/focus_proof.py" "$compiler" "$root" "$@" ;;
                 --json|--compact|--callers|--with-callers|--checked|--all-files|--transitive|--matches) ;;
                 --preview|--emit-c|--no-verify|--patch|--proof-input|--overlay-stdin|--compiler|--core) ;;
@@ -418,30 +440,26 @@ case $asked in
         work=$(mktemp -d "${TMPDIR:-/tmp}/.slop-test.XXXXXXXX")
         SLOP_TEST_COMPILER=${SLOPC:-$root/build/slopc}
         SLOP_TEST_COMPILER=$(command -v "$SLOP_TEST_COMPILER" || printf '%s\n' "$SLOP_TEST_COMPILER")
-        SLOP_TEST_FIND=$(command -v find) || SLOP_TEST_FIND=''
         SLOP_TEST_NEW=''
         SLOP_TEST_TOOLS=''
         SLOP_TEST_PYTHON=''
         SLOP_TEST_HELPER="$root/lab/saved_passes.py"
         policy=$(test_policy "$@")
+        if [ -n "$policy" ]; then find_python; fi
+        if [ "$policy" = --verify ]; then
+            command -v "$python" >/dev/null || fail 'Verification needs Python and Z3. See GUIDE.md.'
+            require_python
+        fi
         # A private staging folder holds only this run's successful tickets.
         # The shared store is opened by descriptor in lab/shared_cache.py.
-        case $(uname -s) in
-            Linux) ;;
-            Darwin) if ! find /dev/null -maxdepth 0 -printf '' 2>/dev/null; then
-                SLOP_TEST_FIND=$(command -v gfind) || SLOP_TEST_FIND=''
-            fi ;;
-            *) SLOP_TEST_FIND='' ;;
-        esac
-        if [ -n "$policy" ] && [ "${SLOP_CACHE_MAX_GB-}" != 0 ] && [ -n "$SLOP_TEST_FIND" ]; then
+        if [ -n "$policy" ] && [ "${SLOP_CACHE_MAX_GB-}" != 0 ]; then
             : > "$work/+start"
-            find_python
-            if SLOP_TEST_PYTHON=$(program "$python") &&
+            if SLOP_TEST_PYTHON=$(program "$python") && { [ "$policy" = --verify ] || python_ready; } &&
                SLOP_TEST_NEW=$(mktemp -d "$work/+passes.XXXXXXXX" 2>/dev/null); then
                 SLOP_TEST_TOOLS=$(test_tools) || SLOP_TEST_TOOLS=''
             fi
         fi
-        export SLOP_TEST_COMPILER SLOP_TEST_FIND SLOP_TEST_PYTHON SLOP_TEST_HELPER SLOP_TEST_NEW SLOP_TEST_TOOLS
+        export SLOP_TEST_COMPILER SLOP_TEST_PYTHON SLOP_TEST_HELPER SLOP_TEST_NEW SLOP_TEST_TOOLS
         # Each build starts this script again.
         (their_paths; export SLOP_TEST_WORK="$work" SLOP_TEST_DRIVER="$root/slop"; exec "$runner" "$@") </dev/null &
         child=$!
@@ -453,7 +471,7 @@ case $asked in
             "$SLOP_TEST_PYTHON" -I -S "$SLOP_TEST_HELPER" publish </dev/null 2>/dev/null || :
         fi
         exit "$status" ;;
-    wasm|lib|certify|verify|fmt|fuzz|rename|migrate|holes|cover|receipt|changes|refs|mcp|lsp)
+    doctor|cache|init|wasm|lib|certify|verify|fmt|fuzz|rename|migrate|holes|cover|receipt|changes|refs|mcp|lsp)
         mode=$1
         shift
         # Only the options and paths of fmt need Python.
@@ -461,6 +479,8 @@ case $asked in
         find_python
         script=$mode need='This command needs Python. See GUIDE.md.'
         case $mode in
+            doctor) export SLOP_PASS_VARIABLES="$pass_variables" SLOP_DOCTOR_PYTHON="${python}" ;;
+            cache) script=cache_cli ;;
             lib) script=library ;;
             fmt) need='Formatting a path needs Python. slop fmt < FILE does not.' ;;
             rename) need='Renaming needs Python.' ;;
@@ -473,6 +493,8 @@ case $asked in
             lsp) script=lsp_server need='The language server needs Python.' ;;
         esac
         command -v "$python" >/dev/null || fail "$need"
+        require_python
+        case $mode in doctor|cache|init) alone="$alone -B" ;; esac
         exec "$python" $alone "$root/tools/$script.py" "$@" ;;
     outline)
         if [ "$#" -eq 2 ] && { [ "$2" = --help ] || [ "$2" = -h ]; }; then
@@ -629,6 +651,7 @@ if [ "$proof_driver" = yes ]; then
         fi
         fail 'Verification needs Python and Z3. See GUIDE.md.'
     fi
+    require_python "$json"
 fi
 compile_source() {
     phase=$1

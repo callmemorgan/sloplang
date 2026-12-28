@@ -77,7 +77,7 @@ pub fn average(x y:u32)->u32 !{}
 
 This promises the average rounded down. Because the contract uses mathematical integers, it holds even when `x+y` would overflow `u32`, and Slop also proves that both calls to `midpoint` meet its precondition.
 
-After `make ready`, try the [native proof](midpoint-native.proof) on Linux x86-64 or the [WebAssembly proof](midpoint-wasm.proof) with Zig. Both require Python 3.11 or later, and neither needs Z3.
+After `make ready`, try the [native proof](midpoint-native.proof) on Linux x86-64 or the [WebAssembly proof](midpoint-wasm.proof) with Zig. Both require Python 3.12 or later, and neither needs Z3.
 
 ```sh
 ./slop lib examples/contracts/midpoint.slop --proof examples/contracts/midpoint-native.proof --export average -o build/average.so
@@ -601,7 +601,7 @@ The edit fails: with one byte left, `mid` equals `lo`, so setting `hi=mid+1` can
 
 In `"abbc"`, both positions 1 and 2 hold `b`, so the [binary search](lower_bound.slop) must return 1. More generally, it returns the first position with a byte at least as large as the key, or the length if none qualifies.
 
-The [native proof](lower_bound-native.proof) covers every sorted byte slice on a 64-bit target. After `make ready`, try it with Python 3.11 or later.
+The [native proof](lower_bound-native.proof) covers every sorted byte slice on a 64-bit target. After `make ready`, try it with Python 3.12 or later.
 
 ```sh
 file=examples/contracts/lower_bound
@@ -817,7 +817,7 @@ The last line prints `3`. [One file](tree_reader.slop) reads a leaf or an openin
 
 On success, each reader proves its result equals the number of `x` bytes consumed. A full tree with `n` leaves has `n-1` opening parentheses, `n-1` closing parentheses, and `n-1` commas—exactly `4*n-3` bytes in all. The [tests](../../lab/test_module_contracts.py) verify syntax separately by reducing each innermost `(x,x)` to `x`; the contracts alone don't prove which strings the reader accepts.
 
-You can [check the saved proof](trees-wasm.proof) for a 32-bit target with just the compiler and Python 3.11 or later—this doesn't run WebAssembly:
+You can [check the saved proof](trees-wasm.proof) for a 32-bit target with just the compiler and Python 3.12 or later—this doesn't run WebAssembly:
 
 ```sh
 ./slop certify examples/contracts/trees.slop --target wasm32-wasi \

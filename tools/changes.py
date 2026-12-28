@@ -1315,6 +1315,7 @@ class Changes:
                     raise
         # What couldn't be checked in either version only needs one line.
         self.unchecked = [row for row in self.unchecked if row["version"] == "after" or {**row, "version": "after"} not in self.unchecked]
+        self.unchecked.sort(key=lambda row: (row["file"], row["version"], row["message"], row["blocks"]))
         order = list(TITLES)
         self.rows.sort(key=lambda row: (order.index(row["kind"]), not row["regression"], row["file"], row["line"], row["name"], row["message"]))
         worse = sum(row["regression"] for row in self.rows)

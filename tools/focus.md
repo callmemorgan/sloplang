@@ -197,7 +197,7 @@ Focus checks all four functions, including `count_one` and `duration`. It proves
 
 ### Prove edits without Z3
 
-For programs within the [local proof rules](../design/verification.md#local-proof-search), add `--no-z3` to `--prove`. You need the native compiler and Python 3.11 or later. This works with a single edit, a preview or a session. Try two changes to the [TypeScript UTF-8 reader](../apps/ts/README.md#what-the-reader-proves).
+For programs within the [local proof rules](../design/verification.md#local-proof-search), add `--no-z3` to `--prove`. You need the native compiler and Python 3.12 or later. This works with a single edit, a preview or a session. Try two changes to the [TypeScript UTF-8 reader](../apps/ts/README.md#what-the-reader-proves).
 
 ```sh
 ./slop focus char_at --file apps/ts/utf8.slop --prove --no-z3 --session <<'END'

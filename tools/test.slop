@@ -11,10 +11,10 @@ type Options = {file:Bytes,root:Bytes,standard:Bytes,built:Bytes,list:Bool,timin
 type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
 fn usage()->Bytes =
-  "usage: slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]\nDefault suite: examples/tests.tsv. Run only trusted test programs.\nOnly passing tests with no effects can be skipped. Use --all to run every test."
+  "usage: slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--all] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]\nDefault suite: tests.tsv, then examples/tests.tsv. Run only trusted test programs.\nOnly passing tests with no effects can be skipped. Use --all to run every test."
 
 fn options(names safe:WordMap)->Result[Options,Bytes] = {
-  let mut file="examples/tests.tsv"
+  let mut file=""
   let mut root="."
   let mut standard=""
   let mut built=""
@@ -83,6 +83,7 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
     else { map_put(names,flag,0) }
   }
   if changed && map_len(safe)==0 { return Err("--retries requires --retry-safe NAME") }
+  if file=="" { file=if stat_path("tests.tsv",words(3))==2 then "examples/tests.tsv" else "tests.tsv" }
   let verify=policy!="--no-verify"
   if local_proof && !verify { return Err("--no-z3 requires verification") }
   if built!="" && !list && verify { return Err("--built needs --no-verify because prebuilt programs have no source proof") }
@@ -453,12 +454,12 @@ fn look(opts:Options,window:Window,in slots:Vec[usize])->Vec[Report] = {
   let mut searches=batch()
   for k in 0..slots.len {
     let mut command=Vec[Bytes]()
-    command.push(env_value("SLOP_TEST_FIND"))
+    command.push(env_value("SLOP_TEST_PYTHON"))
+    command.push("-I")
+    command.push("-S")
+    command.push(env_value("SLOP_TEST_HELPER"))
+    command.push("look")
     add_paths(text_get(window.notes,slots[k]-window.first),opts.root,opts.standard,mut command)
-    command.push("-maxdepth")
-    command.push("0")
-    command.push("-printf")
-    command.push("%y %i %T@ %C@\\n")
     enqueue(mut searches,command,"")
   }
   run_batch(searches,60000)

@@ -10,14 +10,15 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import sys
 from contextlib import closing, suppress
 
 if __package__:
-    from .proof_cache import BlobStore, cache_directory, fingerprint
+    from .shared_cache import BlobStore, cache_directory, fingerprint
 else:
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-    from proof_cache import BlobStore, cache_directory, fingerprint
+    from shared_cache import BlobStore, cache_directory, fingerprint
 
 
 # Each reply is a hit, a bypass or a reservation (key, generation, revision).
@@ -131,6 +132,21 @@ def accepted(store, directory):
                     yield "test", key, b"+" + token
 
 
+def look(paths):
+    """One line per path for same_files. Never follow a link in this list."""
+    for path in paths:
+        meta = os.lstat(path)
+        kind = stat.filemode(meta.st_mode)[0]
+        print(kind, f"{meta.st_dev}:{meta.st_ino}", meta.st_mtime_ns, meta.st_ctime_ns)
+
+
+def tools_unchanged(start, paths):
+    """Check the status times of both links and targets against the launcher's marker."""
+    since = os.stat(start).st_mtime_ns
+    return all(os.stat(path, follow_symlinks=follow).st_ctime_ns <= since
+               for follow in (False, True) for path in paths)
+
+
 def main(action):
     path = cache_directory()
     if path is None:
@@ -145,5 +161,15 @@ def main(action):
 
 
 if __name__ == "__main__":
+    # A failed stat must fail the whole look, even if some lines were written.
+    if sys.argv[1] in ("look", "tools"):
+        try:
+            if sys.argv[1] == "look":
+                look(sys.argv[2:])
+            elif not tools_unchanged(sys.argv[2], sys.argv[3:]):
+                sys.exit(1)
+        except OSError:
+            sys.exit(1)
+        sys.exit(0)
     with suppress(OSError, ValueError, OverflowError):
         main(sys.argv[1])

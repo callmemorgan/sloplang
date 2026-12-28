@@ -24,7 +24,7 @@ Both cover every rule: products, division, array reads, ranges, byte counts and 
 
 ## Run it
 
-You need Linux on x86-64, about 4 GB of disk space, Python 3.11 or later, a C compiler, `curl` and `zstd`. The first command downloads Lean 4.37.1 (661 MB), checks its [pinned hash](lean.sha256) and unpacks it into `build/lean`. `make clean` deletes that folder.
+You need Linux on x86-64, about 4 GB of disk space, Python 3.12 or later, a C compiler, `curl` and `zstd`. The first command downloads Lean 4.37.1 (661 MB), checks its [pinned hash](lean.sha256) and unpacks it into `build/lean`. `make clean` deletes that folder.
 
 ```sh
 make fetch-lean

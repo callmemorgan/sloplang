@@ -8,7 +8,7 @@ It follows Microsoft's TypeScript 7.1 beta, which is written in Go, at commit [`
 
 ## Parse and bind a file
 
-Building `sts` needs a 64-bit target because the parser [packs a start and length](#where-the-parser-finds-text-and-children) into a single word. You can still check the reader on its own on a 32-bit target. The build also needs Python 3.11 or later and uses only the Python standard library.
+Building `sts` needs a 64-bit target because the parser [packs a start and length](#where-the-parser-finds-text-and-children) into a single word. You can still check the reader on its own on a 32-bit target. The build also needs Python 3.12 or later and uses only the Python standard library.
 
 ```sh
 make build/sts

@@ -18,7 +18,9 @@ For cases within the [local proof rules](../docs/verification.md#build-without-z
 
 ## Write a suite
 
-To test your own project, run `/path/to/slop test --suite tests.tsv --root .` from your project directory. Each line uses tab-separated fields for the test name, Slop source, input, expected stdout, expected stderr, exit code (0–255) and optional literal arguments. Empty fields matter. Use `\n`, `\r`, `\t`, `\\` or `\xHH` for bytes. The runner skips blank lines and lines starting with `#`.
+To start a new project, run `slop init my-project` and `cd my-project`, then run `slop check main.slop`, `slop test`, and `slop receipt main.slop --suite tests.tsv` to check the starter program. Without `--suite`, `slop test` and `slop cover` look for `tests.tsv` in the current directory first, then fall back to `examples/tests.tsv`.
+
+Each line uses tab-separated fields for the test name, Slop source, input, expected stdout, expected stderr, exit code (0–255) and optional literal arguments. Empty fields matter. Use `\n`, `\r`, `\t`, `\\` or `\xHH` for bytes. The runner skips blank lines and lines starting with `#`.
 
 ```tsv
 hello	examples/hello.slop		Hello from Slop!\n		0
@@ -52,9 +54,11 @@ Each lookup asks the compiler to resolve imports and check effects again. To be 
 
 Pass `--all` to force a fresh run. Before the build starts, a forced run replaces any earlier pass for the same key with a pending record. Only a test that passes on its first try can save a new pass. The runner checks files, links and tools around the build and drops the result if anything changed. A newer run can take over a pending record, so an older pass can't hide a newer failure. Prebuilt programs (`--built`) always run.
 
-The runner can reuse results on Linux and macOS. It needs Python and GNU `find`. On macOS, it also looks for `gfind` from Homebrew's `findutils`. You can still run unverified tests without Python. A test also runs if the runner can't identify the tools, if the compiler's description is too large for the runner to capture, or if the store is unavailable. Using a script as a tool, setting a file size limit or setting an environment variable such as `CPATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` can also turn reuse off.
+On Linux and macOS, the runner can reuse passing tests when Python 3.12 or later is available (you can still run unverified tests without Python). Run `slop doctor` to check your toolchain and see anything blocking reuse. Slop re-runs a test if it can’t identify the tools, if the compiler’s description is too large to capture, or if the store is unavailable.
 
 The [shared store](../design/shared-cache.md#where-the-records-live) holds keys and small status records. Source snapshots stay in memory. The runner ignores old records in `build/tests`. Keep the store in a private directory outside any checkout, and share it only with worktrees and tools you trust. Set `SLOP_CACHE_MAX_GB=0` to turn the store off.
+
+Run `slop cache status` to see how much space the shared cache uses, `slop cache prune` to drop the oldest entries until it fits its size limit, or `slop cache clear` to remove all cached proofs, solver records, and test results. Each command accepts `--json`.
 
 ## Isolated workers
 
@@ -112,7 +116,7 @@ The first report belongs to `left`, even if `right` finishes first. A missing di
 
 ## Test contracts on generated inputs
 
-[`./slop fuzz FILE`](../docs/simulation.md#test-a-contract-on-generated-inputs) calls the functions in a file on random inputs and checks their contracts. It works for many functions that the verifier can't handle. It needs Python 3.11 or later, but not Z3.
+[`./slop fuzz FILE`](../docs/simulation.md#test-a-contract-on-generated-inputs) calls the functions in a file on random inputs and checks their contracts. It works for many functions that the verifier can't handle. It needs Python 3.12 or later, but not Z3.
 
 A run that finds nothing is not a proof, and no other command treats it as one. The verifier never reads these results.
 
