@@ -3,20 +3,29 @@
 import json
 from pathlib import Path
 import re
+import stat
 import tempfile
 import unittest
 
-from benchmarks.trials.multivendor import arm_a, arm_b, backends, report
+from benchmarks.trials.multivendor import arm_a, arm_b, backends, report, v030_tasks, v030_trial
 
 HERE = Path(__file__).resolve().parent / "trials/multivendor"
 RESULTS = HERE / "results"
 ARM_A_SAVED = RESULTS / "arm_a_gpt-6.3-astra.jsonl.xz"
 ARM_B_SAVED = RESULTS / "arm_b_gpt-6.3-astra.json"
+V030_SAVED = RESULTS / "v030_ergonomics_gpt-6.3-astra.jsonl.xz"
 PRIVATE = re.compile(
     r"(?<![\w.+-])[\w.+-]+@[\w-]+\.\w{2,}|/home/\w|/Users/\w|"
     r"\b(?:req|msg|org|user|sess)_[0-9A-Za-z]{16,}|"
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
 )
+
+
+def _make_fake_cli(directory, name, body):
+    path = Path(directory) / name
+    path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 class BackendIsolationTests(unittest.TestCase):
@@ -65,6 +74,9 @@ class BackendIsolationTests(unittest.TestCase):
             self.assertIn("--no-subagents", cmd1)
             for feature in backends.CODEX_NO_TOOLS_DISABLED:
                 self.assertIn(f"--disable {feature}", joined)
+            self.assertNotIn("service_tier", joined)
+            self.assertNotIn("ultra", joined)
+            self.assertNotIn("priority", joined)
 
             cmd2 = backend.build_arm_a_command(
                 "gpt-6.3-astra",
@@ -140,6 +152,158 @@ class BackendIsolationTests(unittest.TestCase):
         own = backends.delta_usage(p2["usage"], p1["usage"])
         self.assertEqual(own, {"input": 1500, "cache_write": 0, "cache_read": 1000, "output": 90, "thinking": 50})
 
+    def test_agy_fail_closed_auth_and_strict_home_isolation(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_agy = _make_fake_cli(
+                td_path,
+                "agy",
+                'if [ "$1" = "login" ]; then echo "Not signed in"; exit 1; fi\n'
+                'if [ "$1" = "models" ]; then echo "Error: Please sign in"; exit 1; fi\n'
+                'echo "1.6.4"',
+            )
+            src_auth = td_path / "src_gemini"
+            src_auth.mkdir()
+            (src_auth / "settings.json").write_text('{"secret":"no"}', encoding="utf-8")
+            (src_auth / "rules.md").write_text("user rule", encoding="utf-8")
+
+            backend = backends.AgyBackend(binary=str(fake_agy), auth_dir=src_auth)
+            ok, reason = backend.available()
+            self.assertFalse(ok)
+            self.assertIn("sign in", reason.lower())
+
+            with self.assertRaises(backends.FatalBackendError):
+                backend._prepare_agy_home(td_path / "state_missing")
+
+            (src_auth / "oauth_creds.json").write_text('{"access_token":"tok"}', encoding="utf-8")
+            agy_home = backend._prepare_agy_home(td_path / "state_ok")
+            self.assertTrue((agy_home / ".gemini/oauth_creds.json").is_file())
+            self.assertEqual(stat.S_IMODE((agy_home / ".gemini/oauth_creds.json").stat().st_mode), 0o600)
+            self.assertFalse((agy_home / ".gemini/settings.json").exists())
+            self.assertFalse((agy_home / ".gemini/rules.md").exists())
+
+            cmd_a = backend.build_arm_a_command(
+                "gemini-4-neon",
+                "medium",
+                "sys",
+                session="conv-42",
+                agy_home=agy_home,
+                work_dir=td_path / "work",
+                guest_name="001",
+            )
+            self.assertIn("--no-server", cmd_a)
+            self.assertIn("--disable-slash-commands", cmd_a)
+            self.assertIn("stream-json", cmd_a)
+            self.assertIn("--print", cmd_a)
+            self.assertIn("--conversation", cmd_a)
+            self.assertIn("conv-42", cmd_a)
+            self.assertNotIn("--dangerously-skip-permissions", cmd_a)
+
+            cmd_b = backend.build_arm_b_command(
+                "gemini-4-neon",
+                "medium",
+                "sys",
+                agy_home=agy_home,
+                work_dir=td_path / "work",
+                guest_name="01",
+            )
+            self.assertIn("--mode", cmd_b)
+            self.assertIn("auto", cmd_b)
+            self.assertIn("--dangerously-skip-permissions", cmd_b)
+
+    def test_grok_fail_closed_auth_and_strict_home_isolation(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_grok = _make_fake_cli(
+                td_path,
+                "grok",
+                'if [ "$1" = "models" ]; then echo "You are not authenticated."; exit 0; fi\n'
+                'echo "grok 1.0.116"',
+            )
+            src_grok = td_path / "src_grok"
+            src_grok.mkdir()
+            (src_grok / "config.toml").write_text("user_only=true", encoding="utf-8")
+            (src_grok / "leader.sock").write_text("socket", encoding="utf-8")
+
+            backend = backends.GrokBackend(binary=str(fake_grok), auth_dir=src_grok)
+            ok, reason = backend.available()
+            self.assertFalse(ok)
+            self.assertIn("not authenticated", reason.lower())
+
+            with self.assertRaises(backends.FatalBackendError):
+                backend._prepare_grok_home(td_path / "state_missing")
+
+            (src_grok / "auth.json").write_text('{"token":"grok_tok"}', encoding="utf-8")
+            grok_home = backend._prepare_grok_home(td_path / "state_ok")
+            self.assertTrue((grok_home / ".grok/auth.json").is_file())
+            self.assertEqual(stat.S_IMODE((grok_home / ".grok/auth.json").stat().st_mode), 0o600)
+            self.assertFalse((grok_home / ".grok/config.toml").exists())
+            self.assertFalse((grok_home / ".grok/leader.sock").exists())
+
+            cmd_a = backend.build_arm_a_command(
+                "grok-4.7",
+                "medium",
+                "sys prompt",
+                session=None,
+                grok_home=grok_home,
+                work_dir=td_path / "work",
+                guest_name="001",
+            )
+            self.assertIn("--no-memory", cmd_a)
+            self.assertIn("--no-plan", cmd_a)
+            self.assertIn("--no-subagents", cmd_a)
+            self.assertIn("--disable-web-search", cmd_a)
+            self.assertEqual(cmd_a[cmd_a.index("--tools") + 1], "")
+            self.assertEqual(cmd_a[cmd_a.index("--permission-mode") + 1], "dontAsk")
+            self.assertEqual(cmd_a[cmd_a.index("--leader-socket") + 1], "/tmp/grok-isolated.sock")
+
+            cmd_b = backend.build_arm_b_command(
+                "grok-4.7",
+                "medium",
+                "sys prompt",
+                grok_home=grok_home,
+                work_dir=td_path / "work",
+                guest_name="01",
+            )
+            self.assertEqual(cmd_b[cmd_b.index("--permission-mode") + 1], "bypassPermissions")
+
+    def test_parse_agy_and_grok_stream_json(self):
+        agy_lines = [
+            json.dumps({"type": "init", "conversation_id": "agy-c1", "model": "gemini-4-neon"}),
+            json.dumps({
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "name": "run_command", "input": {"command": "ls"}},
+                        {"type": "text", "text": "```slop\nfn main()->Unit = ()\n```"},
+                    ]
+                },
+            }),
+            json.dumps({
+                "type": "result",
+                "result": "```slop\nfn main()->Unit = ()\n```",
+                "usage": {"input_tokens": 900, "cached_input_tokens": 400, "output_tokens": 120, "thinking_tokens": 45},
+            }),
+        ]
+        pa = backends.parse_agy_stream_json(agy_lines, "gemini-4-neon")
+        self.assertEqual(pa["session_id"], "agy-c1")
+        self.assertEqual(pa["usage"]["output"], 120)
+        self.assertEqual(pa["usage"]["thinking"], 45)
+        self.assertEqual(len(pa["tool_calls"]), 1)
+
+        grok_lines = [
+            json.dumps({"type": "session", "session_id": "grok-s9", "model": "grok-4.7"}),
+            json.dumps({"type": "text_delta", "delta": {"text": "hello "}}),
+            json.dumps({"type": "text_delta", "delta": {"text": "world"}}),
+            json.dumps({"type": "result", "usage": {"prompt_tokens": 500, "completion_tokens": 80, "reasoning_tokens": 20}}),
+        ]
+        pg = backends.parse_grok_stream_json(grok_lines, "grok-4.7")
+        self.assertEqual(pg["session_id"], "grok-s9")
+        self.assertEqual(pg["reply"], "hello world")
+        self.assertEqual(pg["usage"]["output"], 80)
+        self.assertEqual(pg["usage"]["thinking"], 20)
+        self.assertEqual(pg["tool_calls"], [])
+
 
 class AuditAndReportTests(unittest.TestCase):
     maxDiff = None
@@ -202,6 +366,65 @@ class AuditAndReportTests(unittest.TestCase):
             summary = report.summarize_arm_a(loaded)
             self.assertAlmostEqual(summary[("program", "m")]["ratios"]["go"][0], 2.0, places=5)
 
+    def test_v030_suite_pack_summarize_and_draw(self):
+        self.assertEqual(len(v030_tasks.TASKS), 14)
+        self.assertEqual(len(v030_tasks.TASKS_BY_ID), 14)
+        self.assertEqual(v030_tasks.card_for("diagnostics", "v0.2.0"), v030_tasks.card_for("diagnostics", "v0.3.0"))
+        self.assertIn("match move(p)", v030_tasks.card_for("owning_unions", "v0.3.0"))
+        self.assertIn("in file:NewFile", v030_tasks.card_for("linear_newfile", "v0.3.0"))
+
+        code, err = v030_trial.extract_code_block("Fix:\n```slop\nfn main()->Unit = ()\n```\n")
+        self.assertIsNone(err)
+        self.assertEqual(code, "fn main()->Unit = ()\n")
+        self.assertIn("/path/file", v030_trial.clean_tool_output(b"/Users/bob/file"))
+
+        with tempfile.TemporaryDirectory() as td:
+            raw = Path(td) / "raw"
+            raw.mkdir()
+            (raw / "manifest.json").write_text(json.dumps({
+                "written": "2026-12-27T00:00:00Z",
+                "suite": "v030-ergonomics",
+                "plan": {"backend": "codex", "model": "gpt-6.3-astra", "effort": "medium"},
+                "tools": {"cli": "codex-cli", "slop_v020": "slop 0.2.0 (564099c0)", "slop_v030": "slop 0.3.0 (8abeb3ff)"},
+            }), encoding="utf-8")
+            for tid, grp in (("d01_order_states", "diagnostics"), ("u01_packet_queue", "owning_unions"), ("f01_repair_early_abort", "linear_newfile")):
+                for ver, out_t, att_n in (("v0.2.0", 600, 2), ("v0.3.0", 300, 1)):
+                    rec = {
+                        "state": "done",
+                        "suite": "v030-ergonomics",
+                        "group": grp,
+                        "kind": "repair" if grp != "owning_unions" else "from_scratch",
+                        "task": tid,
+                        "version": ver,
+                        "slop_commit": "564099c0" if ver == "v0.2.0" else "8abeb3ff",
+                        "model": "gpt-6.3-astra",
+                        "backend": "codex",
+                        "effort": "medium",
+                        "repeat": 1,
+                        "solved": True,
+                        "solved_at": att_n,
+                        "tokens": {"input": 1000, "cache_write": 0, "cache_read": 0, "output": out_t, "thinking": 40},
+                        "repair_tokens": {"input": 0, "cache_write": 0, "cache_read": 0, "output": 250 if att_n > 1 else 0, "thinking": 0},
+                        "tool_call_count": 0,
+                        "attempts": [{
+                            "number": i + 1,
+                            "reply": "```slop\nfn main()->Unit = ()\n```",
+                            "tokens": {"input": 500, "cache_write": 0, "cache_read": 0, "output": out_t // att_n, "thinking": 20},
+                            "model_used": "gpt-6.3-astra",
+                            "tool_calls": [],
+                            "wall_seconds": 5.0,
+                            "check": {"accepted": i + 1 == att_n, "stage": "done" if i + 1 == att_n else "build", "kind": "", "feedback": "ok"},
+                        } for i in range(att_n)],
+                    }
+                    (raw / f"{tid}--{ver}--gpt-6.3-astra--1.json").write_text(json.dumps(rec), encoding="utf-8")
+            out_xz = Path(td) / "v030.jsonl.xz"
+            header, rows = report.pack_v030(raw, out_xz)
+            self.assertEqual(len(rows), 6)
+            summary = report.summarize_v030(rows)
+            self.assertAlmostEqual(summary["all"]["v030_vs_v020_ratio"][0], 0.5, places=2)
+            self.assertIn("Diagnostics & repair", report.format_v030_markdown(summary, "gpt-6.3-astra"))
+            self.assertTrue(report.draw_v030_svg(header, rows).startswith("<svg "))
+
 
 class SavedMultiVendorResultsTests(unittest.TestCase):
     maxDiff = None
@@ -243,10 +466,33 @@ class SavedMultiVendorResultsTests(unittest.TestCase):
         self.assertTrue(png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(PRIVATE.findall(svg_path.read_text(encoding="utf-8")), [])
 
+        # Verify the saved separate v0.3.0 vs v0.2.0 ergonomics trial archive, table, and graphic.
+        self.assertTrue(V030_SAVED.is_file(), f"missing {V030_SAVED}")
+        header_v, rows_v = report.load_v030(V030_SAVED)
+        self.assertEqual(len(rows_v), 56)
+        self.assertEqual(header_v["conversations"], 56)
+        self.assertEqual(sum(r["tool_call_count"] for r in rows_v), 0)
+        for row in rows_v:
+            for att in row["attempts"]:
+                self.assertEqual(att["tool_call_count"], 0)
+                self.assertTrue(att["model_used"].startswith("gpt-6.3-astra"), att["model_used"])
+        v030_md = report.format_v030_markdown(report.summarize_v030(rows_v), header_v["manifest"]["plan"]["model"])
+        v030_table = "\n".join(line for line in v030_md.splitlines() if line.startswith("|"))
+        self.assertIn(v030_table, readme)
+
+        v030_svg = report.V030_GRAPHIC
+        v030_png = v030_svg.with_suffix(".png")
+        self.assertTrue(v030_svg.is_file(), f"missing {v030_svg}")
+        self.assertTrue(v030_png.is_file(), f"missing {v030_png}")
+        self.assertEqual(v030_svg.read_text(encoding="utf-8"), report.draw_v030_svg(header_v, rows_v))
+        self.assertTrue(v030_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(PRIVATE.findall(v030_svg.read_text(encoding="utf-8")), [])
+
         # Verify zero private paths, emails, or raw UUIDs across all multivendor files and archives.
         blobs = {
             "results/arm_a_gpt-6.3-astra.jsonl.xz": json.dumps({"header": header_a, "rows": rows_a}),
             "results/arm_b_gpt-6.3-astra.json": ARM_B_SAVED.read_text(encoding="utf-8"),
+            "results/v030_ergonomics_gpt-6.3-astra.jsonl.xz": json.dumps({"header": header_v, "rows": rows_v}),
         }
         for path in HERE.rglob("*"):
             if path.is_file() and path.suffix not in (".xz", ".pyc") and "__pycache__" not in path.parts:

@@ -21,6 +21,24 @@ HOUSE = "/agent"
 PLACE = "/answers"
 CODEX_MOUNT = "/codex"
 CODEX_BIN_MOUNT = "/opt/codex-bin"
+AGY_BIN_MOUNT = "/opt/agy-bin"
+GROK_BIN_MOUNT = "/opt/grok-bin"
+
+# Credential-only filenames copied into isolated per-conversation homes.
+# Never copy user configs, rules, skills, memories, histories, or sockets.
+AGY_AUTH_FILES = (
+    "oauth_creds.json",
+    "google_accounts.json",
+    "auth.json",
+    "credentials.json",
+    "token.json",
+)
+GROK_AUTH_FILES = (
+    "auth.json",
+    "credentials.json",
+    "oauth.json",
+    "token.json",
+)
 
 # Disable every non-essential tool/feature in Codex. For Arm A (no tools),
 # shell_tool, unified_exec, and code_mode_host are also disabled (fail-closed);
@@ -566,13 +584,347 @@ class CodexBackend(Backend):
         )
 
 
+def normalize_stream_usage(raw):
+    """Map common JSON/stream-json usage dicts (agy/grok) to canonical token counts."""
+    raw = raw or {}
+    input_toks = int(raw.get("input_tokens") or raw.get("prompt_tokens") or raw.get("promptTokenCount") or 0)
+    cache_write = int(raw.get("cache_write_input_tokens") or raw.get("cache_creation_input_tokens") or 0)
+    cache_read = int(
+        raw.get("cached_input_tokens")
+        or raw.get("cache_read_input_tokens")
+        or raw.get("cachedContentTokenCount")
+        or 0
+    )
+    output_toks = int(raw.get("output_tokens") or raw.get("completion_tokens") or raw.get("candidatesTokenCount") or 0)
+    thinking_toks = int(
+        raw.get("thinking_tokens")
+        or raw.get("reasoning_output_tokens")
+        or raw.get("reasoning_tokens")
+        or raw.get("thoughtsTokenCount")
+        or 0
+    )
+    return {
+        "input": input_toks,
+        "cache_write": cache_write,
+        "cache_read": cache_read,
+        "output": output_toks,
+        "thinking": thinking_toks,
+    }
+
+
+def _extract_content_text(content):
+    """Extract concatenated text from a string or content-block list."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                btype = block.get("type", "")
+                if btype in ("text", "output_text", "") and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+        return "".join(parts)
+    return ""
+
+
+def _parse_vendor_stream_json(lines, requested_model):
+    """Parse NDJSON / JSON output emitted by `agy --output-format stream-json` or `grok --output-format stream-json`."""
+    session_id = ""
+    messages = []
+    deltas = []
+    final_result = ""
+    usage = None
+    tool_calls = []
+    errors = []
+    model_used = requested_model
+    count = 0
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        count += 1
+
+        for key in ("conversation_id", "conversationId", "session_id", "sessionId", "thread_id"):
+            if isinstance(event.get(key), str) and event[key]:
+                session_id = event[key]
+                break
+        if isinstance(event.get("model"), str) and event["model"]:
+            model_used = event["model"]
+
+        kind = str(event.get("type") or event.get("event") or "")
+        if isinstance(event.get("usage"), dict):
+            usage = normalize_stream_usage(event["usage"])
+        elif isinstance(event.get("usageMetadata"), dict):
+            usage = normalize_stream_usage(event["usageMetadata"])
+
+        if kind in ("error", "turn.failed", "result.error") or event.get("is_error") is True:
+            err = event.get("error") or event.get("message") or event.get("result") or event
+            if isinstance(err, dict):
+                err = err.get("message") or json.dumps(err, ensure_ascii=False)
+            errors.append(str(err))
+            continue
+
+        if kind == "result":
+            res_text = event.get("result")
+            if isinstance(res_text, str) and res_text:
+                final_result = res_text
+            elif isinstance(res_text, dict):
+                text = _extract_content_text(res_text.get("content") or res_text.get("text"))
+                if text:
+                    final_result = text
+        elif kind in ("assistant", "message", "assistant_message", "response"):
+            msg = event.get("message") if isinstance(event.get("message"), dict) else event
+            if isinstance(msg.get("model"), str) and msg["model"]:
+                model_used = msg["model"]
+            if isinstance(msg.get("usage"), dict):
+                usage = normalize_stream_usage(msg["usage"])
+            content = msg.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") in ("tool_use", "tool_call", "function_call"):
+                        inp = block.get("input") or block.get("arguments") or {}
+                        cmd = inp.get("command") or inp.get("cmd") or "" if isinstance(inp, dict) else str(inp)
+                        tool_calls.append({
+                            "type": block.get("type", "tool_use"),
+                            "name": block.get("name") or block.get("tool") or "tool",
+                            "command": str(cmd)[:2000],
+                        })
+            text = _extract_content_text(content if content is not None else msg.get("text"))
+            if text:
+                messages.append(text)
+        elif kind in ("content_block_delta", "text_delta", "delta"):
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else event
+            if isinstance(delta.get("text"), str):
+                deltas.append(delta["text"])
+        elif kind in ("tool_use", "tool_call", "function_call", "command_execution"):
+            inp = event.get("input") or event.get("arguments") or {}
+            cmd = event.get("command") or (inp.get("command") or inp.get("cmd") if isinstance(inp, dict) else "") or ""
+            tool_calls.append({
+                "type": kind,
+                "name": event.get("name") or event.get("tool") or kind,
+                "command": str(cmd)[:2000],
+            })
+        elif not kind and isinstance(event.get("response"), str):
+            messages.append(event["response"])
+
+    reply = final_result or (messages[-1] if messages else "".join(deltas))
+    return {
+        "session_id": session_id,
+        "reply": reply,
+        "usage": usage,
+        "tool_calls": tool_calls,
+        "errors": errors,
+        "model_used": model_used,
+        "events_count": count,
+    }
+
+
+def parse_agy_stream_json(lines, requested_model):
+    """Parse `agy --output-format stream-json` NDJSON lines."""
+    return _parse_vendor_stream_json(lines, requested_model)
+
+
+def parse_grok_stream_json(lines, requested_model):
+    """Parse `grok --output-format stream-json` NDJSON lines."""
+    return _parse_vendor_stream_json(lines, requested_model)
+
+
+def _copy_auth_files(src_dirs, dst_dir, allowed_names):
+    """Copy ONLY known credential files into an isolated sandbox home (fail-closed)."""
+    dst_dir = Path(dst_dir)
+    dst_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    copied = []
+    for src_dir in src_dirs:
+        src_path = Path(src_dir)
+        if not src_path.is_dir():
+            continue
+        for fname in allowed_names:
+            cand = src_path / fname
+            if cand.is_file():
+                target = dst_dir / fname
+                if not target.exists():
+                    shutil.copyfile(cand, target)
+                    os.chmod(target, 0o600)
+                copied.append(target)
+    return copied
+
+
+def _run_bwrap_text_turn(cmd, stdin_text, *, timeout_s, stop_event, parser, requested_model, earlier_totals, label):
+    """Execute one isolated non-interactive CLI turn inside bwrap with clean timeouts."""
+    started = time.monotonic()
+    child = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=True,
+    )
+    sent = stdin_text
+    try:
+        while True:
+            try:
+                out, err = child.communicate(sent, timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                sent = None
+                if stop_event and stop_event.is_set():
+                    raise InterruptedError("stopped") from None
+                if time.monotonic() - started > timeout_s:
+                    raise TransientError(f"{label} timed out after {timeout_s}s") from None
+    finally:
+        if child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.communicate()
+    wall = round(time.monotonic() - started, 2)
+    parsed = parser(out.splitlines(), requested_model)
+    err_tail = err.strip()[-500:]
+    if parsed["usage"] is None or (child.returncode != 0 and not parsed["reply"]):
+        combined = "; ".join(parsed["errors"]) or err_tail or f"exit {child.returncode}"
+        if re.search(
+            r"(?i)please sign in|not logged in|not authenticated|unauthorized|invalid_api_key|authentication|model.*not found|401|403",
+            combined,
+        ):
+            raise FatalBackendError(combined)
+        raise TransientError(combined)
+    totals = parsed["usage"]
+    own = delta_usage(totals, earlier_totals)
+    return TurnResult(
+        reply=parsed["reply"],
+        session_id=parsed["session_id"],
+        tokens=own,
+        totals=totals,
+        model_used=parsed["model_used"],
+        wall_seconds=wall,
+        tool_calls=parsed["tool_calls"],
+        events_count=parsed["events_count"],
+        error_text="; ".join(parsed["errors"]),
+    )
+
+
+def _run_bwrap_agent_session(cmd, stdin_text, *, log_dir, guest_name, token_limit, timeout_s, stop_event, parser, requested_model):
+    """Execute one isolated multi-turn agent run inside bwrap with token and wall-time caps."""
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    stopped_why = ""
+    lines = []
+    turns = 0
+    latest_usage = normalize_stream_usage({})
+
+    with (log_dir / f"{guest_name}.stream").open("w", encoding="utf-8") as stream, \
+         (log_dir / f"{guest_name}.err").open("w", encoding="utf-8") as err_file:
+        child = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=err_file,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+        assert child.stdin is not None and child.stdout is not None
+        if stdin_text:
+            child.stdin.write(stdin_text)
+        child.stdin.close()
+
+        def watchdog():
+            while child.poll() is None:
+                if stop_event and stop_event.is_set():
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    return
+                if time.monotonic() - started > timeout_s:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    return
+                time.sleep(0.5)
+
+        watcher = threading.Thread(target=watchdog, daemon=True)
+        watcher.start()
+        try:
+            for line in child.stdout:
+                stream.write(line)
+                stream.flush()
+                lines.append(line)
+                if line.startswith("{"):
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(ev, dict):
+                        if ev.get("type") in ("assistant", "message", "turn.completed", "result"):
+                            turns += 1
+                        raw_u = ev.get("usage") or (ev.get("message") or {}).get("usage") if isinstance(ev.get("message"), dict) else ev.get("usage")
+                        if isinstance(raw_u, dict):
+                            latest_usage = normalize_stream_usage(raw_u)
+                            if latest_usage["output"] > token_limit:
+                                stopped_why = f"stopped after {latest_usage['output']} output tokens"
+                                try:
+                                    os.killpg(child.pid, signal.SIGKILL)
+                                except ProcessLookupError:
+                                    pass
+                                break
+        finally:
+            status = child.wait()
+            watcher.join(timeout=2)
+
+    wall = round(time.monotonic() - started, 1)
+    if not stopped_why and wall >= timeout_s and status != 0:
+        stopped_why = f"stopped after {timeout_s} seconds"
+    parsed = parser(lines, requested_model)
+    if parsed["usage"] is not None:
+        latest_usage = parsed["usage"]
+    has_error = bool(parsed["errors"]) or (status != 0 and not stopped_why)
+    return AgentResult(
+        said=parsed["reply"],
+        session_id=parsed["session_id"],
+        output_tokens=latest_usage["output"],
+        thinking_tokens=latest_usage["thinking"],
+        input_tokens=latest_usage["input"],
+        cached_input_tokens=latest_usage["cache_read"],
+        turns=turns,
+        seconds=wall,
+        status=status,
+        stopped=stopped_why,
+        model_used=parsed["model_used"],
+        tool_calls=parsed["tool_calls"],
+        error=has_error,
+    )
+
+
 class AgyBackend(Backend):
-    """Pluggable Antigravity (`agy`) CLI backend (requires local `agy login`)."""
+    """Pluggable Antigravity (`agy`) CLI backend inside bubblewrap (requires local `agy login`)."""
     name = "agy"
 
-    def __init__(self, binary=None):
+    def __init__(self, binary=None, auth_dir=None):
         found = binary or shutil.which("agy")
         self.binary = os.path.realpath(found) if found else ""
+        self.auth_dir = Path(auth_dir) if auth_dir else None
+
+    def _auth_sources(self):
+        if self.auth_dir is not None:
+            return [self.auth_dir]
+        return [Path.home() / ".gemini", Path.home() / ".config/agy"]
 
     def version(self):
         if not self.binary:
@@ -581,22 +933,115 @@ class AgyBackend(Backend):
         return out.stdout.strip()
 
     def available(self):
-        if not self.binary:
+        if not self.binary or not Path(self.binary).is_file():
             return False, "agy binary not installed"
-        done = subprocess.run([self.binary, "models"], capture_output=True, text=True, timeout=30, check=False)
+        done = subprocess.run([self.binary, "login", "--status"], capture_output=True, text=True, timeout=30, check=False)
         text = (done.stdout + done.stderr).strip()
-        if done.returncode != 0 or "please sign in" in text.lower():
-            return False, text or "agy not signed in"
+        if done.returncode == 0 and "not signed in" not in text.lower() and "please sign in" not in text.lower():
+            return True, text or "agy signed in"
+        probe = subprocess.run([self.binary, "models"], capture_output=True, text=True, timeout=30, check=False)
+        probe_text = (probe.stdout + probe.stderr).strip()
+        if probe.returncode != 0 or "please sign in" in probe_text.lower() or "not signed in" in probe_text.lower():
+            return False, probe_text or text or "agy not signed in"
         return True, "agy signed in"
+
+    def _prepare_agy_home(self, state_dir):
+        agy_home = Path(state_dir) / "agy_home"
+        copied = []
+        copied += _copy_auth_files(self._auth_sources(), agy_home / ".gemini", AGY_AUTH_FILES)
+        copied += _copy_auth_files(self._auth_sources(), agy_home / ".config/agy", AGY_AUTH_FILES)
+        if not copied:
+            raise FatalBackendError("agy credentials not found; run `agy login` first")
+        return agy_home
+
+    def build_arm_a_command(self, model, effort, system_prompt, *, session, agy_home, work_dir, guest_name):
+        guest_work = f"{PLACE}/{guest_name}"
+        bin_dir = Path(self.binary).parent
+        guest_bin = f"{AGY_BIN_MOUNT}/{Path(self.binary).name}"
+        binds = [
+            ("--bind", agy_home, HOUSE),
+            ("--ro-bind", bin_dir, AGY_BIN_MOUNT),
+        ]
+        prefix = bwrap_base(binds, work_dir, guest_work, writable=False, env={"XDG_CONFIG_HOME": f"{HOUSE}/.config"})
+        agy_args = [
+            "--no-server",
+            "--disable-slash-commands",
+            "--model", model,
+            "--effort", effort,
+            "--output-format", "stream-json",
+            "--print",
+        ]
+        if session:
+            agy_args += ["--conversation", session]
+        return [*prefix, guest_bin, *agy_args]
+
+    def build_arm_b_command(self, model, effort, system_prompt, *, agy_home, work_dir, guest_name):
+        guest_work = f"{PLACE}/{guest_name}"
+        bin_dir = Path(self.binary).parent
+        guest_bin = f"{AGY_BIN_MOUNT}/{Path(self.binary).name}"
+        binds = [
+            ("--bind", agy_home, HOUSE),
+            ("--ro-bind", bin_dir, AGY_BIN_MOUNT),
+        ]
+        prefix = bwrap_base(binds, work_dir, guest_work, writable=True, env={"XDG_CONFIG_HOME": f"{HOUSE}/.config"})
+        agy_args = [
+            "--no-server",
+            "--disable-slash-commands",
+            "--mode", "auto",
+            "--dangerously-skip-permissions",
+            "--model", model,
+            "--effort", effort,
+            "--output-format", "stream-json",
+            "--print",
+        ]
+        return [*prefix, guest_bin, *agy_args]
+
+    def ask_text(self, model, effort, system_prompt, prompt, *, session=None, earlier_totals=None,
+                 state_dir, work_dir, guest_name="001", timeout_s=600, stop_event=None):
+        agy_home = self._prepare_agy_home(state_dir)
+        cmd = self.build_arm_a_command(
+            model, effort, system_prompt,
+            session=session, agy_home=agy_home, work_dir=work_dir, guest_name=guest_name,
+        )
+        framed = prompt if session else f"{system_prompt}\n\n{prompt}"
+        return _run_bwrap_text_turn(
+            cmd, framed,
+            timeout_s=timeout_s,
+            stop_event=stop_event,
+            parser=parse_agy_stream_json,
+            requested_model=model,
+            earlier_totals=earlier_totals,
+            label="agy",
+        )
+
+    def run_agent(self, model, effort, system_prompt, prompt, *, work_dir, state_dir, log_dir,
+                  guest_name="01", token_limit=200_000, timeout_s=1800, stop_event=None):
+        agy_home = self._prepare_agy_home(state_dir)
+        cmd = self.build_arm_b_command(
+            model, effort, system_prompt,
+            agy_home=agy_home, work_dir=work_dir, guest_name=guest_name,
+        )
+        framed = f"{system_prompt}\n\n{prompt}"
+        return _run_bwrap_agent_session(
+            cmd, framed,
+            log_dir=log_dir,
+            guest_name=guest_name,
+            token_limit=token_limit,
+            timeout_s=timeout_s,
+            stop_event=stop_event,
+            parser=parse_agy_stream_json,
+            requested_model=model,
+        )
 
 
 class GrokBackend(Backend):
-    """Pluggable Grok (`grok`) CLI backend (requires local `grok login`)."""
+    """Pluggable Grok (`grok`) CLI backend inside bubblewrap (requires local `grok login`)."""
     name = "grok"
 
-    def __init__(self, binary=None):
+    def __init__(self, binary=None, auth_dir=None):
         found = binary or shutil.which("grok")
         self.binary = os.path.realpath(found) if found else ""
+        self.auth_dir = Path(auth_dir) if auth_dir else (Path.home() / ".grok")
 
     def version(self):
         if not self.binary:
@@ -605,13 +1050,105 @@ class GrokBackend(Backend):
         return out.stdout.strip()
 
     def available(self):
-        if not self.binary:
+        if not self.binary or not Path(self.binary).is_file():
             return False, "grok binary not installed"
         done = subprocess.run([self.binary, "models"], capture_output=True, text=True, timeout=30, check=False)
         text = (done.stdout + done.stderr).strip()
         if done.returncode != 0 or "not authenticated" in text.lower():
             return False, text or "grok not authenticated"
         return True, "grok signed in"
+
+    def _prepare_grok_home(self, state_dir):
+        grok_home = Path(state_dir) / "grok_home"
+        copied = _copy_auth_files([self.auth_dir], grok_home / ".grok", GROK_AUTH_FILES)
+        if not copied:
+            raise FatalBackendError(f"grok credentials not found in {self.auth_dir}; run `grok login` first")
+        return grok_home
+
+    def _common_flags(self, model, effort, system_prompt):
+        return [
+            "-m", model,
+            "--reasoning-effort", effort,
+            "--no-memory",
+            "--no-plan",
+            "--no-subagents",
+            "--disable-web-search",
+            "--leader-socket", "/tmp/grok-isolated.sock",
+            "--system-prompt-override", system_prompt,
+            "--output-format", "stream-json",
+        ]
+
+    def build_arm_a_command(self, model, effort, system_prompt, *, session, grok_home, work_dir, guest_name):
+        guest_work = f"{PLACE}/{guest_name}"
+        bin_dir = Path(self.binary).parent
+        guest_bin = f"{GROK_BIN_MOUNT}/{Path(self.binary).name}"
+        binds = [
+            ("--bind", grok_home / ".grok", f"{HOUSE}/.grok"),
+            ("--ro-bind", bin_dir, GROK_BIN_MOUNT),
+        ]
+        prefix = bwrap_base(binds, work_dir, guest_work, writable=False)
+        grok_args = [
+            *self._common_flags(model, effort, system_prompt),
+            "--tools", "",
+            "--permission-mode", "dontAsk",
+            "--cwd", guest_work,
+            "-p",
+        ]
+        if session:
+            grok_args = ["--resume", session, *grok_args]
+        return [*prefix, guest_bin, *grok_args]
+
+    def build_arm_b_command(self, model, effort, system_prompt, *, grok_home, work_dir, guest_name):
+        guest_work = f"{PLACE}/{guest_name}"
+        bin_dir = Path(self.binary).parent
+        guest_bin = f"{GROK_BIN_MOUNT}/{Path(self.binary).name}"
+        binds = [
+            ("--bind", grok_home / ".grok", f"{HOUSE}/.grok"),
+            ("--ro-bind", bin_dir, GROK_BIN_MOUNT),
+        ]
+        prefix = bwrap_base(binds, work_dir, guest_work, writable=True)
+        grok_args = [
+            *self._common_flags(model, effort, system_prompt),
+            "--permission-mode", "bypassPermissions",
+            "--cwd", guest_work,
+            "-p",
+        ]
+        return [*prefix, guest_bin, *grok_args]
+
+    def ask_text(self, model, effort, system_prompt, prompt, *, session=None, earlier_totals=None,
+                 state_dir, work_dir, guest_name="001", timeout_s=600, stop_event=None):
+        grok_home = self._prepare_grok_home(state_dir)
+        cmd = self.build_arm_a_command(
+            model, effort, system_prompt,
+            session=session, grok_home=grok_home, work_dir=work_dir, guest_name=guest_name,
+        )
+        return _run_bwrap_text_turn(
+            cmd, prompt,
+            timeout_s=timeout_s,
+            stop_event=stop_event,
+            parser=parse_grok_stream_json,
+            requested_model=model,
+            earlier_totals=earlier_totals,
+            label="grok",
+        )
+
+    def run_agent(self, model, effort, system_prompt, prompt, *, work_dir, state_dir, log_dir,
+                  guest_name="01", token_limit=200_000, timeout_s=1800, stop_event=None):
+        grok_home = self._prepare_grok_home(state_dir)
+        cmd = self.build_arm_b_command(
+            model, effort, system_prompt,
+            grok_home=grok_home, work_dir=work_dir, guest_name=guest_name,
+        )
+        return _run_bwrap_agent_session(
+            cmd, prompt,
+            log_dir=log_dir,
+            guest_name=guest_name,
+            token_limit=token_limit,
+            timeout_s=timeout_s,
+            stop_event=stop_event,
+            parser=parse_grok_stream_json,
+            requested_model=model,
+        )
 
 
 BACKENDS = {

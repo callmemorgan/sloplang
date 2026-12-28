@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 GRAPHIC = ROOT / "assets/trials-multivendor.svg"
+V030_GRAPHIC = ROOT / "assets/trials-multivendor-v030.svg"
 DRAWS = 10000
 
 INK, SOFT, GRID, SURFACE = "#191919", "#666666", "#e4e4e4", "#ffffff"
@@ -33,6 +34,21 @@ COLORS = {
     "go": "#f2a600",
     "python": "#00b894",
     "bend": "#c2478f",
+    "v0.2.0": "#64748b",
+    "v0.3.0": "#257de0",
+}
+V030_GROUPS = ("diagnostics", "owning_unions", "linear_newfile")
+V030_GROUP_LABEL = {
+    "diagnostics": "Diagnostics & repair",
+    "owning_unions": "Owning tagged unions",
+    "linear_newfile": "Linear NewFile",
+    "all": "All 14 tasks combined",
+}
+V030_GROUP_SUB = {
+    "diagnostics": "6 repair tasks (missing cases, signatures, moved owners)",
+    "owning_unions": "4 from-scratch tasks (owned payloads in unions vs structs)",
+    "linear_newfile": "4 tasks (2 lifecycle repairs + 2 staged-file programs)",
+    "all": "14 paired tasks × 2 repeats = 28 conversations per version",
 }
 FONT = "Inter, 'Helvetica Neue', Arial, 'Liberation Sans', sans-serif"
 
@@ -635,6 +651,287 @@ def draw_svg(header_a, rows_a, data_b):
     )
 
 
+def pack_v030(raw_dir, out_xz):
+    """Pack raw v0.3.0 vs v0.2.0 ergonomics trial conversations into a scrubbed `.jsonl.xz` archive."""
+    raw_dir = Path(raw_dir)
+    manifest = json.loads((raw_dir / "manifest.json").read_text(encoding="utf-8"))
+    rows = []
+    for path in sorted(raw_dir.glob("*--*.json")):
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if row.get("state") != "done":
+            continue
+        clean_attempts = []
+        for att in row["attempts"]:
+            clean_attempts.append({
+                "number": att["number"],
+                "reply": scrub_text(att["reply"]),
+                "tokens": att["tokens"],
+                "model_used": att.get("model_used", row["model"]),
+                "tool_call_count": len(att.get("tool_calls") or []),
+                "wall_seconds": att.get("wall_seconds", 0.0),
+                "check": {
+                    k: scrub_text(v) if isinstance(v, str) else v
+                    for k, v in att["check"].items()
+                },
+            })
+        rows.append({
+            "suite": row.get("suite", "v030-ergonomics"),
+            "group": row["group"],
+            "kind": row["kind"],
+            "task": row["task"],
+            "version": row["version"],
+            "slop_commit": row.get("slop_commit", ""),
+            "model": row["model"],
+            "backend": row.get("backend", "codex"),
+            "effort": row["effort"],
+            "repeat": row["repeat"],
+            "starter_stage": row.get("starter_stage", ""),
+            "starter_kind": row.get("starter_kind", ""),
+            "solved": row["solved"],
+            "solved_at": row["solved_at"],
+            "tokens": row["tokens"],
+            "repair_tokens": row.get("repair_tokens") or {
+                k: sum(a["tokens"].get(k, 0) for a in clean_attempts[1:])
+                for k in row["tokens"]
+            },
+            "tool_call_count": row.get("tool_call_count", 0),
+            "attempts": clean_attempts,
+        })
+    header = {
+        "format": "slop-multivendor-v030-v1",
+        "manifest": manifest,
+        "conversations": len(rows),
+    }
+    lines = [json.dumps(header, ensure_ascii=False)] + [json.dumps(r, ensure_ascii=False) for r in rows]
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    out_xz = Path(out_xz)
+    out_xz.parent.mkdir(parents=True, exist_ok=True)
+    out_xz.write_bytes(lzma.compress(payload, preset=9))
+    return header, rows
+
+
+def load_v030(path_xz):
+    return load_arm_a(path_xz)
+
+
+def summarize_v030(rows):
+    """Compute paired v0.2.0 vs v0.3.0 metrics per task group and overall."""
+    groups_to_rows = {g: [r for r in rows if r["group"] == g] for g in V030_GROUPS}
+    groups_to_rows["all"] = list(rows)
+    out = {}
+    for group_name, grows in groups_to_rows.items():
+        if not grows:
+            continue
+        per_ver = {}
+        task_stats = {}
+        for ver in ("v0.2.0", "v0.3.0"):
+            vrows = [r for r in grows if r["version"] == ver]
+            if not vrows:
+                continue
+            by_task = defaultdict(list)
+            for row in vrows:
+                by_task[row["task"]].append(row)
+            tmap = {}
+            for task, group in by_task.items():
+                tmap[task] = {
+                    "first": mean(r["solved_at"] == 1 for r in group),
+                    "solved": mean(r["solved"] for r in group),
+                    "output": mean(r["tokens"]["output"] for r in group),
+                    "repair": mean((r.get("repair_tokens") or {}).get("output", 0) for r in group),
+                    "thinking": mean(r["tokens"].get("thinking", 0) for r in group),
+                    "attempts": mean(len(r["attempts"]) for r in group),
+                }
+            task_stats[ver] = tmap
+            tasks = list(tmap.values())
+            per_ver[ver] = {
+                "tasks": len(tasks),
+                "conversations": len(vrows),
+                "first": (mean(t["first"] for t in tasks), rate_interval(tasks, "first")),
+                "solved": (mean(t["solved"] for t in tasks), rate_interval(tasks, "solved")),
+                "output": (mean(t["output"] for t in tasks), interval(tasks, lambda cs: mean(t["output"] for t in cs))),
+                "repair": (mean(t["repair"] for t in tasks), interval(tasks, lambda cs: mean(t["repair"] for t in cs))),
+                "thinking": (mean(t["thinking"] for t in tasks), interval(tasks, lambda cs: mean(t["thinking"] for t in cs))),
+                "attempts": mean(t["attempts"] for t in tasks),
+                "first_count": sum(1 for r in vrows if r["solved_at"] == 1),
+                "solved_count": sum(1 for r in vrows if r["solved"]),
+                "tool_calls": sum(r.get("tool_call_count", 0) for r in vrows),
+            }
+        ratio = (None, None)
+        if "v0.2.0" in task_stats and "v0.3.0" in task_stats:
+            shared = sorted(task_stats["v0.2.0"].keys() & task_stats["v0.3.0"].keys())
+            pairs = [(task_stats["v0.3.0"][t], task_stats["v0.2.0"][t]) for t in shared]
+
+            def ratio_fn(chosen):
+                denom = sum(b["output"] for _, b in chosen)
+                return sum(a["output"] for a, _ in chosen) / denom if denom else None
+
+            ratio = (ratio_fn(pairs), interval(pairs, ratio_fn))
+        out[group_name] = {"versions": per_ver, "v030_vs_v020_ratio": ratio}
+    return out
+
+
+def format_v030_markdown(summary, model):
+    """Format strictly separate Markdown tables for the v0.3.0 vs v0.2.0 ergonomics trial."""
+    lines = [
+        f"### Separate v0.3.0 vs v0.2.0 Diagnostic & Ergonomics Trial (`{model}`)\n",
+        "| Task group | Version | Conversations | Solved at first attempt | Solved within five | Mean attempts | Output tokens | Repair tokens (att. 2–5) | Thinking tokens | v0.3.0 ÷ v0.2.0 |",
+        "| --- | --- | ---: | --- | --- | ---: | --- | ---: | ---: | --- |",
+    ]
+    for group_name in (*V030_GROUPS, "all"):
+        if group_name not in summary:
+            continue
+        data = summary[group_name]
+        rv, rspan = data["v030_vs_v020_ratio"]
+        ratio_txt = f"{rv:.2f} [{rspan[0]:.2f}, {rspan[1]:.2f}]" if rv is not None and rspan else (f"{rv:.2f}" if rv is not None else "none")
+        for idx, ver in enumerate(("v0.2.0", "v0.3.0")):
+            if ver not in data["versions"]:
+                continue
+            row = data["versions"][ver]
+            glabel = f"**{V030_GROUP_LABEL[group_name]}**" if group_name == "all" else V030_GROUP_LABEL[group_name]
+            vlabel = f"**{ver}**" if ver == "v0.3.0" else ver
+            rcell = ratio_txt if ver == "v0.3.0" else ""
+            lines.append(
+                f"| {glabel if idx == 0 else ''} | {vlabel} | {row['conversations']} | "
+                f"{pct(*row['first'])} ({row['first_count']}/{row['conversations']}) | "
+                f"{pct(*row['solved'])} ({row['solved_count']}/{row['conversations']}) | "
+                f"{row['attempts']:.2f} | {num(*row['output'])} | "
+                f"{num(row['repair'][0])} | {num(row['thinking'][0])} | {rcell} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def draw_v030_svg(header, rows):
+    """Draw a separate SVG comparing Slop v0.2.0 (564099c0) vs v0.3.0 (8abeb3ff) cold-start trials."""
+    width, height = 1520, 1020
+    summary = summarize_v030(rows)
+    plan = header["manifest"]["plan"]
+    tools = header["manifest"]["tools"]
+    model = plan["model"]
+    effort = plan["effort"]
+
+    shapes = [
+        _svg_text(60, 56, f"Slop v0.3.0 vs v0.2.0 diagnostic & ergonomics trials ({model})", 32, weight=700),
+        _svg_text(
+            60,
+            92,
+            f"{effort.capitalize()} effort, 0 tool calls, isolated sandbox. Separate paired trial — "
+            "kept apart from frozen v0.2.0 Arm A/B, whole-source, and editing counts.",
+            16,
+            SOFT,
+        ),
+    ]
+
+    # Legend cleanly placed on top right above the subtitle line
+    lx = 1248
+    shapes.append(_svg_bar(lx, 24, 18, 15, COLORS["v0.2.0"]))
+    shapes.append(_svg_text(lx + 26, 37, "Slop v0.2.0 (564099c0)", 15, INK, weight=500))
+    shapes.append(_svg_bar(lx, 48, 18, 15, COLORS["v0.3.0"]))
+    shapes.append(_svg_text(lx + 26, 61, "Slop v0.3.0 (8abeb3ff)", 15, INK, weight=600))
+
+    band_specs = [
+        ("diagnostics", 124, 160),
+        ("owning_unions", 324, 360),
+        ("linear_newfile", 524, 560),
+        ("all", 724, 760),
+    ]
+
+    for group_name, y_rule, y_title in band_specs:
+        if group_name not in summary:
+            continue
+        shapes.append(f'<path d="M60 {y_rule:.1f}H{width - 60}" stroke="{GRID}"/>')
+        data = summary[group_name]
+        versions = [v for v in ("v0.2.0", "v0.3.0") if v in data["versions"]]
+        step, thick = 42, 24
+        top = y_title + 48
+
+        # Left panel: solve rates (solid = first attempt, pale = within 5)
+        shapes.append(_svg_text(60, y_title, f"{V030_GROUP_LABEL[group_name]} — solve rate", 22, weight=600))
+        shapes.append(_svg_text(60, y_title + 25, V030_GROUP_SUB[group_name], 15, SOFT))
+        left_x, left_room = 148, 250
+        shapes.append(f'<path d="M{left_x - 0.5} {top - 4}v{len(versions) * step}" stroke="{GRID}"/>')
+        for i, ver in enumerate(versions):
+            row = data["versions"][ver]
+            mid = top + step * i + thick / 2.0
+            first_rate = row["first"][0]
+            solved_rate = row["solved"][0]
+            w_first = left_room * first_rate
+            w_extra = left_room * max(0.0, solved_rate - first_rate)
+            shapes.append(_svg_text(left_x - 12, mid + 6, ver, 17, anchor="end", weight=600 if ver == "v0.3.0" else 400))
+            if w_first > 0:
+                shapes.append(_svg_bar(left_x, mid - thick / 2.0, w_first, thick, COLORS[ver]))
+            if w_extra > 0.5:
+                shapes.append(
+                    f'<g opacity="0.32">{_svg_bar(left_x + w_first + 1.5, mid - thick / 2.0, max(1.0, w_extra - 1.5), thick, COLORS[ver])}</g>'
+                )
+            if row["solved_count"] > row["first_count"]:
+                label = (
+                    f"{100 * first_rate:.0f}% ({row['first_count']}/{row['conversations']}) · "
+                    f"{100 * solved_rate:.0f}% ≤5 ({row['attempts']:.2f} att)"
+                )
+            else:
+                label = f"{100 * first_rate:.0f}% ({row['first_count']}/{row['conversations']}) · {row['attempts']:.2f} att"
+            shapes.append(_svg_text(left_x + left_room + 14, mid + 6, label, 16))
+
+        # Right panel: output tokens (with 95% CI whisker + repair token callout + ratio)
+        shapes.append(_svg_text(720, y_title, f"{V030_GROUP_LABEL[group_name]} — output tokens", 22, weight=600))
+        shapes.append(_svg_text(720, y_title + 25, "Mean per task (with thinking and retries); whisker = 95% CI", 15, SOFT))
+        shapes.append(_svg_text(1460, top - 10, "v0.3.0 ÷ v0.2.0", 14, SOFT, anchor="end"))
+        right_x, right_room = 808, 320
+        max_val = max(
+            (row["output"][1][1] if row["output"][1] else row["output"][0])
+            for row in data["versions"].values()
+        )
+        scale = right_room / max_val if max_val > 0 else 1.0
+        shapes.append(f'<path d="M{right_x - 0.5} {top - 4}v{len(versions) * step}" stroke="{GRID}"/>')
+        rv, rspan = data["v030_vs_v020_ratio"]
+        for i, ver in enumerate(versions):
+            row = data["versions"][ver]
+            mid = top + step * i + thick / 2.0
+            mean_val, span = row["output"]
+            rep_val = row["repair"][0]
+            shapes.append(_svg_text(right_x - 12, mid + 6, ver, 17, anchor="end", weight=600 if ver == "v0.3.0" else 400))
+            shapes.append(_svg_bar(right_x, mid - thick / 2.0, mean_val * scale, thick, COLORS[ver]))
+            if span is not None:
+                shapes.append(_svg_whisker(right_x + span[0] * scale, right_x + span[1] * scale, mid))
+            tok_txt = f"{num(mean_val, span)} (rep {rep_val:,.0f})"
+            shapes.append(_svg_text(right_x + right_room + 14, mid + 6, tok_txt, 15))
+            if ver == "v0.3.0" and rv is not None:
+                shapes.append(_svg_text(1460, mid + 6, f"{rv:.2f}x", 16, INK, anchor="end", weight=600))
+
+    # Footer
+    shapes.append(f'<path d="M60 936H{width - 60}" stroke="{GRID}"/>')
+    total_convs = len(rows)
+    total_tools = sum(r.get("tool_call_count", 0) for r in rows)
+    shapes.append(
+        _svg_text(
+            60,
+            966,
+            f"Output tokens include thinking and failed attempts; 'rep' = mean output tokens on retry attempts 2–5. "
+            f"Total: {total_convs} conversations, {total_tools} tool calls.",
+            15,
+            SOFT,
+        )
+    )
+    shapes.append(
+        _svg_text(
+            60,
+            992,
+            f"Toolchains: {tools.get('slop_v020', 'slop 0.2.0')} vs {tools.get('slop_v030', 'slop 0.3.0')}; "
+            f"{tools.get('cli', 'codex-cli')}. 95% bootstrap intervals over tasks (10,000 draws, seed 1).",
+            15,
+            SOFT,
+        )
+    )
+
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+        f'font-family="{FONT}" role="img" aria-label="Slop v0.3.0 vs v0.2.0 diagnostic and ergonomics cold-start trials">\n'
+        f'<rect width="{width}" height="{height}" fill="{SURFACE}"/>\n'
+        + "\n".join(shapes)
+        + "\n</svg>\n"
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -647,15 +944,27 @@ def main(argv=None):
     p_pack_b.add_argument("raw_json", type=Path)
     p_pack_b.add_argument("out_json", type=Path)
 
+    p_pack_v030 = sub.add_parser("pack-v030", help="pack raw v0.3.0 vs v0.2.0 trial directory to .jsonl.xz")
+    p_pack_v030.add_argument("raw_dir", type=Path)
+    p_pack_v030.add_argument("out_xz", type=Path)
+
     p_show = sub.add_parser("show", help="print Markdown tables from packed results")
     p_show.add_argument("--arm-a", type=Path)
     p_show.add_argument("--arm-b", type=Path)
+
+    p_show_v030 = sub.add_parser("show-v030", help="print separate v0.3.0 vs v0.2.0 Markdown table")
+    p_show_v030.add_argument("--v030", type=Path, default=RESULTS / "v030_ergonomics_gpt-6.3-astra.jsonl.xz")
 
     p_draw = sub.add_parser("draw", help="render SVG (and optional PNG) graphic from packed results")
     p_draw.add_argument("--arm-a", type=Path, default=RESULTS / "arm_a_gpt-6.3-astra.jsonl.xz")
     p_draw.add_argument("--arm-b", type=Path, default=RESULTS / "arm_b_gpt-6.3-astra.json")
     p_draw.add_argument("--svg", type=Path, default=GRAPHIC)
     p_draw.add_argument("--png", type=Path, default=GRAPHIC.with_suffix(".png"))
+
+    p_draw_v030 = sub.add_parser("draw-v030", help="render separate v0.3.0 vs v0.2.0 SVG and PNG graphic")
+    p_draw_v030.add_argument("--v030", type=Path, default=RESULTS / "v030_ergonomics_gpt-6.3-astra.jsonl.xz")
+    p_draw_v030.add_argument("--svg", type=Path, default=V030_GRAPHIC)
+    p_draw_v030.add_argument("--png", type=Path, default=V030_GRAPHIC.with_suffix(".png"))
 
     args = parser.parse_args(argv)
     if args.cmd == "pack-a":
@@ -664,6 +973,9 @@ def main(argv=None):
     elif args.cmd == "pack-b":
         data = scrub_arm_b(args.raw_json, args.out_json)
         print(f"Scrubbed {len(data['trials'])} Arm B trials into {args.out_json}")
+    elif args.cmd == "pack-v030":
+        header, rows = pack_v030(args.raw_dir, args.out_xz)
+        print(f"Packed {len(rows)} v0.3.0 ergonomics conversations into {args.out_xz}")
     elif args.cmd == "show":
         if args.arm_a:
             _, rows = load_arm_a(args.arm_a)
@@ -671,11 +983,21 @@ def main(argv=None):
         if args.arm_b:
             data = json.loads(args.arm_b.read_text(encoding="utf-8"))
             print(format_arm_b_markdown(summarize_arm_b(data), data["frozen"]["model"]))
+    elif args.cmd == "show-v030":
+        header, rows = load_v030(args.v030)
+        print(format_v030_markdown(summarize_v030(rows), header["manifest"]["plan"]["model"]))
     elif args.cmd == "draw":
         header_a, rows_a = load_arm_a(args.arm_a)
         data_b = json.loads(args.arm_b.read_text(encoding="utf-8"))
         args.svg.parent.mkdir(parents=True, exist_ok=True)
         args.svg.write_text(draw_svg(header_a, rows_a, data_b), encoding="utf-8")
+        if args.png:
+            subprocess.run(["rsvg-convert", "--zoom=2", "-o", str(args.png), str(args.svg)], check=True)
+        print(f"Wrote {args.svg} and {args.png}")
+    elif args.cmd == "draw-v030":
+        header, rows = load_v030(args.v030)
+        args.svg.parent.mkdir(parents=True, exist_ok=True)
+        args.svg.write_text(draw_v030_svg(header, rows), encoding="utf-8")
         if args.png:
             subprocess.run(["rsvg-convert", "--zoom=2", "-o", str(args.png), str(args.svg)], check=True)
         print(f"Wrote {args.svg} and {args.png}")
