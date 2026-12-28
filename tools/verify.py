@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from lab import baseline, bundle, certificates, codeproof, contract_components, verified, wasm_proof
+from lab import baseline, bundle, certificates, codeproof, contract_components, native_kernel, verified, wasm_proof
 from lab.contracts import Rejected
 from lab.focus_proof import assumptions, count, human, printable, question_count, quoted
 from lab.induction import preorder
@@ -232,7 +232,7 @@ def expect(program, exports, path, compiler):
     try:
         baseline.compare(program, wanted, evidence=evidence, names=names, linked=True)
         # Ask every question again and replay the answers, as for the sources.
-        row = baseline.compare(program, wanted, evidence=certificates.Evidence(evidence.serialize()), names=names,
+        row = baseline.compare(program, wanted, evidence=native_kernel.Evidence(evidence.serialize()), names=names,
                                linked=True)
     except Rejected as exc:
         fields = {k: v for k, v in exc.diagnostic.items() if k != "baseline_file"}
@@ -305,7 +305,7 @@ def check_library(node, digest, dependencies, compiler, expected, folder, *, roo
             if dependencies:
                 evidence = contract_components.Evidence(dependencies, work/"project", work/"std", carried.certificate)
             else:
-                evidence = certificates.Evidence(carried.certificate)
+                evidence = native_kernel.Evidence(carried.certificate)
             _, source, program = verified.prove_unit(command, library=True, evidence=evidence)
             # The certificate fixes the contents of every module the program
             # reads. This also refuses extra modules and files from elsewhere.

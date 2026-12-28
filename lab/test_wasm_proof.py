@@ -16,7 +16,7 @@ from unittest.mock import patch
 import z3
 
 from lab import codeproof, linked_memory, test_byte_contracts as binary, test_policy as policy, test_verified as builds
-from lab import bundle, linked_integer, proof_calls, second_tries, verified, wasm_binary, wasm_proof
+from lab import bundle, linked_integer, native_kernel, proof_calls, second_tries, verified, wasm_binary, wasm_proof
 from tools import verify, wasm
 
 
@@ -713,9 +713,15 @@ for (let a=0; a<10; a++) {
         wanted.write_text(expected.replace("209", "208"))
         bad = self.call("verify", self.output, "--expect", wanted, "--json", status=1)
         self.assertEqual(json.loads(bad.stderr)["code"], "weaker_postcondition")
-        with patch.object(wasm_proof, "validate", wraps=wasm_proof.validate) as validate:
-            verify.check(self.output.read_bytes(), builds.COMPILER)
+        raw = self.output.read_bytes()
+        with (patch.object(wasm_proof, "validate", wraps=wasm_proof.validate) as validate,
+              patch.object(native_kernel, "check", wraps=native_kernel.check) as check):
+            verify.check(raw, builds.COMPILER)
         self.assertEqual(validate.call_count, len(paths))
+        # Each distinct component and the root must pass the native source
+        # checker, including the leaf shared by both branches of the diamond.
+        self.assertEqual([call.args[0] for call in check.call_args_list],
+                         [node.carried.certificate for node in bundle.graph(raw).values()])
 
     def refused(self, data, code):
         with self.assertRaises(verified.Failure) as caught:

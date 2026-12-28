@@ -18,7 +18,7 @@ LIB = Path("lib/slop")
 # slopc locates std/ beside the parent of its real build/ directory. The
 # launcher resolves paths relative to $0, so enter it by its installed path.
 LAUNCHER = b'#!/bin/sh\nexec "${0%/*}/../lib/slop/slop" "$@"\n'
-NATIVE = ("slopc", "slop-test", "slop-outline", "slop-fmt")
+NATIVE = ("slopc", "slop-verify", "slop-test", "slop-outline", "slop-fmt")
 
 # The verifier checks digests of compiler sources and runtime headers. Focus
 # also reads the compiler sources. Keep these next to the matching compiler.
@@ -26,14 +26,14 @@ RUNTIME = (
     "slop", "LICENSE", "THIRD_PARTY_NOTICES.md", "UPGRADE.md", "design/short-guide.md",
     "releases/migrations/*.json",
     "compiler/*.slop", "std/*.slop", "bootstrap/*.h", "bootstrap/compile_driver.c",
-    "bootstrap/sources.py", "tools/*.ld", "tools/*.py", "tools/fuzzing/*.py",
+    "bootstrap/sources.py", "tools/*.ld", "tools/*.py", "tools/fuzzing/*.py", "tools/native_kernel/*.slop",
     "lab/*.py", "lab/*.lark", "lab/*requirements.txt",
 )
 SOURCE = (
     "Makefile", "README.md", "GUIDE.md", "CHANGELOG.md", "SECURITY.md",
     "docs/*.md", "design/*.md", "bootstrap/README.md", "bootstrap/snapshot/README.md",
     "bootstrap/snapshot/slopc.c", "bootstrap/snapshot/manifest.sha256",
-    "tools/*.slop", "tools/native_kernel/*.slop", "tools/*.md", "tools/test_distribution.py",
+    "tools/*.slop", "tools/*.md", "tools/test_distribution.py",
     "apps/**/*.slop", "apps/README.md", "examples/**/*.slop", "examples/**/*.proof",
     "examples/**/*.json", "examples/**/*.tsv", "examples/**/*.txt", "examples/**/*.md",
 )

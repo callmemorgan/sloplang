@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from hashlib import sha256
 
-from . import bundle, certificates, codeproof, verified
+from . import bundle, codeproof, native_kernel, verified
 from .focus_proof import Failure
 
 
@@ -88,7 +88,7 @@ def bind(components, program, root, std_root):
     return frozenset(covered), {digest: sorted(names) for digest, names in used.items()}
 
 
-class Evidence(certificates.Evidence):
+class Evidence(native_kernel.Evidence):
     """A caller certificate also pins each independent library, including its code."""
 
     def __init__(self, components, root, std_root, data=None, *, no_z3=False):

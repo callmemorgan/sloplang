@@ -29,6 +29,49 @@ class ProofPolicy(unittest.TestCase):
         self.assertFalse(list(self.work.glob(".slop*")))
         return result
 
+    def test_only_the_installed_kernel_can_authorize_a_default_build(self):
+        # An independent install lets us change the verifier with the
+        # launcher and compiler held fixed, even while other tests run.
+        install = self.work / "toolchain"
+        (install / "build").mkdir(parents=True)
+        launcher = shutil.copy2(SLOP, install)
+        for name in ("std", "bootstrap", "compiler"):
+            (install / name).symlink_to(builds.ROOT / name)
+        shutil.copytree(builds.ROOT / "lab", install / "lab", ignore=shutil.ignore_patterns("test_*", "__pycache__"))
+        kernel = install / "build/slop-verify"
+        store = self.work / "store"
+        self.env.update(SLOP_CACHE_DIR=str(store), SLOP_VERIFY="/bin/true")
+        self.output.write_bytes(b"previous")
+
+        def run(*args, status=0):
+            proc = subprocess.run([launcher, *args, "--json", self.source], env=self.env, cwd=self.work,
+                                  capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, status, (args, proc.stderr[:500]))
+            self.assertEqual(self.output.read_bytes(), b"previous")
+            if status:
+                self.assertFalse(proc.stdout)
+                return json.loads(proc.stderr)["code"]
+
+        self.assertEqual(run("check", status=2), "proof_dependencies")
+        run("check", "--no-verify")
+        shutil.copy2(builds.ROOT / "build/slop-verify", kernel)
+        run("check")
+
+        def records():
+            return {path.name: path.read_bytes() for path in store.glob("slop-proof-*.cache")}
+
+        saved = records()
+        self.assertTrue(saved)
+        # A stale hit, a zero exit with the wrong count, or a failure must
+        # never authorize a link, replace an output or publish verdicts.
+        kernel.write_text("#!/bin/sh\necho '0 accepted, 0 rejected'\n")
+        self.assertEqual(run("check", status=1), "certificate_invalid")
+        kernel.write_text("#!/bin/sh\nexit 1\n")
+        for flags in ((), ("--no-z3",), ("--proof", builds.EXAMPLES / "increment.proof")):
+            with self.subTest(flags=flags):
+                self.assertEqual(run("build", *flags, "-o", self.output, status=1), "certificate_invalid")
+        self.assertEqual(records(), saved)
+
     def test_default_and_explicit_proof_agree(self):
         check = self.call("check", self.source, "--json")
         self.assertEqual(self.call("check", "--verify", "--json", self.source).stdout, check.stdout)

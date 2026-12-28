@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from lab import certificates, verified
+from lab import certificates, native_kernel, verified
 from tools import replay_proofs
 
 
@@ -60,26 +60,6 @@ def check_proof():
     return lean("lake", "env", "lean", "--run", "Audit.lean").strip()
 
 
-class Recorder(certificates.Evidence):
-    """Replay a certificate and keep every question. All answers come from the parent class."""
-
-    def __init__(self, data):
-        super().__init__(data)
-        self.asked = []
-        self.runtime = False
-
-    def model(self, *args, **options):
-        self.runtime = True
-        super().model(*args, **options)
-        self.runtime = False
-
-    def register(self, location, nodes):
-        key = super().register(location, nodes)
-        checker = "model" if self.runtime else "ranges" if self.ranges else "slices" if self.slices else "scalar"
-        self.asked.append((key, checker, [list(node) for node in nodes]))
-        return key
-
-
 def questions(proof, sources, compilers):
     """Return why a proof was left out, why it failed and its questions with the saved evidence."""
     try:
@@ -87,14 +67,14 @@ def questions(proof, sources, compilers):
         compiler = next((path for path, bits in compilers if target != "native" or width == bits), None)
         if compiler is None:
             return f"needs a {width}-bit compiler", "", []
-        evidence = Recorder(certificates.read(proof))
+        evidence = native_kernel.Questions(certificates.read(proof))
         command = verified.command_for(compiler, ROOT, source.absolute(), target=target, subject=library or "main")
         verified.prove_unit(command, library=library is not None, evidence=evidence)
         rows = []
-        for (key, checker, nodes), saved in zip(evidence.asked, evidence.questions, strict=True):
-            if saved["question"] != key:
+        for question, saved in zip(evidence.asked, evidence.questions, strict=True):
+            if saved["question"] != question["question"]:
                 raise ValueError("a question differs from the one in the certificate")
-            rows.append({**saved, "checker": checker, "nodes": nodes})
+            rows.append({**saved, **question})
         return "", "", rows
     except (verified.Failure, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
         return "", str(exc), []

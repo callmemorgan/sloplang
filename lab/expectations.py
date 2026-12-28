@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from . import baseline, changed_contracts, verified
+from . import baseline, changed_contracts, native_kernel, verified
 from .contracts import Rejected, decide, solver_problem
 from .focus_proof import Failure
 
@@ -188,7 +188,7 @@ class Reader:
                         raise Failure("empty_baseline", f"{path} needs a pub fn or main to check", 2)
                     subject = subjects[0].base
                     command = verified.command_for(args.compiler, args.project, source, root, args.std_root, subject=subject)
-                    _, _, actual = verified.prove_unit(command, library=subject != "main")
+                    _, _, actual = verified.prove_unit(command, library=subject != "main", evidence=native_kernel.Fresh())
                     file = 0
                 rows.extend(compare(actual, file, wanted, root, folder))
             if not rows:

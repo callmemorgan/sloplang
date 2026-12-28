@@ -45,6 +45,9 @@ class Distribution(unittest.TestCase):
         self.env["SLOP_CACHE_DIR"] = str(self.work/"private cache")
         doctor = json.loads(self.command(moved, "slop", "doctor", "--json"))
         self.assertEqual(Path(doctor["tools"]["slopc"]), moved/release.LIB/"build/slopc")
+        self.assertEqual(Path(doctor["tools"]["slop-verify"]), moved/release.LIB/"build/slop-verify")
+        for source in ROOT.glob("tools/native_kernel/*.slop"):
+            self.assertEqual((moved/release.LIB/source.relative_to(ROOT)).read_bytes(), source.read_bytes())
         self.assertEqual(json.loads(self.command(moved, "slop", "cache", "status", "--json"))["entries"], 0)
         self.command(moved, "slop", "init", moved.name)
         self.assertTrue((self.project/moved.name/"main.slop").is_file())
@@ -82,9 +85,9 @@ class Distribution(unittest.TestCase):
         (prefix/"bin").mkdir(parents=True)
         keep = prefix/"bin/other-tool"
         keep.write_text("keep")
-        release.install(ROOT, prefix, ["slopc"])
+        release.install(ROOT, prefix, ["slopc", "slop-verify"])
         (prefix/"bin/slop").write_text("stale")
-        release.install(ROOT, prefix, ["slopc"])
+        release.install(ROOT, prefix, ["slopc", "slop-verify"])
         self.assertEqual(keep.read_text(), "keep")
         self.exercise(prefix)
 
@@ -107,9 +110,9 @@ class Distribution(unittest.TestCase):
     def test_archives_are_reproducible_and_do_not_package_the_checkout(self):
         dest = self.work/"out"
         source, native = release.names(ROOT)
-        release.distribute(ROOT, dest, ["slopc"], 123)
+        release.distribute(ROOT, dest, ["slopc", "slop-verify"], 123)
         first = (dest/"SHA256SUMS").read_bytes()
-        release.distribute(ROOT, dest, ["slopc"], 123)
+        release.distribute(ROOT, dest, ["slopc", "slop-verify"], 123)
         self.assertEqual((dest/"SHA256SUMS").read_bytes(), first)
         for name in (source, native):
             path = dest/(name+".tar.gz")
@@ -133,19 +136,20 @@ class Distribution(unittest.TestCase):
                                  "bootstrap/recursion.h", "examples/tests.tsv"} <= files)
             else:
                 self.assertTrue({"bin/slop", "bin/slopc", "lib/slop/THIRD_PARTY_NOTICES.md",
-                                 "lib/slop/build/slopc", "lib/slop/bootstrap/runtime.h",
+                                 "lib/slop/build/slopc", "lib/slop/build/slop-verify", "lib/slop/bootstrap/runtime.h",
+                                 "lib/slop/tools/native_kernel/main.slop",
                                  "lib/slop/bootstrap/recursion.h"} <= files)
                 self.assertFalse(any("snapshot/" in s or s.endswith(".pyc") for s in files))
 
     def test_unpack_and_run(self):
-        # The normal tools suite needs only the compiler. make check-dist
+        # The normal tools suite needs the compiler and verifier. make check-dist
         # exercises the actual prebuilt release and rebuilds the source tar.
         full = bool(os.environ.get("SLOP_DIST"))
         if full:
             dest = Path(os.environ["SLOP_DIST"])
         else:
             dest = self.work/"release"
-            release.distribute(ROOT, dest, ["slopc"], 0)
+            release.distribute(ROOT, dest, ["slopc", "slop-verify"], 0)
         source, native = release.names(ROOT)
         for name in (source, native):
             with tarfile.open(dest/(name+".tar.gz")) as archive:

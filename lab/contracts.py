@@ -698,7 +698,7 @@ class Program:
         self.static.check(self)
         self.imported = frozenset()
         if self.evidence is not None:
-            if cache is not None or not deployed and not self.evidence.uses_kernel:
+            if not self.evidence.transient and (cache is not None or not deployed and not self.evidence.uses_kernel):
                 raise ValueError("a certificate needs a fresh proof of the entire unit")
             # Only a separately replayed component can supply proofs. Its
             # checker derives these symbols from this compiler's import graph.
@@ -784,6 +784,11 @@ class Program:
                             "this contract permits every well-typed output", goal=self.source(fn, fn.post[0]))
             self.equations.checked.add(name)
             reports.append(report)
+        if self.evidence is not None and self.evidence.transient:
+            # Check every new answer before a verdict can be cached or
+            # the caller can use this unit's C. Later queries are separate.
+            self.evidence.check_fresh()
+            self.evidence = None
         runtime = sorted({name for f in self.functions.values() for name in f.body.calls()
                           if name in byte_logic.PRIMITIVES})
         return {
@@ -1311,8 +1316,9 @@ class Check(SymbolicValues, ProofQueries, Diagnostics, Expressions, Calls, Contr
         # order out of array and caller proofs so cold and warm witnesses
         # agree. Even collecting a checked helper can change a scalar model.
         # Only the solver needs this context. Replay shares the outer one.
+        ordinary = program.evidence is None or program.evidence.transient
         separate = (program.logic != LOGIC or program.specialized or program.unions or
-                    (type(self) is Check and program.evidence is None and program.runtime_calls.get(fn.symbol)))
+                    (type(self) is Check and ordinary and program.runtime_calls.get(fn.symbol)))
         self.context = self.ops.Context() if separate and not program.replaying else None
         self.facts = []
         self.solver = None

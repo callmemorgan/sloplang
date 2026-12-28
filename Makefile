@@ -126,7 +126,7 @@ refresh-seed: build/compiler.slop std/core.slop
 	trap - EXIT; rm -rf "$$stage"
 	@echo 'Updated bootstrap snapshot. Review the generated C, core header and manifest together.'
 
-all: selfhost
+all: selfhost build/slop-verify
 	$(MAKE) --no-print-directory build/slop-outline build/slop-fmt build/slop-test SLOPC=build/slopc
 
 bootstrap: build/seed
@@ -196,7 +196,10 @@ selfhost: build/compiler.slop
 	mv build/slopc.tmp build/slopc
 
 # A user-supplied compiler is authoritative even on a fresh checkout.
-ready: | build
+.PHONY: compiler-ready
+ready: compiler-ready build/slop-verify
+
+compiler-ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
 EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory line_totals cheapest logbook_test jobs_test replicated_log_test replicated_kv_test accumulate status report history workers worker_filter threshold sum_even stream pipeline columns row_error adjust permissions calculator nested commands copy_file inspect_file text check_utf8
@@ -276,7 +279,7 @@ check-certificate: ready
 # Build the standalone native Slop proof kernel and replay saved proofs through it.
 NATIVE_KERNEL_SOURCES := $(sort $(wildcard tools/native_kernel/*.slop))
 build/slop-verify: CPPFLAGS += -DSLOP_RECURSION_LIMIT=16384
-build/slop-verify: $(NATIVE_KERNEL_SOURCES) | ready
+build/slop-verify: $(NATIVE_KERNEL_SOURCES) $(SEED_RUNTIME) $(SOURCES) $(wildcard std/*.slop) | compiler-ready
 	$(call BUILD,tools/native_kernel/main.slop)
 
 check-native-kernel: build/slop-verify
@@ -659,7 +662,7 @@ ifeq ($(shell uname -s 2>/dev/null),Darwin)
 # Keep the temporary file's process ID out of the Mach-O UUID and signature.
 install dist: LDFLAGS += -Wl,-reproducible,-final_output,$(@F)
 endif
-install dist: selfhost build/slop-test build/slop-outline build/slop-fmt apps
+install dist: selfhost build/slop-verify build/slop-test build/slop-outline build/slop-fmt apps
 install:
 	$(PYTHON) -I -S tools/distribute.py install --prefix "$(PREFIX)" --destdir "$(DESTDIR)" $(APPS)
 

@@ -150,7 +150,8 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
         with ProofCache(cache_directory(), command[0]) as shared:
             return prove_unit(command, shared, library=library, on_reject=on_reject)
     from lab.contracts import MEMORY, Program, Rejected, solver_problem
-    deferred = bundled(MEMORY, solver_errors) if lazy and cache is not None and evidence is None else None
+    lazy = lazy and (evidence is None or evidence.transient)
+    deferred = bundled(MEMORY, solver_errors) if lazy and cache is not None else None
     unknown = () if deferred else solver_errors(evidence is not None and evidence.uses_kernel)
 
     def terms():
@@ -162,7 +163,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
     data = native([*command, "--proof-library" if library else "--proof-unit"])
-    program = Program(data, evidence=evidence, operations=deferred, terms=terms if lazy and evidence is None else None)
+    program = Program(data, evidence=evidence, operations=deferred, terms=terms if lazy else None)
     if data["edits"] or program.paths[0] != os.path.realpath(command[command.index("--file")+1]):
         raise Failure("stale_context", "expected the unmodified entry source")
     candidate = data.pop("candidate_c")
@@ -182,7 +183,6 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
     except (deferred.errors if deferred else unknown) as exc:
         raise Failure("unknown", f"solver error: {solver_problem(exc)}") from exc
 
-    confirm(command, revision, report)
     if target == "wasm32-wasi" and report["usize_bits"] != 32:
         raise ValueError("expected a 32-bit proof for WebAssembly")
     code = f"{candidate}\n{target_checks(program, report)}".encode()
@@ -194,12 +194,14 @@ def prove_unit(command, cache=None, *, library=False, evidence=None, reuse=False
         report.update(packages=data["packages"], package_manifest=data["package_manifest"])
     if any(fn.stdin for fn in program.functions.values()):
         report["input"] = {"source": "stdin", "element": "u8", "requires_successful_read": True}
-    if evidence is not None:
+    if evidence is not None and not evidence.transient:
         report["certificate"] = evidence.finish()
         if not evidence.replaying:
             # Later questions about linked code are separate from the
             # sealed source proof and must never append to it.
             program.evidence = None
+    # A source edit during native replay must invalidate the result too.
+    confirm(command, revision, report)
     if cache is not None:
         cache.publish(report["functions"])
     return code, report, program
@@ -321,10 +323,10 @@ def check_linked(command, report, executable, entry):
 
 def replay_generated(command, report, evidence, *, library=False):
     """Regenerate every question from the sources before publishing proof or code."""
-    from lab import certificates
+    from lab import native_kernel
     data = evidence.serialize()
     confirm(command, report["revision"])
-    result = prove_unit(command, library=library, evidence=certificates.Evidence(data))
+    result = prove_unit(command, library=library, evidence=native_kernel.Evidence(data))
     _, checked, _ = result
     for field in ("revision", "modules", "c_sha256", "functions", "target", "usize_bits", "obligations"):
         if checked[field] != report[field]:
@@ -350,9 +352,9 @@ def build_unit(command, *, library=False, proof=None, no_z3=False, reuse=False):
 
 
 def replay_unit(command, proof, *, library=False):
-    from lab import certificates
+    from lab import certificates, native_kernel
     data = certificates.read(proof)
-    code, report, program = prove_unit(command, library=library, evidence=certificates.Evidence(data))
+    code, report, program = prove_unit(command, library=library, evidence=native_kernel.Evidence(data))
     report["certificate"].update(path=str(proof), sha256=sha256(data).hexdigest(), bytes=len(data))
     confirm_proof(report)
     return code, report, program
@@ -372,6 +374,32 @@ def confirm_proof(report):
         raise Failure("stale_context", "source certificate changed during verification")
 
 
+def checked_unit(command, cache, *, library, reader, lazy):
+    """Check Z3's proposed answers, or try a complete local proof if search runs out."""
+    from lab import native_kernel
+    batch = native_kernel.Fresh()
+    try:
+        return prove_unit(command, cache, library=library, on_reject=reader.explain if reader else None,
+                          lazy=lazy, evidence=batch)
+    except Failure as error:
+        # A local proof can take a different path through an induction
+        # or a split claim. Never retry a rejected certificate, a source
+        # error or a request for laws that require solver expressions.
+        if reader or not batch.bound or error.fields["code"] not in ("certificate_open", "certificate_limit"):
+            raise
+        revision = batch.program.data["revision"]
+        confirm(command, revision)
+        try:
+            result = build_unit(command, library=library, no_z3=True)
+        except Failure as retry:
+            if retry.fields["code"] in ("certificate_open", "certificate_limit"):
+                raise error from None
+            raise
+        if result[1]["revision"] != revision:
+            raise Failure("stale_context", "program changed during certificate generation")
+        return result
+
+
 def whole_program(args, command):
     stats = None
     library = args.library is not None
@@ -384,10 +412,9 @@ def whole_program(args, command):
     else:
         with ProofCache(cache_directory(args.cache_dir), args.compiler) as cache:
             lazy = args.mode == "check" and not (args.recheck or args.outcomes or args.expect or args.baseline)
-            code, report, program = prove_unit(command, cache, library=library, on_reject=reader.explain if reader else None,
-                                               lazy=lazy)
+            code, report, program = checked_unit(command, cache, library=library, reader=reader, lazy=lazy)
             if args.cache_stats:
-                stats = cache.stats(report["functions"])
+                stats = cache.stats(report["functions"], local=program.replaying)
     if args.outcomes:
         from lab import outcomes
         if args.outcomes == "all":

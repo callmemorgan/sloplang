@@ -318,7 +318,8 @@ test_tools() {
     python=''
     if [ "$policy" = --verify ]; then
         find_python
-        set -- "$@" "$root"/compiler/*.slop
+        [ -x "$root/build/slop-verify" ] || return 1
+        set -- "$@" "$root/build/slop-verify" "$root"/compiler/*.slop
         for source in "$root"/lab/*.py; do
             case ${source##*/} in test_*) ;; *) set -- "$@" "$source" ;; esac
         done

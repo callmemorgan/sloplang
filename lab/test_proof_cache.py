@@ -759,6 +759,8 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
         Two edits within a second can leave bytecode behind, so Python must not write any.
         """
         lab = self.root / "lab"
+        (self.root / "build").mkdir()
+        shutil.copy2(proof_cache.KERNEL, self.root / "build/slop-verify")
         shutil.copytree(ROOT / "lab", lab, ignore=shutil.ignore_patterns("test_*", "__pycache__"))
         self.entry.write_text("fn example(x:u8)->usize ensures out == x+1 = usize(x)+1")
         return lab, [sys.executable, "-B", lab / "focus_proof.py", self.compiler, ROOT, self.name, "--file",
@@ -1058,9 +1060,9 @@ fn text(src:Bytes)->usize !{} ensures out==src.len = src.len
         home = self.root / "home"
         xdg = self.root / "xdg"
         with patch.dict(os.environ, {"HOME": str(home)}, clear=True):
-            self.assertEqual(proof_cache.cache_directory(), home / ".cache/sloplang/v1")
+            self.assertEqual(proof_cache.cache_directory(), home / ".cache/sloplang/v2")
             os.environ["XDG_CACHE_HOME"] = str(xdg)
-            self.assertEqual(proof_cache.cache_directory(), xdg / "sloplang/v1")
+            self.assertEqual(proof_cache.cache_directory(), xdg / "sloplang/v2")
             os.environ["SLOP_CACHE_DIR"] = "relative"
             self.assertIsNone(proof_cache.cache_directory())
             os.environ["SLOP_CACHE_DIR"] = str(self.directory)
@@ -1314,6 +1316,22 @@ sys.exit(status)
         _, bad = run(status=1)
         self.assertEqual(json.loads(bad[0])["code"], "postcondition")
         self.assertEqual(bad[-1].split()[-1], "True")
+
+    def test_solver_only_and_checked_verdicts_cannot_cross_cache_domains(self):
+        from lab import native_kernel
+        self.entry.write_text("use accounts.{value}\nfn main()->usize ensures out==7 = value()\n")
+        self.helper.write_text("pub fn value()->usize ensures out==7 = 7\n")
+        command = verified.command_for(self.compiler, ROOT, self.entry)
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+            verified.prove_unit(command, cache)
+            self.assertEqual(len(verified.prove_unit(command, cache)[2].cached), 2)
+            with patch.object(native_kernel, "check", wraps=native_kernel.check) as check:
+                _, _, program = verified.prove_unit(command, cache, evidence=native_kernel.Fresh())
+                self.assertFalse(program.cached)
+                check.assert_called_once()
+                _, _, program = verified.prove_unit(command, cache, evidence=native_kernel.Fresh())
+                self.assertEqual(len(program.cached), 2)
+                check.assert_called_once()
 
     def test_auto_store_across_commands_and_certificate_bypass(self):
         self.entry.write_bytes((EXAMPLES / "increment.slop").read_bytes())

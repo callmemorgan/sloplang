@@ -9,14 +9,13 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
-import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from lab import certificates, integer_kernel as kernel, verified
+from lab import certificates, integer_kernel as kernel, native_kernel, verified
 
 
 def digest(path):
@@ -63,28 +62,8 @@ def locate(proof, sources):
     return source, target, width, library
 
 
-class NativeRecorder(certificates.Evidence):
+class NativeRecorder(native_kernel.Questions):
     """Collect trusted source questions during replay without invoking the Python proof kernel."""
-
-    def __init__(self, data):
-        super().__init__(data)
-        self.asked = []
-
-    def mark_words(self):
-        return (*super().mark_words(), len(self.asked))
-
-    def rewind_words(self, mark):
-        *base, asked_len = mark
-        super().rewind_words(tuple(base))
-        del self.asked[asked_len:]
-
-    def mark_split(self):
-        return (*super().mark_split(), len(self.asked))
-
-    def rewind_split(self, mark):
-        *base, asked_len = mark
-        super().rewind_split(tuple(base))
-        del self.asked[asked_len:]
 
     def _row_kind(self, row):
         if type(row) is not dict:
@@ -94,9 +73,6 @@ class NativeRecorder(certificates.Evidence):
         if has_w == has_r:
             certificates.reject("expected one witness or refutation for each question")
         return "witness" if has_w else "refutation"
-
-    def _checker(self):
-        return "ranges" if self.ranges else "slices" if self.slices else "scalar"
 
     def model(self, helper, goal, facts, *, reachable):
         from lab import replay_terms
@@ -116,7 +92,6 @@ class NativeRecorder(certificates.Evidence):
                 raise kernel.Invalid("missing example for the model premises")
             if not reachable and kind != "refutation":
                 raise kernel.Invalid("missing proof of the runtime claim")
-            self.asked.append({"question": key, "checker": "model", "nodes": [list(n) for n in nodes]})
             if reachable:
                 self.witnesses += 1
         except kernel.Invalid as exc:
@@ -132,7 +107,6 @@ class NativeRecorder(certificates.Evidence):
     def check(self, nodes, row):
         """Leave the decision to the native kernel. Replay itself only needs to know what the row claims."""
         witness = self._row_kind(row) == "witness"
-        self.asked.append({"question": row["question"], "checker": self._checker(), "nodes": [list(n) for n in nodes]})
         self.witnesses += int(witness)
         return witness
 
@@ -157,23 +131,10 @@ def replay_native(proof, sources, bits, compiler, verifier):
         recorder = NativeRecorder(data)
         command = verified.command_for(compiler, ROOT, source.absolute(), target=target, subject=library or "main")
         verified.prove_unit(command, library=library is not None, evidence=recorder)
-    except (verified.Failure, OSError, ValueError) as exc:
-        return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}"
-    payload = {"unit": recorder.document["unit"], "questions": recorder.asked}
-    with tempfile.TemporaryDirectory(prefix="slop-native-replay-") as work:
-        q_path = Path(work).resolve() / "questions.json"
-        q_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="ascii")
-        # The recorder used each evidence kind to choose the next question.
-        # Check those exact bytes even if the proof path changes temporarily.
-        checked = subprocess.run([str(verifier), "--cert", "-", "--questions", str(q_path)],
-                                 input=data, capture_output=True)
-    if checked.returncode:
-        detail = checked.stderr.decode(errors="replace").strip() or "native proof kernel rejected the certificate"
-        return "", f"{detail}\nRun it again with: {shlex.join(map(str, rerun))}"
-    try:
+        native_kernel.check(data, recorder.document["unit"], recorder.asked, verifier=verifier)
         if certificates.read(proof) != data:
             return "", f"certificate changed during replay\nRun it again with: {shlex.join(map(str, rerun))}"
-    except (verified.Failure, OSError) as exc:
+    except (verified.Failure, OSError, ValueError) as exc:
         return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}"
     return "", ""
 

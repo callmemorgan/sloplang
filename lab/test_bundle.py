@@ -216,6 +216,13 @@ class BundleCase(unittest.TestCase):
 
 
 class RoundTrips(BundleCase):
+    def test_offline_replay_requires_the_native_verifier(self):
+        raw = honest()
+        with patch("lab.proof_cache.KERNEL", self.work / "missing"):
+            self.refused(raw, "proof_dependencies")
+        with patch("lab.proof_cache.KERNEL", self.script("refuse", "exit 1")):
+            self.refused(raw, "certificate_invalid")
+
     def test_each_library_verifies_without_its_sources_a_linker_or_z3(self):
         without = subprocess.run([self.bare["PYTHON"], "-c", "import z3"], stderr=subprocess.DEVNULL)
         self.assertNotEqual(without.returncode, 0)

@@ -306,7 +306,8 @@ def review(program, compiler, project, path, *, root=None, std_root=None):
         report = compare(program, old, evidence=evidence)
         if evidence is not None:
             # Check the steps that the search found, from their saved form alone.
-            report = compare(program, old, evidence=Evidence(evidence.serialize()))
+            from . import native_kernel
+            report = compare(program, old, evidence=native_kernel.Evidence(evidence.serialize()))
     except Rejected as exc:
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
     return report

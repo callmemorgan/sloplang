@@ -94,7 +94,7 @@ def native(command, *, stdin=False):
 
 def replay_proposal(program, result):
     """Rebuild the proof from the same native edit snapshot, without reading stdin again."""
-    from .certificates import Evidence
+    from .native_kernel import Evidence
     from .contracts import Program
 
     created = program.evidence
@@ -135,6 +135,11 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3
     program = snapshot(data)
     failure = None
     try:
+        if not no_z3 and "main" in program.functions:
+            # A program can seed a build's checked cache even if the edit
+            # selects a helper. Standalone drafts use the solver-only store.
+            from . import native_kernel
+            program.evidence = native_kernel.Fresh()
         result = program.verify(cache) if cache is not None else program.verify()
         if no_z3:
             replay_proposal(program, result)

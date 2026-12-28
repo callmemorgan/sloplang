@@ -116,6 +116,8 @@ def answer(facts, work, *, replaying=False):
 class Evidence:
     """The file supplies hints, never assumptions, declarations or questions."""
 
+    transient = False
+
     def __init__(self, data=None, *, no_z3=False):
         self.replaying = data is not None
         self.uses_kernel = self.replaying or no_z3

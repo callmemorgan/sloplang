@@ -30,6 +30,65 @@ class ProofBuilds(unittest.TestCase):
     def save(self, source=None, **options):
         return certify.certify(source or self.source, output=self.proof, compiler=builds.COMPILER, **options)
 
+    def test_native_check_binds_fresh_evidence_to_the_original_questions(self):
+        from lab import native_kernel
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
+        check = native_kernel.check
+
+        def missing(data, unit, asked):
+            return check(data, unit, asked[:-1])
+
+        def changed(data, unit, asked):
+            asked[0]["question"] = "0"*64
+            return check(data, unit, asked)
+
+        def forged(data, unit, asked):
+            doc = json.loads(data)
+            doc["questions"][0]["witness"] = [255]
+            return check(certificates.packed(doc), unit, asked)
+
+        for edit in (missing, changed, forged):
+            with self.subTest(edit=edit.__name__), patch.object(native_kernel, "check", edit):
+                with self.assertRaises(verified.Failure) as error:
+                    verified.prove_unit(command, evidence=native_kernel.Fresh())
+                self.assertEqual(error.exception.fields["code"], "certificate_invalid")
+
+    def test_source_edit_during_native_replay_invalidates_the_checked_unit(self):
+        from lab import native_kernel
+        self.save(no_z3=True)
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
+        check = native_kernel.check
+
+        def edit(*args):
+            check(*args)
+            self.source.write_text(builds.INCREMENT.replace("add_one(41)", "add_one(255)"))
+
+        with patch.object(native_kernel, "check", edit), self.assertRaises(verified.Failure) as error:
+            verified.replay_unit(command, self.proof)
+        self.assertEqual(error.exception.fields["code"], "stale_context")
+
+    def test_only_an_open_search_can_retry_a_complete_local_proof(self):
+        from lab import native_kernel
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
+        with verified.ProofCache(self.work/"cache", builds.COMPILER) as cache:
+            def prove():
+                return verified.checked_unit(command, cache, library=False, reader=None, lazy=True)
+
+            with patch.object(native_kernel.Fresh, "record", side_effect=verified.Failure("certificate_open", "limit")), \
+                    patch.object(native_kernel, "check", wraps=native_kernel.check) as check:
+                _, report, program = prove()
+                check.assert_called_once()
+                self.assertTrue(program.replaying)
+                self.assertTrue(report["certificate"]["replayed"])
+                self.assertFalse(list((self.work/"cache").glob("slop-proof-*")))
+
+            refused = verified.Failure("certificate_invalid", "rejected")
+            with patch.object(native_kernel, "check", side_effect=refused), patch.object(verified, "build_unit") as retry:
+                with self.assertRaises(verified.Failure) as error:
+                    prove()
+                self.assertIs(error.exception, refused)
+                retry.assert_not_called()
+
     def test_check_build_run_and_source_identity(self):
         for source in (SERVICE, BATCHES, builds.EXAMPLES/"swap.slop", MIDPOINT, builds.EXAMPLES/"balance.slop"):
             original = self.save(source)

@@ -19,7 +19,7 @@ SUPPORTED = sys.platform.startswith("linux") or sys.platform == "darwin"
 if SUPPORTED:
     import fcntl
 
-CACHE_VERSION = "v1"
+CACHE_VERSION = "v2"
 CACHE_FORMAT = b"SlopB01\n"
 HASH_DOMAIN = f"sloplang.shared.{CACHE_VERSION}"
 HEADER = struct.Struct(">8s32s32s")

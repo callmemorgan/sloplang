@@ -32,7 +32,7 @@ def setUpModule():
 def install(root):
     (root / "build").mkdir(parents=True)
     (root / "tools").mkdir()
-    for name in ("slop", "tools/command.ld", "build/slopc", "build/slop-test"):
+    for name in ("slop", "tools/command.ld", "build/slopc", "build/slop-test", "build/slop-verify"):
         shutil.copy2(ROOT / name, root / name)
     shutil.copytree(ROOT / "bootstrap", root / "bootstrap", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     for name in ("std", "lab", "compiler"):
@@ -1238,6 +1238,9 @@ if [ "$(wc -l < "{self.work}/made")" -eq {number} ]; then kill -TERM "$(cat "{se
         self.slop = self.slop.rename(self.work / "test_slop")
         self.launcher = self.slop / "slop"
         self.run_suite("--jobs", "2", ran="echo", policy=None)
+        self.run_suite(ran="echo", policy=None)
+        self.change(self.slop / "build/slop-verify")
+        self.run_suite("--jobs", "2", ran="increment echo", policy=None)
         self.run_suite(ran="echo", policy=None)
         self.change(self.slop / "lab/contracts.py")
         self.run_suite("--jobs", "2", ran="increment echo", policy=None)

@@ -1,6 +1,8 @@
 # The proof kernel
 
-A saved proof is a file from anywhere. Slop trusts none of it. It rebuilds every question from the source. A small checker then reads the file's evidence and decides whether it settles the question. That checker is the proof kernel. It decides every question behind `--no-z3`, `--proof` and `./slop verify`. The much larger code that builds the questions [isn't part of it](#what-it-leaves-to-others).
+A saved proof is a file from anywhere. Slop trusts none of it. It rebuilds every question from the source. A small checker then reads the file's evidence and decides whether it settles the question. That checker is the proof kernel. It checks source proofs for `slop check`, `slop build` and `slop verify`. The much larger code that builds the questions [isn't part of it](#what-it-leaves-to-others).
+
+Python builds the questions from your source, and the native Slop kernel checks the evidence for each question, including its witnesses and refutations. Lean proves the rules for a separate checker. It does not prove the native binary or the Python code that builds the questions.
 
 This page walks through each rule and explains why it holds. The reference kernel lives in six Python files under `lab/`. A standalone native Slop implementation in [tools/native_kernel/](../tools/native_kernel/main.slop) compiles offline to `build/slop-verify` and follows the same rules and numbering without Python. The rules also have a [machine-checked proof in Lean](../proofs/kernel/README.md) for a third checker that follows them rule by rule. The [table near the end](#every-rule-and-its-theorem) lists the Python function and Lean theorem for each rule.
 
@@ -58,7 +60,7 @@ A finished refutation shows that no assignment can do that. So `M` cannot exist.
 | The encoder in [replay_terms.py](../lab/replay_terms.py) | **Trusted.** It turns facts into nodes. |
 | Replay in [certificates.py](../lab/certificates.py) and [verified.py](../lab/verified.py) | **Trusted.** It asks for evidence in order and rejects missing or extra rows. |
 | **The Python kernel:** [integer](../lab/integer_kernel.py), [product](../lab/product_kernel.py), [division](../lab/division_kernel.py), [slices](../lab/slice_terms.py), [ranges](../lab/range_kernel.py) and [counts](../lab/count_kernel.py) | **Trusted** in the default Python replay path. This page. About 1,600 lines with comments. |
-| **The native Slop kernel:** [tools/native_kernel/](../tools/native_kernel/main.slop) (`build/slop-verify`) | **Trusted** under `--native-kernel` and `make check-native-kernel`. Standalone compiled Slop binary (no Python needed) covering certificate parsing, schema and budget checks, exact 2,048-bit integer arithmetic, and all six checkers. |
+| **The native Slop kernel:** [tools/native_kernel/](../tools/native_kernel/main.slop) (`build/slop-verify`) | **Trusted** for default source proofs, `--native-kernel` and `make check-native-kernel`. Standalone compiled Slop binary (no Python needed) covering certificate parsing, schema and budget checks, exact 2,048-bit integer arithmetic, and all six checkers. |
 | Python and its standard library | **Trusted** for rebuilding source questions (and for checking evidence unless using `build/slop-verify` or `--native-kernel`). |
 | The search in `integer_search.py`, `local_ranges.py`, `range_search.py` and others | **Never trusted.** It proposes evidence. |
 | The certificate file | **Never trusted.** |

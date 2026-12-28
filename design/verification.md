@@ -238,15 +238,17 @@ The checker for saved proofs is called the proof kernel. [One page](proof-kernel
 
 [Run `make check-kernel-proof`](../docs/verification.md#check-the-proof-kernel-itself) to check it all. The target builds the proof with a pinned Lean release and lists its axioms, which are statements a proof assumes. It also checks that the compiled checker runs the code the proof covers. Then it [replays every saved proof](../tools/check_kernel_proof.py) in the repository, writes down each question and has the proved checker decide it again. All answers must be yes. A [fixed set of questions](../proofs/kernel/cases.json) with mostly bad evidence makes sure it can also say no. The [tests](../tools/test_kernel_proof.py) break a rule, leave a gap in the proof, swap the checker's code and damage a certificate. Each time, the target fails.
 
+Python builds the questions from your source, and the native Slop kernel checks the evidence for each question, including its witnesses and refutations. Lean proves the rules for a separate checker. It does not prove the native binary or the Python code that builds the questions.
+
 What a reader of a saved proof still trusts:
 
 | Part | What we know about it |
 | --- | --- |
 | `slopc`, the source rules, the models of the runtime and the expression builder | Tests and review. This code decides which questions to ask, and it is much larger than the kernel. |
-| The Python kernel | Its rules are proved, but the Python code is not. Apart from limits on size and work, tests found no difference between it and the proved checker. |
+| The Python and native Slop kernels | Lean proves the rules for a separate checker. Apart from limits on size and work, tests found no difference between these kernels and the proved checker. |
 | Python, its standard library and the computer | Nothing. |
 
-For the saved proofs in this repository, the proved checker can replace the Python kernel in that list. Then you trust Lean and [a few files](../proofs/kernel/README.md#what-you-still-have-to-trust) instead. They define a question, state the theorems, read the questions and run the check. `./slop check` and `./slop verify` always run the Python kernel.
+For the saved proofs in this repository, the proved checker can replace the Python kernel in that list. Then you trust Lean and [a few files](../proofs/kernel/README.md#what-you-still-have-to-trust) instead. They define a question, state the theorems, read the questions and run the check.
 
 The theorem also covers the extra rules for linked code, but those checks keep no evidence. So only a few fixed questions and the proof connect the two checkers there.
 

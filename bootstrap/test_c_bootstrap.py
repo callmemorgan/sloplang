@@ -21,6 +21,7 @@ class NativeBootstrapTests(unittest.TestCase):
         self.work = scratch / "tree"
         self.build = self.work / "build"
         for pattern in ("Makefile", "compiler/*.slop", "std/*.slop", "examples/**/*.slop",
+                        "tools/native_kernel/*.slop",
                         "tools/outline.slop", "tools/fmt.slop", "tools/test.slop", "tools/saved_passes.slop",
                         "examples/*.txt", "examples/tests.tsv", "bootstrap/*.c", "bootstrap/*.h", SNAPSHOT, MANIFEST):
             for source in ROOT.glob(pattern):
@@ -58,6 +59,7 @@ class NativeBootstrapTests(unittest.TestCase):
         self.assertEqual((self.build / "stage2.c").read_bytes(),
                          (self.build / "stage3.c").read_bytes())
         self.assertEqual((self.build / "outline.out").read_bytes(), b"add\t0\n")
+        self.assertTrue(os.access(self.build / "slop-verify", os.X_OK))
         shutil.rmtree(self.build)
         self.make("verify-seed", "SLOPC=/no-installed-compiler")
         for path, generated in ((SNAPSHOT, "verified-seed.c"), (CORE, "verified-core.h")):

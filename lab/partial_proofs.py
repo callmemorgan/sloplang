@@ -1580,9 +1580,10 @@ def attempt(unit, symbol, no_z3, model):
 
     if no_z3:
         # Construct a certificate and replay it, as for a whole program.
+        from . import native_kernel
         search = certificates.Evidence(no_z3=True)
         verify(search)
-        evidence = certificates.Evidence(search.serialize())
+        evidence = native_kernel.Evidence(search.serialize())
         program, report = verify(evidence)
         report["certificate"] = evidence.finish()
     else:

@@ -567,6 +567,20 @@ exit 1
         self.assertFalse((self.work / "ran").exists())
         self.assertFalse((self.project / "cache").exists())
 
+    def test_cache_commands_only_manage_the_current_store(self):
+        del self.env["SLOP_CACHE_DIR"]
+        self.env["XDG_CACHE_HOME"] = str(self.work)
+        old = self.work / "sloplang/v1"
+        new = self.work / "sloplang/v2"
+        for path in (old, new):
+            with closing(shared_cache.BlobStore(path)) as store:
+                store.publish([("proof", "a"*64, b"saved")])
+        for action in ("status", "prune", "clear"):
+            result = json.loads(self.call("cache", action, "--json"))
+            self.assertEqual(result["directory"], str(new))
+            self.assertEqual(result["entries"], int(action != "clear"))
+            self.assertEqual(len(list(old.glob("slop-proof-*.cache"))), 1)
+
     def test_cache_status_prune_and_clear(self):
         def report(action):
             return json.loads(self.call("cache", action, "--json"))

@@ -17,6 +17,7 @@ from importlib.util import cache_from_source, find_spec
 from pathlib import Path
 
 VERDICT = struct.Struct(">IB")  # obligation count, vacuous postcondition
+KERNEL = Path(__file__).absolute().parents[1] / "build/slop-verify"
 
 
 def identity(meta):
@@ -24,12 +25,15 @@ def identity(meta):
 
 
 def verifier():
-    """Identify every Python file that a proof can use, including the bindings of Z3."""
+    """Track the native verifier, Python source rules and Z3 bindings across an update."""
     # A list of the modules in use would go stale. Take all but the tests.
     solver = find_spec("z3")
     folders = [os.path.dirname(__file__), *(solver and solver.submodule_search_locations or ())]
     files = {}
     try:
+        if not KERNEL.is_file() or not os.access(KERNEL, os.X_OK):
+            return None
+        files[str(KERNEL)] = identity(KERNEL.stat())
         for folder in folders:
             with os.scandir(folder) as entries:
                 for item in sorted(entries, key=lambda entry: entry.name):
@@ -202,7 +206,7 @@ def profile(compiler, program, solver, store, target):
     for path in LOADED:
         with open(path, "rb") as stream:
             meta = os.fstat(stream.fileno())
-            if stale_bytecode(path, meta):
+            if path.endswith(".py") and stale_bytecode(path, meta):
                 raise OSError("Python may be running an older verifier")
             # Avoid allocating a large file_digest buffer for every small module.
             digest = (hashlib.sha256(stream.read()) if meta.st_size <= 256*1024
@@ -213,7 +217,10 @@ def profile(compiler, program, solver, store, target):
     verifier_digest = fingerprint("verifier", implementation, sys.version, sys.flags.optimize)
     # Bind both levels of reuse to the same tools and program-wide proof rules.
     data = program.data
-    shared = fingerprint("proof-environment", compiler_digest, verifier_digest, "z3", solver_build(store, z3),
+    # Solver experiments and linked-code analysis may run without a
+    # certificate. Neither can seed a default source verification.
+    mode = "native" if program.evidence is not None and program.evidence.transient else "solver"
+    shared = fingerprint("proof-environment", compiler_digest, verifier_digest, mode, solver_build(store, z3),
                          solver, sorted((k, v) for k, v in os.environ.items() if k.startswith("Z3_")),
                          target, sys.platform, os.uname().machine, data["proof_ir"], data["usize_bits"],
                          program.frame_budget, program.storage, program.typed_slices, program.writable_slices,
@@ -481,12 +488,14 @@ class ProofCache:
             except OSError:
                 pass
 
-    def stats(self, reports):
-        reused = sum(hit for _, hit in self.entries)
+    def stats(self, reports, *, local=False):
+        # A complete local retry discarded even the initial cache hits.
+        entries = [(None, False)] * len(reports) if local else self.entries
+        reused = sum(hit for _, hit in entries)
         checked = len(reports) - reused
-        state = ("bypass" if not self.enabled else "hit" if not checked else
+        state = ("bypass" if local or not self.enabled else "hit" if not checked else
                  "partial" if reused else "miss")
-        return {"cache": state, "reason": self.reason, "checked": checked, "reused": reused,
-                "stored": self.stored,
+        return {"cache": state, "reason": "local_search" if local else self.reason, "checked": checked, "reused": reused,
+                "stored": not local and self.stored,
                 "functions": [{"file": row["file"], "name": row["name"], "reused": hit}
-                              for (_, hit), row in zip(self.entries, reports, strict=True)]}
+                              for (_, hit), row in zip(entries, reports, strict=True)]}

@@ -17,7 +17,9 @@ To reproduce the checks, run `./slop check --root examples/contracts --cache-dir
 
 ## Where the records live
 
-On Linux and macOS, Slop stores shared records in `$XDG_CACHE_HOME/sloplang/v1` or `$HOME/.cache/sloplang/v1`. Setting `SLOP_CACHE_DIR` to an absolute path selects a store directly, and an explicit `--cache-dir` takes precedence for proofs. The default size budget is 1 GiB, and setting `SLOP_CACHE_MAX_GB=0` disables the store. If the store is missing or unusable, Slop simply does a normal cold run.
+On Linux and macOS, Slop stores shared records in `$XDG_CACHE_HOME/sloplang/v2` or `$HOME/.cache/sloplang/v2`. Setting `SLOP_CACHE_DIR` to an absolute path selects a store directly, and an explicit `--cache-dir` takes precedence for proofs. The default size budget is 1 GiB, and setting `SLOP_CACHE_MAX_GB=0` disables the store. If the store is missing or unusable, Slop simply does a normal cold run.
+
+Slop includes the native verifier in the keys for source proofs and verified test passes in `sloplang/v2`, ignoring records from the older `sloplang/v1` store even if you point both versions at the same directory.
 
 This model assumes you trust the owner of the store and the installed tools. Checksums catch damaged records. Anyone who can write arbitrary records as that user could still forge a success, so never share a store across trust domains. Slop refuses any cache directory inside a Git checkout, even with an explicit override, and never loads records by discovering them in a project.
 

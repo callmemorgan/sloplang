@@ -10,6 +10,8 @@ Slop checks contracts by default for `check`, `build`, `run`, `wasm`, and `test`
 
 `check`, `build`, `run`, `wasm`, and test builds all require a proof by default (you can also pass `--verify` explicitly). If a proof fails, the command stops and never retries without verification. To skip verification for a single command, pass `--no-verify`. Native compiler checks still run in that mode, but contract clauses such as `requires` and `ensures` are ignored, so code that breaks its promises can still run.
 
+Slop uses Z3 to search for answers. Before `slop check` or `slop build` accepts a fresh source proof, `build/slop-verify` checks the evidence against the questions Slop built from your source. The same native checker runs for `--no-z3`, `--proof`, and the proofs inside a library checked with `slop verify`. If the checker is missing or rejects the proof, the command stops. Run `make ready` in a source checkout to build it. Prebuilt releases include it.
+
 [This program](../examples/contracts/increment.slop) adds one to a byte. At 255 the result would overflow, so every caller must establish `n < 255`. The proof checks the body for every permitted input, even though `main` only calls it with 41.
 
 ```slop
