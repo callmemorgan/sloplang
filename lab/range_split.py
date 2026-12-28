@@ -164,6 +164,110 @@ def inside(term, index=None):
 BINDERS = "forall", "lambda"
 
 
+def together(ops, facts, condition):
+    """Separate nested ranges so their counterexamples do not feed each other."""
+    from .machine_words import conjuncts
+    from .address_ranges import visit
+
+    def ranges(term):
+        if ops is replay_terms:
+            return [part.args[1] for part in inside(term) if part.op == "forall"]
+        return [part.body() for part in visit(ops, term) if ops.is_quantifier(part) and part.is_forall()]
+
+    def separate(parts):
+        if not 2 <= len(parts) <= 12:
+            return False
+        groups = [ranges(part) for part in parts]
+        return sum(map(bool, groups)) >= 2 and any(ranges(body) for group in groups for body in group)
+
+    def arrays(term):
+        if ops is replay_terms:
+            return {item.args[0] for item in inside(term) if item.op in ("read", "array")}
+        return {item.decl().name() for item in visit(ops, term) if ops.is_const(item) and ops.is_array(item)}
+
+    goal = condition
+    path = []
+    while (parts := operands(ops, condition))[0] == "=>":
+        guard, condition = parts[1]
+        path.append(guard)
+    claims = conjuncts(ops, condition)
+    if separate(claims):
+        return [[*facts, *path, ops.Not(part)] for part in claims]
+    # A conditional promise from a call can relate two large sets of
+    # ranges. First prove every premise on the path to that call. Only
+    # then can the result stand alone under that same path guard.
+    for i in reversed(range(len(facts))):
+        op, args = operands(ops, facts[i])
+        if op != "=>":
+            continue
+        guard, promise = args
+        op, args = operands(ops, promise)
+        if op != "=>":
+            continue
+        premise, result = args
+        parts = conjuncts(ops, premise)
+        if separate(parts) and ranges(result):
+            rest = [ops.Implies(guard, result), *facts[i+1:], ops.Not(goal)]
+            needed = arrays(ops.And(*rest))
+            keep = [fact for fact in facts[:i] if arrays(fact) <= needed]
+            return [[*facts[:i], guard, ops.Not(part)] for part in parts] + [[*keep, *rest]]
+    return []
+
+
+def product_cases(ops, facts, condition):
+    """Separate empty ranges from ranges where a read can name a common factor.
+
+    A caller may multiply the length by x while a helper uses the first
+    element. The product rules can share monomials when equality is known
+    before building the arithmetic problem. Never assume that equality, or
+    that the slice is nonempty. Ask about every case of the same violation.
+    """
+    from .address_ranges import arguments, identity
+
+    def kind(term):
+        if ops is replay_terms:
+            return term.op
+        if ops.is_int_value(term):
+            return "int"
+        if ops.is_const(term) and ops.is_int(term):
+            return "Int"
+        if ops.is_select(term) and not ops.is_const(term.arg(0)):
+            return "select"  # A computed array has no single name.
+        return operands(ops, term)[0]
+
+    violation = ops.Not(condition)
+    scalar = cell = None
+    todo, seen = [*facts, condition], set()
+    while todo:
+        part = todo.pop()
+        key = identity(ops, part)
+        if key in seen:
+            continue
+        seen.add(key)
+        op, args = operands(ops, part)
+        if op in BINDERS:
+            continue
+        if op == "*" and len(args) == 2:
+            left, right = args
+            if kind(left) == "read":
+                left, right = right, left
+            if kind(right) == "read" and kind(left) != "int":
+                cell = left, right
+            elif kind(right) == "Int" and kind(left) != "int":
+                scalar = left, right
+            if cell and scalar:
+                length, element = cell
+                other, factor = scalar
+                if length.eq(factor):
+                    factor = other
+                empty, same = length == 0, element == factor
+                return [[*facts, empty, violation],
+                        [*facts, ops.Not(empty), same, violation],
+                        [*facts, ops.Not(empty), ops.Not(same), violation]]
+        todo.extend(arguments(ops, part))
+    return []
+
+
 def binds(ops, term):
     """Whether there is a range, or an array given by a formula, inside this expression."""
     if ops is replay_terms:

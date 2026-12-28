@@ -5,13 +5,36 @@ from copy import copy
 from . import integer_kernel as kernel
 
 
-def trial(ground, action):
-    ground.budget.use(len(ground.nodes)+len(ground.memo))
-    probe = copy(ground)
-    for field in ("nodes", "ids", "memo", "integers", "claims", "fresh", "prefixes", "actions", "rules", "seen"):
-        setattr(probe, field, getattr(ground, field).copy())
-    probe.instance(action)
-    return probe
+def trials(ground, useful):
+    """Try many indices against one model without copying the full DAG for each one."""
+    probe = None
+
+    def test(action):
+        nonlocal probe
+        if probe is None:
+            ground.budget.use(len(ground.nodes)+len(ground.memo))
+            probe = copy(ground)
+            for field in ("nodes", "ids", "memo", "integers", "claims", "fresh", "actions", "rules", "seen"):
+                setattr(probe, field, getattr(ground, field).copy())
+        # Ground only appends nodes, rules and new map keys. Prefix
+        # positions can change an existing key, so give them a fresh copy.
+        probe.prefixes = ground.prefixes.copy()
+        probe.instance(action)
+        if useful(probe):
+            return True
+        for field in ("ids", "memo", "claims", "fresh"):
+            table, size = getattr(probe, field), len(getattr(ground, field))
+            while len(table) > size:
+                table.popitem()
+        for pos in range(len(ground.nodes), len(probe.nodes)):
+            probe.integers.discard(pos)
+        del probe.nodes[len(ground.nodes):]
+        del probe.rules[len(ground.rules):]
+        probe.actions.pop()
+        probe.seen.remove(tuple(action))
+        return False
+
+    return test
 
 
 def candidates(ground):
@@ -39,7 +62,7 @@ def constants(ground, hints):
             yield n
 
 
-def choose(ground, value, useful, hints=(), *, retry=True):
+def choose(ground, value, test, hints=(), *, retry=True):
     active = []
     for q in ground.claims:
         truth = value(q)
@@ -82,6 +105,6 @@ def choose(ground, value, useful, hints=(), *, retry=True):
             ground.budget.use()
             if used and (position(action) in used) != revisit:
                 continue
-            if useful(trial(ground, action)):
+            if test(action):
                 return action
     return None

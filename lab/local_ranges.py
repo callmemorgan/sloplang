@@ -10,15 +10,15 @@ from . import integer_kernel as kernel, integer_search, range_instances, range_k
 QUICK = 600_000  # steps for each cheap search
 EXAMPLE = 2_500_000  # and for a tiny example
 SMALL = 1  # the largest number in one
+MAX_COUNTEREXAMPLES = 8  # per nested range body, across different outer indices
 
 
-def product_bounds(ground):
-    """Use the declared cell ranges before bounding products of two reads."""
-    # A relaxed product can violate its claimed bound even if the
-    # suggested factors are zero. Do not wait for a bad cell value to
-    # show which universally quantified range to instantiate.
-    reads = [(n[1], n[2]) for n in ground.nodes if n[0] == "read"]
-    used = False
+def cell_bounds(ground):
+    """Match a universal cell bound to reads of that array."""
+    reads = {}
+    for i, node in enumerate(ground.nodes):
+        if node[0] == "read":
+            reads.setdefault(node[1], []).append((node[2], i))
     for q, (body, _) in list(ground.claims.items()):
         nodes = ground.source
         claim = nodes[body]
@@ -30,11 +30,21 @@ def product_bounds(ground):
         for term in map(nodes.__getitem__, lower[1:]):
             if term[0] != "read" or nodes[term[2]] != ("bound", 0):
                 continue
-            for name, index in reads:
+            for index, cell in reads.get(term[1], ()):
                 ground.budget.use()
-                if name == term[1] and (q, index) not in ground.seen:
-                    ground.instance([q, index])
-                    used = True
+                if (q, index) not in ground.seen:
+                    yield q, index, cell
+
+
+def product_bounds(ground):
+    """Use the declared cell ranges before bounding products of two reads."""
+    # A relaxed product can violate its claimed bound even if the
+    # suggested factors are zero. Do not wait for a bad cell value to
+    # show which universally quantified range to instantiate.
+    used = False
+    for q, index, _ in cell_bounds(ground):
+        ground.instance([q, index])
+        used = True
     return used
 
 
@@ -219,6 +229,34 @@ def same_places(ground):
             yield j, i
 
 
+def at_reads(ground, value, test):
+    """Try the index of an existing read before extending a recurrence to the next cell."""
+    # First settle element bounds at the actual (absolute) addresses.
+    # A negative cell can otherwise send the search down an unrelated
+    # chain of i, i+1, i+2, ... in a loop invariant.
+    for q, pos, cell in cell_bounds(ground):
+        if value(q) is True and value(cell) and test([q, pos]):
+            return [q, pos]
+    # Slop reads a slice at start+i. Only use i with a plain base.
+    # In (start+offset)+i, a window can quantify the full address.
+    tried = set()
+    for node in reversed(ground.nodes[:ground.root]):
+        if node[0] != "read":
+            continue
+        address = ground.nodes[node[2]]
+        if address[0] != "+" or ground.nodes[address[1]][0] != "Int":
+            continue
+        pos = address[2]
+        if pos in tried:
+            continue
+        tried.add(pos)
+        for q in reversed(ground.claims):
+            if (value(q) is True and (q, pos) not in ground.seen
+                    and ground.source[ground.claims[q][0]][0] == "=>"):
+                if test([q, pos]):
+                    return [q, pos]
+
+
 def attempts(budget, *tries, last):
     """Try searches with a limit and a small part of the budget each, and the last one with all that is left."""
     for limit, attempt in tries:
@@ -272,11 +310,53 @@ def small_inputs(nodes, budget):
     return [known.get(key, 0) if key[0] == "Int" else rest[key] for key in order], candidate[1]
 
 
+def matches_at(ground, index, before, value):
+    """Use a counterexample index for facts reading the same slice there."""
+    arrays = set()
+    for node in ground.nodes[index:]:
+        if node[0] == "read":
+            place = ground.nodes[node[2]]
+            if place[0] == "+" and place[2] == index:
+                arrays.add(node[1])
+    if not arrays:
+        return
+    nodes = ground.source
+    for q in before:
+        if value(q) is not True:
+            continue
+        todo = [ground.claims[q][0]]
+        seen = set()
+        while todo:
+            i = todo.pop()
+            if i in seen:
+                continue
+            seen.add(i)
+            ground.budget.use()
+            op, *args = nodes[i]
+            if op == "read":
+                place = nodes[args[1]]
+                if args[0] in arrays and place[0] == "+" and nodes[place[2]] == ("bound", 0):
+                    ground.instance([q, index])
+                    break
+                todo.append(args[1])
+            elif op not in ("int", "bool", "Int", "Bool", "array", "bound", "forall", "lambda"):
+                todo.extend(args)
+
+
 def refine(ground, hints=(), *, eager=False, focused=False):
     values, nodes = ground.fixed, ground.source
     # Ground terms are append-only. Retain just the pairs needed to
     # exclude inconsistent assignments as new instances introduce reads.
     required = set()
+    # When comparing slices, line up their relative positions. For a
+    # single array prefer the usual search at counterexample indices.
+    across = len({n[1] for n in nodes if n[0] in ("read", "array")}) > 1
+    # Only prioritize existing reads. A read introduced by an instance
+    # should not spawn more instances before the next failing range.
+    reads_at_entry = any(n[0] == "read" for n in ground.nodes)
+    prefer_reads = values is None and reads_at_entry and (across or any(n[0] == "*" for n in nodes))
+    match_fresh = across and values is None and not eager and not reads_at_entry
+    failures = {}
     while True:
         reads = sum(n[0] == "read" for n in ground.nodes)
         # For a few computed addresses, keeping their alias rules can
@@ -323,7 +403,10 @@ def refine(ground, hints=(), *, eager=False, focused=False):
         def value(i):
             return None if i in inactive else terms[i]
 
-        action = range_instances.choose(ground, value, useful, hints, retry=values is not None)
+        test = range_instances.trials(ground, useful)
+        action = at_reads(ground, value, test) if prefer_reads else None
+        if action is None:
+            action = range_instances.choose(ground, value, test, hints, retry=values is not None)
         if action is None:
             if values is not None:
                 raise kernel.Unsupported("could not establish the proposed range witness")
@@ -338,7 +421,15 @@ def refine(ground, hints=(), *, eager=False, focused=False):
                     args.append(False if key[0] == "Bool" else 0)
             return None, (args, [terms[i] for i in ground.fresh.values()])
         before = list(ground.claims)
+        if len(action) == 1:
+            body, scope = ground.claims[action[0]]
+            if scope:
+                failures[body] = failures.get(body, 0)+1
+                if failures[body] > MAX_COUNTEREXAMPLES:
+                    raise kernel.Unsupported("search limit reached for repeated nested range counterexamples")
         ground.instance(action)
+        if len(action) == 1 and match_fresh:
+            matches_at(ground, ground.fresh[action[0]], before, value)
         if eager:
             if len(action) > 1:
                 return None, None  # The first instances were not enough.

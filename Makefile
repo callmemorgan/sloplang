@@ -360,6 +360,7 @@ verified-library:
 
 verified-replay:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_encoder_fuzz lab.test_no_z3 \
 	    lab.test_certificates lab.test_slice_certificates lab.test_range_certificates lab.test_byte_certificates \
 	    lab.test_integer_kernel lab.test_local_witness lab.test_local_focus lab.test_proof_build \
 	    lab.test_linked_proof lab.test_linked_ranges lab.test_output_certificates lab.test_vector_certificates \

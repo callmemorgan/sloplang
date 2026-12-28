@@ -119,7 +119,8 @@ def next_instance(ground, expressions, model):
         truth = model.eval(expressions[i])
         return True if z3.is_true(truth) else False if z3.is_false(truth) else None
 
-    action = range_instances.choose(ground, value, lambda probe: useful(ground, expressions, model, probe))
+    test = range_instances.trials(ground, lambda probe: useful(ground, expressions, model, probe))
+    action = range_instances.choose(ground, value, test)
     if action is None:
         raise kernel.Unsupported("no further range instance found")
     return action

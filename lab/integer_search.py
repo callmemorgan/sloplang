@@ -501,32 +501,36 @@ def derive(rows, budget, *, trail=None, learned=None):
     """Fourier-Motzkin elimination with integer rounding and duplicate removal."""
     work = list(rows)
     steps = []
-    active = list(range(len(rows)))
-    lefts = {}  # each row without its constant, as a key. No row ever changes.
+    # Keep the index of live inequalities between projections. Only the
+    # rows mentioning the eliminated variable have to leave it. Rebuilding
+    # every column after each step was quadratic even on independent bounds.
+    best, columns, lefts = {}, {}, {}
+
+    def insert(i):
+        row = work[i]
+        budget.use(1+len(row))
+        key = tuple(sorted((k, v) for k, v in row.items() if k))
+        other = best.get(key)
+        if not key or other is not None and row.get(0, 0) <= work[other].get(0, 0):
+            return
+        best[key] = i
+        lefts[i] = key
+        for k, v in key:
+            side = columns.setdefault(k, ({}, {}))[v > 0]
+            if other is not None:
+                del side[other]
+            side[i] = None
+
+    for i in range(len(rows)):
+        insert(i)
     if learned is not None:
         extra = tighten(work, steps, budget)
-        active.extend(i for i in extra if i >= len(rows))
+        for i in extra:
+            if i >= len(rows):
+                insert(i)
         learned.extend(work[i] for i in extra)
-    while active:
-        budget.use(sum(1+len(work[i]) for i in active))
-        # Among equal left sides, keep only the tightest bound.
-        best = {}
-        for i in active:
-            key = lefts.get(i)
-            if key is None:
-                key = lefts[i] = tuple(sorted([item for item in work[i].items() if item[0]]))
-            if key and ((other := best.get(key)) is None or work[i].get(0, 0) > work[other].get(0, 0)):
-                best[key] = i
-        active = list(best.values())
-        columns = {}
-        for key, i in best.items():
-            for k, v in key:
-                if (column := columns.get(k)) is None:
-                    column = columns[k] = [], []
-                column[v > 0].append(i)
-        if not columns:
-            break
-
+    while columns:
+        budget.use(len(columns))
         def cost(k):
             lo, hi = columns[k]
             # Projecting a column with unit lower (or upper) bounds is exact.
@@ -547,8 +551,15 @@ def derive(rows, budget, *, trail=None, learned=None):
                 return None
             pairs = [(i, j) for i in low for j in high]
         if trail is not None:
-            trail.append((variable, [work[i] for i in low+high]))
-        active = [i for i in active if variable not in work[i]]
+            trail.append((variable, [work[i] for i in (*low, *high)]))
+        for i in (*low, *high):
+            key = lefts.pop(i)
+            del best[key]
+            for k, v in key:
+                column = columns[k]
+                del column[v > 0][i]
+                if not column[0] and not column[1]:
+                    del columns[k]
         for i, j in pairs:
             budget.use(1+len(work[i])+len(work[j]))
             row = kernel.eliminate(work[i], work[j], variable)
@@ -557,8 +568,8 @@ def derive(rows, budget, *, trail=None, learned=None):
             if len(work) >= kernel.MAX_ROWS:
                 return None
             steps.append((i, j, variable))
-            active.append(len(work))
             work.append(row)
+            insert(len(work)-1)
             if kernel.impossible(row):
                 return proof(rows, steps, len(work)-1)
     return None

@@ -302,13 +302,20 @@ class ProofQueries:
         self.reject(node, code, message, **extra)
 
     def in_parts(self, condition, node):
-        """Certify a range after a store as two questions. If either fails, ask the whole one instead."""
+        """Try all parts of a claim. If any fails, ask the whole question instead."""
         evidence = self.program.evidence
-        if evidence is None or not self.program.writable_slices or self.counts.used:
+        if evidence is None or self.counts.used:
             return False
         from . import instances, range_split
         from .focus_proof import Failure
-        questions = [*range_split.questions(self.ops, self.facts, condition)]
+        if self.program.writable_slices:
+            questions = range_split.questions(self.ops, self.facts, condition)
+        elif self.program.quantified and self.program.logic.endswith("NIA"):
+            questions = range_split.product_cases(self.ops, self.facts, condition)
+        elif self.program.quantified:
+            questions = range_split.together(self.ops, self.facts, condition)
+        else:
+            return False
         if not questions or not evidence.expects(self.fn, node, questions[0]):
             return False
         before = evidence.mark_split()
