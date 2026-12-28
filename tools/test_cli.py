@@ -538,8 +538,11 @@ exit 1
         self.env.update(PATH=f".::bin:{self.project}/bin:{self.project}", PYTHONPATH=".")
         data = json.loads(self.call("doctor", "--json"))
         self.assertEqual(set(data["tools"]), {"slopc", "slop-verify", "cc", "Python", "Z3", "zig"})
-        for name in ("cc", "zig"):
-            self.assertIsNone(data["tools"][name])
+        self.assertIsNone(data["tools"]["cc"])
+        # Only Slop's own virtual environment can provide Zig off PATH.
+        bundled = next((str(path) for path in sorted(ROOT.glob(".venv/lib/python3*/site-packages/ziglang/zig"))
+                        if path.is_file() and os.access(path, os.X_OK)), None)
+        self.assertEqual(data["tools"]["zig"], bundled)
         self.assertEqual(data["SLOP_CACHE_DIR"], str(self.store))
         self.assertFalse(self.store.exists())
         self.assertFalse((self.project / "ran").exists())

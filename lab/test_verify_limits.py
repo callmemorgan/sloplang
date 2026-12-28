@@ -58,7 +58,16 @@ class Limits(BundleCase):
         code = (f"import runpy, sys; sys.path.insert(0, {str(builds.ROOT)!r}); from tools import limits; "
                 f"limits.CLOCK = 1000; sys.argv = sys.argv[sys.argv.index({str(VERIFY)!r}):]; "
                 "runpy.run_path(sys.argv[0], run_name='__main__')")
-        self.patient = self.script("patient python", f"exec {shlex.quote(self.bare['PYTHON'])} -c {shlex.quote(code)} \"$@\"")
+        # Only change the verifier's clock. Forward the launcher's Python version probe unchanged.
+        self.patient = self.script("patient python", f"""
+for arg do
+    if [ "$arg" = {shlex.quote(str(VERIFY))} ]; then
+        set -- -c {shlex.quote(code)} "$@"
+        break
+    fi
+done
+exec {shlex.quote(self.bare['PYTHON'])} "$@"
+""")
 
     def gives_up(self, raw, limit, *args):
         """The answer has its own code and exit status, and it names the flag."""
