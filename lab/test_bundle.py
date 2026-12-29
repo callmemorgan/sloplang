@@ -1333,6 +1333,52 @@ pub fn erase(mut data:[u8])->Unit !{state}
         self.assertEqual(caught.exception.fields["code"], "stale_context")
         self.assertEqual(self.output.read_bytes(), b"last good library")
 
+    def binary_caller(self):
+        """A caller checkout that holds only its own source and the prebuilt component."""
+        folder = self.work / "binary-only"
+        folder.mkdir()
+        pair = folder / "decimal_pair.slop"
+        pair.write_text(example("decimal_pair"))
+        dep = self.work / "digit.wasm"
+        dep.write_bytes(self.dep.read_bytes())
+        return folder, pair, dep
+
+    def test_binary_only_component_builds_without_dep_sources(self):
+        self.certified(self.digit, "digit_value", output=self.dep, env=self.bare)
+        _folder, pair, dep = self.binary_caller()
+        self.assertFalse((_folder / "digit.slop").exists())
+        built = self.certified(pair, "parse_pair", flags=("--no-z3", "--component", dep), env=self.bare)
+        self.assertEqual(built["bundle"]["components"][0]["entry"], "digit")
+        shutil.rmtree(_folder)
+        shutil.rmtree(self.src)
+        report = self.report()
+        self.assertEqual([e["name"] for e in report["exports"]], ["parse_pair"])
+        self.assertEqual(report["components"][0]["used"], ["digit_value"])
+        engine([(str(self.output), ["parse_pair(52,50)===42", "parse_pair(52,58)===255"])])
+
+    def test_binary_only_component_rejects_tampered_or_unsigned_dependencies(self):
+        self.certified(self.digit, "digit_value", output=self.dep, env=self.bare)
+        _folder, pair, dep = self.binary_caller()
+        raw = dep.read_bytes()
+        dep.write_bytes(edit(raw, lambda d: d["certificate"]["questions"].pop()))
+        run = self.slop("wasm", pair, "--library", "parse_pair", "--no-z3", "--certified",
+                        "--component", dep, "--json", "-o", self.output, status=1, env=self.bare)
+        self.assertEqual(json.loads(run.stderr)["code"], "certificate_invalid", run.stderr)
+        dep.write_bytes(bundle.split(raw)[0])
+        run = self.slop("wasm", pair, "--library", "parse_pair", "--no-z3", "--certified",
+                        "--component", dep, "--json", "-o", self.output, status=1, env=self.bare)
+        self.assertEqual(json.loads(run.stderr)["code"], "bundle_missing", run.stderr)
+        self.assertEqual(self.output.read_bytes(), b"last good library")
+
+    def test_binary_only_staging_never_overrides_a_weaker_on_disk_contract(self):
+        self.certified(self.digit, "digit_value", output=self.dep, env=self.bare)
+        folder, pair, dep = self.binary_caller()
+        (folder / "digit.slop").write_text(example("digit").replace("out==c-48", "out<=9"))
+        run = self.slop("wasm", pair, "--library", "parse_pair", "--no-z3", "--certified",
+                        "--component", dep, "--json", "-o", self.output, status=1, env=self.bare)
+        self.assertEqual(json.loads(run.stderr)["code"], "component_source", run.stderr)
+        self.assertEqual(self.output.read_bytes(), b"last good library")
+
     def test_flags_cannot_silently_drop_a_component_or_its_proof(self):
         for flags in ((), ("--no-verify",), ("--certified", "--proof", "saved"), ("--certified", *self.args)):
             run = self.slop("wasm", self.pair, "--library", "parse_pair", *self.args, *flags, status=2)

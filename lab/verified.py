@@ -72,7 +72,9 @@ def check_destination(report, output):
             if os.path.samefile(library["certificate"]["path"], output):
                 raise Failure("certificate_output", "refusing to replace a module certificate", 2)
         for module in report["modules"]:
-            if os.path.samefile(module["path"], output):
+            # A binary-only component build can name a staged source that
+            # has no file in the caller's checkout. It cannot be the output.
+            if os.path.exists(module["path"]) and os.path.samefile(module["path"], output):
                 raise Failure("source_output", "refusing to replace a source file with an executable", 2)
 
 

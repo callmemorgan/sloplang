@@ -25,6 +25,7 @@ TARGET = "wasm32-wasi"
 MAX_SIZE = 12 * 1024 * 1024
 MAX_FILE = wasm_binary.MAX_SIZE + MAX_SIZE
 MAX_MODULES = 256
+MAX_PACKAGE_FILES = 4096
 MAX_NAME = 200
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 # Some systems open a device for these file names, whatever their extension.
@@ -36,22 +37,59 @@ def refuse(message, code="bundle_format"):
 
 
 @dataclass(frozen=True)
+class PackageFile:
+    package: str
+    path: str
+    source: bytes
+
+
+class Collected(tuple):
+    """Modules from collect(), with the locked package trees they came from."""
+
+    def __new__(cls, modules=(), packages=None, package_files=()):
+        self = super().__new__(cls, modules)
+        self.packages = packages
+        self.package_files = tuple(package_files)
+        return self
+
+
+@dataclass(frozen=True)
 class Module:
     path: str
     role: str
     source: bytes
+    package: str = ""
+    module_id: str = ""
 
     @property
     def file(self):
         """Give each role its own directory, so a project file can never stand in for std."""
         parts = self.path.split(".")
-        return Path(*(parts if self.role == "std" else ("project", *parts))).with_suffix(".slop")
+        if self.role == "std":
+            return Path(*parts).with_suffix(".slop")
+        if self.role == "package":
+            return Path("packages", self.package, *parts[1:]).with_suffix(".slop")
+        return Path("project", *parts).with_suffix(".slop")
+
+    def expected_id(self):
+        parts = self.path.split(".")
+        if self.role == "package":
+            return self.package + "/" + "/".join(parts[1:]) + ".slop"
+        return "/".join(parts) + ".slop"
 
     def plain(self):
         """Accept only import paths that name the same file on every system."""
-        if len(self.path) > MAX_NAME or self.role not in ("project", "std"):
+        if len(self.path) > MAX_NAME or self.role not in ("project", "std", "package"):
             return False
-        parts, standard = self.path.split("."), self.role == "std"
+        parts = self.path.split(".")
+        if self.role == "package":
+            if (not self.package or self.package == "std" or not NAME.fullmatch(self.package)
+                    or len(parts) < 2 or parts[0] != self.package):
+                return False
+            return all(NAME.fullmatch(part) and not DEVICE.fullmatch(part) for part in parts)
+        if self.package:
+            return False
+        standard = self.role == "std"
         # In a report, a project folder named Std would pass for the standard library.
         first = parts[0] if standard else parts[0].lower()
         return ((first == "std") == standard and len(parts) > standard and
@@ -66,6 +104,8 @@ class Bundle:
     component: bytes | None = None
     components: dict | None = None
     code_sha256: str | None = None
+    packages: dict | None = None
+    package_files: tuple = ()
 
     @property
     def format(self):
@@ -86,10 +126,73 @@ def binary(encoded):
     return data
 
 
+def package_digest(files):
+    """Hash a locked package tree the way the compiler frames it."""
+    result = sha256()
+    ordered = sorted(files, key=lambda row: tuple(part.encode() for part in row[0].split("/")))
+    for rel, source in ordered:
+        for value in (rel.encode(), source):
+            result.update(b"%d:" % len(value) + value)
+    return result.hexdigest()
+
+
+def valid_package_path(path):
+    if type(path) is not str or not path or len(path) > MAX_NAME * 2 or not path.endswith(".slop"):
+        return False
+    if path.startswith("/") or "\\" in path or "\0" in path:
+        return False
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def check_packages(packages, package_files, modules):
+    if type(packages) is not dict or not 0 < len(packages) <= MAX_MODULES:
+        refuse("expected a bounded table of locked packages", "bundle_packages")
+    for name, digest in packages.items():
+        if (type(name) is not str or name == "std" or not NAME.fullmatch(name)
+                or type(digest) is not str or not re.fullmatch("[0-9a-f]{64}", digest)):
+            refuse("expected package names with lowercase SHA-256 lock digests", "bundle_packages")
+    if type(package_files) is not list and type(package_files) is not tuple:
+        refuse("expected the locked package files", "bundle_packages")
+    if len(package_files) > MAX_PACKAGE_FILES:
+        refuse("too many locked package files", "bundle_limit")
+    seen = set()
+    by_package = {}
+    for row in package_files:
+        package = row.package if isinstance(row, PackageFile) else row["package"]
+        path = row.path if isinstance(row, PackageFile) else row["path"]
+        if package not in packages or not valid_package_path(path) or (package, path) in seen:
+            refuse("expected distinct package files inside their locked package", "bundle_packages")
+        seen.add((package, path))
+        by_package.setdefault(package, []).append(row)
+    for name, digest in packages.items():
+        files = [(row.path, row.source) if isinstance(row, PackageFile)
+                 else (row["path"], row["source"].encode()) for row in by_package.get(name, ())]
+        if package_digest(files) != digest:
+            refuse(f"the carried files of package {name} differ from its lock digest", "package_digest")
+    carried = {(row.package, row.path): row.source for row in package_files if isinstance(row, PackageFile)}
+    if not carried:
+        carried = {(row["package"], row["path"]): row["source"].encode() for row in package_files}
+    for module in modules:
+        if module.role == "project" and module.path.split(".")[0] in packages:
+            refuse("a project module shares a locked package name", "bundle_packages")
+        if module.role == "package":
+            if module.package not in packages:
+                refuse("a package module names an unlocked package", "bundle_packages")
+            rel = module.module_id[len(module.package) + 1:]
+            if carried.get((module.package, rel)) != module.source:
+                refuse(f"{module.path} differs from the carried package tree", "bundle_packages")
+
+
 def check_names(modules):
     """Every module needs a file of its own, even where names ignore case."""
     if any(not module.plain() for module in modules):
         refuse("expected plain import paths, with std reserved for the standard library", "bundle_names")
+    for module in modules:
+        if module.module_id and module.module_id != module.expected_id():
+            refuse("a module identity differs from its import path", "bundle_names")
+    if len({module.module_id for module in modules if module.module_id}) != sum(
+            1 for module in modules if module.module_id):
+        refuse("two modules share a module identity", "bundle_names")
     files = [module.file for module in modules]
     if len(set(files)) != len(files):
         refuse("two modules share an import path", "bundle_names")
@@ -133,6 +236,10 @@ def decode(data):
         refuse(f"expected evidence in the {FORMAT}, {COMPOSITION} or {GRAPH} format", "bundle_version")
     fields = {"certificate", "entry", "exports", "format", "modules", "target"}
     component = components = None
+    packages = package_files = None
+    if "packages" in doc:
+        fields.update(("packages", "package_files"))
+        packages = doc["packages"]
     if doc["format"] == COMPOSITION:
         fields.add("component")
         component = binary(doc.get("component"))
@@ -151,26 +258,68 @@ def decode(data):
         refuse("expected a bounded list of modules")
     modules = []
     for row in rows:
-        if (type(row) is not dict or set(row) != {"path", "role", "source"} or
-                any(type(value) is not str for value in row.values())):
+        if (type(row) is not dict or not {"path", "role", "source"} <= set(row) <= {"path", "role", "source", "package", "id"}
+                or any(type(value) is not str for value in row.values())):
             refuse("expected a path, a role and a source for each module")
+        if (row["role"] == "package") != ("package" in row):
+            refuse("expected a package name for each package module")
         try:
-            modules.append(Module(row["path"], row["role"], row["source"].encode()))
+            modules.append(Module(row["path"], row["role"], row["source"].encode(),
+                                  row.get("package", ""), row.get("id", "")))
         except UnicodeEncodeError as exc:
             raise Failure("bundle_format", "a carried source is not valid UTF-8") from exc
     check_names(modules)
+    if packages is not None:
+        if any(not module.module_id for module in modules):
+            refuse("expected a module identity for each carried module", "bundle_packages")
+        raw_files = doc["package_files"]
+        if type(raw_files) is not list:
+            refuse("expected the locked package files", "bundle_packages")
+        package_files = []
+        for row in raw_files:
+            if (type(row) is not dict or set(row) != {"package", "path", "source"}
+                    or any(type(value) is not str for value in row.values())):
+                refuse("expected a package, a path and a source for each package file", "bundle_packages")
+            try:
+                package_files.append(PackageFile(row["package"], row["path"], row["source"].encode()))
+            except UnicodeEncodeError as exc:
+                raise Failure("bundle_format", "a carried package source is not valid UTF-8") from exc
+        check_packages(packages, package_files, modules)
+        package_files = tuple(package_files)
+    else:
+        package_files = ()
+        if any(module.role == "package" for module in modules):
+            refuse("a package module needs its lock digests", "bundle_packages")
     if modules[0].role != "project" or doc["entry"] != modules[0].path:
         refuse("the entry has to be the first project module")
     return Bundle(tuple(names), tuple(modules), certificates.packed(doc["certificate"]) + b"\n",
-                  component, components, doc.get("code_sha256"))
+                  component, components, doc.get("code_sha256"), packages, package_files)
 
 
-def document(exports, modules, certificate, *, component=None, components=None, code_sha256=None):
+def module_row(module):
+    row = {"path": module.path, "role": module.role, "source": module.source.decode()}
+    if module.role == "package":
+        row["package"] = module.package
+    if module.module_id:
+        row["id"] = module.module_id
+    return row
+
+
+def document(exports, modules, certificate, *, component=None, components=None, code_sha256=None,
+             packages=None, package_files=None):
+    if packages is None:
+        packages = getattr(modules, "packages", None)
+    if package_files is None:
+        package_files = getattr(modules, "package_files", ())
     result = {
         "format": FORMAT,
         "target": TARGET, "entry": modules[0].path, "exports": list(exports),
-        "modules": [{"path": m.path, "role": m.role, "source": m.source.decode()} for m in modules],
+        "modules": [module_row(m) for m in modules],
         "certificate": certificate}
+    if packages is not None:
+        result.update(packages=dict(packages), package_files=[
+            {"package": row.package, "path": row.path, "source": row.source.decode()}
+            for row in package_files])
     if components is not None:
         result.update(format=GRAPH, components=components, code_sha256=code_sha256)
     elif component is not None:
@@ -222,9 +371,14 @@ class Library:
     def record(self):
         # One copy of each source in the outer bundle. A node needs only
         # the module paths in its own compiler's order.
-        return {"code": b64encode(self.code).decode(), "exports": list(self.carried.exports),
-                "modules": [m.path for m in self.carried.modules],
-                "certificate": certificates.parse(self.carried.certificate)}
+        row = {"code": b64encode(self.code).decode(), "exports": list(self.carried.exports),
+               "modules": [m.path for m in self.carried.modules],
+               "certificate": certificates.parse(self.carried.certificate)}
+        if self.carried.packages is not None:
+            row.update(packages=dict(self.carried.packages), package_files=[
+                {"package": f.package, "path": f.path, "source": f.source.decode()}
+                for f in self.carried.package_files])
+        return row
 
 
 def library(raw):
@@ -271,13 +425,22 @@ def restore(key, row, sources, direct, below, table, leaves):
     if len(code) > wasm_binary.MAX_SIZE:
         refuse("module exceeds the code proof size limit", "code_format")
 
+    packages = row.get("packages")
+    package_files = ()
+    if packages is not None:
+        raw_files = row.get("package_files")
+        if type(raw_files) is not list:
+            refuse("expected the locked package files of a component", "bundle_packages")
+        package_files = tuple(PackageFile(f["package"], f["path"], f["source"].encode())
+                              for f in raw_files)
+        check_packages(packages, package_files, modules)
     # One leaf uses the original two-library representation. Larger
     # compositions contain a flat table of precisely the reachable nodes.
     leaf = leaves[direct[0]] if len(below) == 1 else None
     components = {k: table[k] for k in below} if len(below) > 1 else None
     digest = sha256(code).hexdigest() if components else None
     doc = document(row["exports"], modules, row["certificate"], component=leaf, components=components,
-                   code_sha256=digest)
+                   code_sha256=digest, packages=packages, package_files=package_files)
     encoded = certificates.packed(doc)
     if len(encoded) > MAX_SIZE:
         refuse("the evidence exceeds the size limit", "bundle_limit")
@@ -287,7 +450,7 @@ def restore(key, row, sources, direct, below, table, leaves):
     if not direct:
         leaves[key] = data
     child = Bundle(tuple(row["exports"]), modules, certificates.packed(row["certificate"]) + b"\n",
-                   leaf, components, digest)
+                   leaf, components, digest, packages, package_files)
     return Library(code, child, len(data), direct)
 
 
@@ -317,7 +480,8 @@ def graph(raw):
             if key not in table:
                 refuse("a required certified component is missing", "component_digest")
             row = table[key]
-            if type(row) is not dict or set(row) != {"code", "modules", "exports", "certificate"}:
+            if (type(row) is not dict or not {"code", "modules", "exports", "certificate"} <= set(row)
+                    <= {"code", "modules", "exports", "certificate", "packages", "package_files"}):
                 refuse("expected the code, modules, exports and certificate of a component")
             visiting.add(key)
             direct = links(row["certificate"])
@@ -338,27 +502,145 @@ def graph(raw):
     return nodes
 
 
+def parse_manifest(text):
+    """Read slop.packages rows as (name, directory, digest), ignoring blanks and comments."""
+    rows = []
+    for line in text.splitlines():
+        stripped = line.strip(" \t")
+        if not stripped or stripped.startswith("#"):
+            continue
+        fields = stripped.split()
+        if len(fields) != 3:
+            refuse("expected NAME DIRECTORY SHA256 in slop.packages", "bundle_packages")
+        rows.append(tuple(fields))
+    return rows
+
+
+def package_dirs(root, packages):
+    """Locate each locked package from the project manifest, without following links."""
+    manifest = Path(root) / "slop.packages"
+    if manifest.is_symlink() or not manifest.is_file():
+        refuse("expected a regular slop.packages manifest for the locked packages", "bundle_packages")
+    try:
+        rows = parse_manifest(manifest.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Failure("bundle_packages", "cannot read slop.packages", 2) from exc
+    declared = {name: (directory, digest) for name, directory, digest in rows}
+    if len(declared) != len(rows) or set(declared) != set(packages):
+        refuse("the locked packages differ from slop.packages", "bundle_packages")
+    result = {}
+    for name, digest in packages.items():
+        directory, locked = declared[name]
+        if locked != digest:
+            refuse(f"the lock for package {name} differs from slop.packages", "bundle_packages")
+        sibling = directory.startswith("../")
+        body = directory[3:] if sibling else directory
+        parts = body.split("/")
+        if not body or any(part in ("", ".", "..") or "\\" in part for part in parts):
+            refuse(f"expected a relative directory for package {name} in slop.packages", "bundle_packages")
+        base = Path(root).parent if sibling else Path(root)
+        target = base.joinpath(*parts)
+        if target.is_symlink() or not target.is_dir():
+            refuse(f"expected a package directory without symlinks for {name}", "bundle_packages")
+        result[name] = target.resolve()
+    return result
+
+
+def scan_package(name, directory):
+    """Carry every .slop file of a locked tree, refusing links and escapes."""
+    directory = Path(directory)
+    if directory.is_symlink():
+        refuse(f"expected a package directory without symlinks for {name}", "bundle_packages")
+    files = []
+    for current, dirs, names in directory.walk():
+        for entry in dirs:
+            if (current / entry).is_symlink():
+                refuse(f"found a symlinked directory in package {name}", "bundle_packages")
+        for filename in names:
+            if not filename.endswith(".slop"):
+                continue
+            path = current / filename
+            rel = path.relative_to(directory).as_posix()
+            if path.is_symlink() or not path.is_file():
+                refuse(f"expected regular package sources in {name} at {rel}", "bundle_packages")
+            files.append(PackageFile(name, rel, path.read_bytes()))
+    files.sort(key=lambda row: tuple(part.encode() for part in row.path.split("/")))
+    if len(files) > MAX_PACKAGE_FILES:
+        refuse("too many locked package files", "bundle_limit")
+    return files
+
+
 def collect(program, root, std_root):
     """Name each checked module as an import would. The compiler has resolved every path."""
-    # The bundle has no package identities, even for packages under root.
-    if "packages" in program.data:
-        refuse("certified bundles do not yet support imports from slop.packages", "bundle_packages")
     root, std_root = Path(root).resolve(), Path(std_root).resolve()
+    packages = program.data.get("packages")
+    if not packages:
+        modules = []
+        for path, source in zip(map(Path, program.paths), program.sources, strict=True):
+            # The entry is a project module even when it belongs to the standard library.
+            standard = bool(modules) and path.is_relative_to(std_root)
+            parts = path.with_suffix("").relative_to(std_root if standard else root).parts
+            name = ".".join(("std", *parts) if standard else parts)
+            module = Module(name, "std" if standard else "project", source)
+            if path.suffix != ".slop" or any("." in part for part in parts) or not module.plain():
+                raise Failure("bundle_names", f"cannot carry {path}. Import paths use letters, digits and "
+                              "underscores, and only the standard library starts with std", 2)
+            modules.append(module)
+        return Collected(modules)
+    if type(packages) is not dict:
+        refuse("expected locked package digests", "bundle_packages")
+    ids = [row.get("id") if type(row) is dict else None for row in program.data.get("modules", ())]
+    if len(ids) != len(program.paths) or any(type(module_id) is not str for module_id in ids):
+        refuse("expected a canonical module identity for each module", "bundle_packages")
+    try:
+        directories = package_dirs(root, packages)
+    except Failure:
+        if not getattr(program, "bundle_package_files", ()):
+            raise
+        directories = {}
     modules = []
-    for path, source in zip(map(Path, program.paths), program.sources, strict=True):
+    for (path, source), module_id in zip(zip(map(Path, program.paths), program.sources, strict=True), ids):
+        if not module_id.endswith(".slop") or "\\" in module_id or "\0" in module_id:
+            refuse(f"cannot carry module identity {module_id}", "bundle_packages")
+        stem = module_id[:-len(".slop")]
+        parts = stem.split("/")
+        if parts[0] == "std" and len(parts) > 1:
+            role, package, name = "std", "", ".".join(parts)
+        elif parts[0] in packages:
+            role, package = "package", parts[0]
+            name = ".".join(parts)
+        elif stem.startswith("./") or parts[0] == "std":
+            raise Failure("bundle_names", f"cannot carry {path}. Import paths use letters, digits and "
+                          "underscores, and only the standard library starts with std", 2)
+        else:
+            role, package, name = "project", "", ".".join(parts)
+        module = Module(name, role, source, package, module_id)
         # The entry is a project module even when it belongs to the standard library.
-        standard = bool(modules) and path.is_relative_to(std_root)
-        parts = path.with_suffix("").relative_to(std_root if standard else root).parts
-        name = ".".join(("std", *parts) if standard else parts)
-        module = Module(name, "std" if standard else "project", source)
-        if path.suffix != ".slop" or any("." in part for part in parts) or not module.plain():
+        if not modules and role != "project":
+            role = "project"
+            module = Module(".".join(parts), "project", source, "", module_id)
+            if module.module_id != module.expected_id():
+                refuse("the entry module identity differs from its import path", "bundle_packages")
+        if not module.plain() or module.module_id != module.expected_id():
             raise Failure("bundle_names", f"cannot carry {path}. Import paths use letters, digits and "
                           "underscores, and only the standard library starts with std", 2)
         modules.append(module)
-    return modules
+    if modules[0].role != "project":
+        refuse("the entry has to be the first project module", "bundle_packages")
+    package_files = []
+    stashed = getattr(program, "bundle_package_files", ())
+    for name in sorted(packages):
+        if name in directories:
+            package_files.extend(scan_package(name, directories[name]))
+        else:
+            # A binary-only component build stages its locked trees in
+            # memory. Their digests are checked just below.
+            package_files.extend(row for row in stashed if row.package == name)
+    check_packages(packages, package_files, modules)
+    return Collected(modules, packages=dict(packages), package_files=tuple(package_files))
 
 
-def unpack(modules, work):
+def unpack(modules, work, packages=None, package_files=()):
     """Create every file once in a new private directory. The names have passed check_names."""
     for role in ("project", "std"):
         (work/role).mkdir()
@@ -367,3 +649,17 @@ def unpack(modules, work):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as stream:
             stream.write(module.source)
+    if packages is not None:
+        for row in package_files:
+            path = work / "packages" / row.package / Path(row.path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                # The imported copy was already written from the same bytes.
+                if path.read_bytes() != row.source:
+                    refuse("a package module differs from the carried package tree", "bundle_packages")
+                continue
+            with path.open("xb") as stream:
+                stream.write(row.source)
+        manifest = "".join(f"{name} ../packages/{name} {packages[name]}\n" for name in sorted(packages))
+        with (work / "project" / "slop.packages").open("xb") as stream:
+            stream.write(manifest.encode())

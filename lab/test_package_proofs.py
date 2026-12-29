@@ -83,25 +83,125 @@ fn main()->usize !{}
             self.assertEqual(json.loads(result.stderr)["code"], "package_digest")
             self.assertEqual(exe.read_bytes(), previous)
 
-    def test_certified_wasm_rejects_sibling_and_vendored_packages(self):
-        (self.b / "pkg").rename(self.b / "proj/vendor")
-        (self.b / "proj/slop.packages").write_text(f"math vendor {self.digest}\n")
-        output = self.work / "answer.wasm"
-        env = dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable)
-        for checkout in (self.a, self.b):
-            with self.subTest(checkout=checkout):
-                source = checkout / "proj/answer.slop"
-                source.write_text("""use math.calc.{add_one}
+    def build_wasm(self, checkout, output):
+        source = checkout / "proj/answer.slop"
+        source.write_text("""use math.calc.{add_one}
 pub fn answer()->u8 !{} ensures out==42 = add_one(41)
 """)
-                cmd = [ROOT / "slop", "wasm", source, "--library", "answer", "--certified", "--no-z3",
-                       "--json", "-o", output]
-                result = subprocess.run(cmd, env=env, capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                issue = json.loads(result.stderr)
-                self.assertEqual(issue["code"], "bundle_packages", issue)
-                self.assertIn("slop.packages", issue["message"])
-                self.assertFalse(output.exists())
+        env = dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable)
+        cmd = [ROOT / "slop", "wasm", source, "--library", "answer", "--certified", "--no-z3",
+               "--json", "-o", output]
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def verify_wasm(self, path, code=None):
+        env = dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable)
+        result = subprocess.run([ROOT / "slop", "verify", "--json", path],
+                                env=env, capture_output=True, timeout=120, cwd=path.parent)
+        if code is None:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stderr)["code"], code, result.stderr)
+
+    def test_certified_wasm_supports_sibling_and_vendored_packages_offline(self):
+        (self.b / "pkg").rename(self.b / "proj/vendor")
+        (self.b / "proj/slop.packages").write_text(f"math vendor {self.digest}\n")
+        for checkout in (self.a, self.b):
+            with self.subTest(checkout=checkout):
+                output = self.work / f"answer-{checkout.parent.name}-{checkout.name}.wasm"
+                self.build_wasm(checkout, output)
+                from lab import bundle as bundle_module
+                _code, carried = bundle_module.library(output.read_bytes())
+                self.assertEqual(carried.packages, {"math": self.digest})
+                self.assertEqual({row.path for row in carried.package_files},
+                                 {"calc.slop", "spare.slop"})
+                self.assertEqual({m.module_id for m in carried.modules},
+                                 {"answer.slop", "math/calc.slop"})
+                isolated = self.work / "isolated"
+                isolated.mkdir(exist_ok=True)
+                moved = isolated / output.name
+                moved.write_bytes(output.read_bytes())
+                report = self.verify_wasm(moved)
+                self.assertEqual(report["packages"], {"math": self.digest})
+                self.assertEqual([m["path"] for m in report["modules"] if m["role"] == "package"],
+                                 ["math.calc"])
+
+    def test_certified_wasm_package_tampering_is_refused(self):
+        from lab import bundle as bundle_module
+        from lab import certificates as certificates_module
+        output = self.work / "answer.wasm"
+        self.build_wasm(self.a, output)
+        raw = output.read_bytes()
+        code, document = bundle_module.split(raw)
+
+        def edited(change):
+            doc = json.loads(document)
+            change(doc)
+            return bundle_module.attach(code, certificates_module.packed(doc))
+
+        def refuse(data, code_expected):
+            path = self.work / "forged.wasm"
+            path.write_bytes(data)
+            self.verify_wasm(path, code_expected)
+
+        # An unused package file is covered by the lock digest too.
+        refuse(edited(lambda d: d["package_files"][1].update(
+            source=d["package_files"][1]["source"] + " ")), "package_digest")
+        refuse(edited(lambda d: d.update(packages={"math": "0" * 64})), "package_digest")
+        refuse(edited(lambda d: d["package_files"][0].update(path="../evil.slop")), "bundle_packages")
+        refuse(edited(lambda d: d["modules"][1].update(
+            source=d["modules"][1]["source"].replace("n+1", "n+2"))), "bundle_packages")
+        refuse(edited(lambda d: d["certificate"]["questions"].pop()), "certificate_invalid")
+
+    def test_binary_only_component_from_a_package_builds_without_sources(self):
+        dep = self.work / "dep.wasm"
+        self.build_wasm(self.a, dep)
+        folder = self.work / "caller"
+        folder.mkdir()
+        caller = folder / "caller.slop"
+        caller.write_text("""use answer.{answer}
+pub fn caller()->u8 !{} ensures out==42 = answer()
+""")
+        output = self.work / "caller.wasm"
+        env = dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable)
+        cmd = [ROOT / "slop", "wasm", caller, "--library", "caller", "--certified", "--no-z3",
+               "--component", dep, "--json", "-o", output]
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((folder / "answer.slop").exists())
+        self.assertFalse((folder / "slop.packages").exists())
+        isolated = self.work / "caller-isolated"
+        isolated.mkdir()
+        moved = isolated / "caller.wasm"
+        moved.write_bytes(output.read_bytes())
+        report = self.verify_wasm(moved)
+        self.assertEqual(report["components"][0]["used"], ["answer"])
+        self.assertEqual(report["dependency"]["packages"], {"math": self.digest})
+
+    def test_certified_wasm_build_refuses_symlinked_or_mislocked_packages(self):
+        env = dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable)
+        source = self.a / "proj/answer.slop"
+        source.write_text("""use math.calc.{add_one}
+pub fn answer()->u8 !{} ensures out==42 = add_one(41)
+""")
+        output = self.work / "answer.wasm"
+        cmd = [ROOT / "slop", "wasm", source, "--library", "answer", "--certified", "--no-z3",
+               "--json", "-o", output]
+        spare = self.a / "pkg/spare.slop"
+        saved = spare.rename(self.work / "spare-original")
+        spare.symlink_to(saved)
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(output.exists())
+        spare.unlink()
+        saved.rename(spare)
+        self.lock.write_text(f"math ../pkg {'0' * 64}\n")
+        result = subprocess.run(cmd, env=env, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stderr)["code"], "package_digest")
+        self.assertFalse(output.exists())
 
     def test_one_byte_change_blocks_build_and_replay_even_after_relocking(self):
         self.check(self.a, output=self.proof)

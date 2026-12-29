@@ -262,7 +262,8 @@ def check_nodes(nodes, compiler, *, folder=None, expected=None):
         dependencies = {key: checked[key] for key in node.dependencies}
         wanted = expected if digest == root else None
         spec, report = check_library(node, digest, dependencies, compiler, wanted, folder, root=digest == root)
-        checked[digest] = contract_components.Component(spec, report)
+        checked[digest] = contract_components.Component(
+            spec, report, node.carried.modules, node.carried.packages, node.carried.package_files)
     return checked
 
 
@@ -299,7 +300,7 @@ def check_library(node, digest, dependencies, compiler, expected, folder, *, roo
         if expected is not None:
             labels[str(expected.absolute())] = str(expected)
         try:
-            bundle.unpack(carried.modules, work)
+            bundle.unpack(carried.modules, work, carried.packages, carried.package_files)
             command = verified.command_for(compiler, ROOT, work/entry.file, work/"project", work/"std",
                                            bundle.TARGET, subject=carried.exports[0])
             if dependencies:
@@ -332,6 +333,8 @@ def check_library(node, digest, dependencies, compiler, expected, folder, *, roo
     chosen = (f"The contracts in {wanted['file']} say what you want." if wanted else
               "The contracts above are the ones you want. Names and comments prove nothing.")
     modules = [{"path": m.path, "role": m.role, "sha256": sha256(m.source).hexdigest(),
+                **({"package": m.package} if m.role == "package" else {}),
+                **({"id": m.module_id} if m.module_id else {}),
                 **({"local_copy": local_copy(m)} if m.role == "std" else {})} for m in carried.modules]
     warnings = [f"{m['path']} is {LOCAL[m['local_copy']]}. Names from it may not mean what you expect."
                 for m in modules if m.get("local_copy", "same") != "same"]
@@ -348,6 +351,7 @@ def check_library(node, digest, dependencies, compiler, expected, folder, *, roo
         "executable_sha256": digest, "bytes": node.size, "entry": entry.path,
         "exports": exports, "definitions": definitions, "notes": notes(program, symbols),
         "modules": modules, "certificate": certificate,
+        **({} if carried.packages is None else {"packages": dict(carried.packages)}),
         "executable_proof": proof, **({} if wanted is None else {"expected": wanted}),
         "checked": [
             f"The {subject} sources meet their contracts. The carried proof answers "
@@ -442,6 +446,9 @@ def describe(report):
     if used:
         lines += ["", "How to read the contracts", *(f"  {text}" for text in NOTES.values() if text in used)]
     lines += ["", "Sources in the file", *(f"  {name}" for name in names.values())]
+    if "packages" in report:
+        lines += ["", "Locked packages in the file",
+                  *(f"  {name}  sha256 {digest}" for name, digest in sorted(report["packages"].items()))]
     for heading in ("checked", "assumed"):
         lines += ["", {"checked": "Checked on this computer", "assumed": "Still assumed"}[heading]]
         lines.extend(f"  {text}" for text in report[heading])
