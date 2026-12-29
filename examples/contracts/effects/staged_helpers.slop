@@ -1,0 +1,30 @@
+use std.fs.{NewFile,CreateError,create_new,write_chunk,finish_new,cancel_new}
+use std.io.{FileError}
+
+fn begin(path:Bytes)->Result[NewFile,FileError] = create_new(path)
+
+fn append(in file:NewFile,part:Bytes)->Result[Unit,FileError] =
+  write_chunk(file,part)
+
+fn discard(file:NewFile)->usize =
+  match cancel_new(file) { Ok=>1, Err(e)=>1 }
+
+fn publish(file:NewFile)->usize = match finish_new(file) {
+  Ok=>0,
+  Err(reason)=>match reason { NotCreated(e)=>1, CreationUnknown(e)=>2 }
+}
+
+fn main()->usize
+  ensures (out==0 && published("note.txt","hello\n")) ||
+          (out==1 && unpublished("note.txt")) ||
+          (out==2 && (unpublished("note.txt") || published("note.txt","hello\n")))
+= match begin("note.txt") {
+  Err(e)=>1,
+  Ok(file)=>match append(file,"hel") {
+    Err(e)=>discard(file),
+    Ok=>match append(file,"lo\n") {
+      Err(e)=>discard(file),
+      Ok=>publish(file)
+    }
+  }
+}

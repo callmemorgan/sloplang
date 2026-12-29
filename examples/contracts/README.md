@@ -982,7 +982,13 @@ The [staged example](effects/staged.slop) finishes or cancels every file, and fa
 
 The [worker example](effects/workers.slop) submits two batches. Only `Confirmed(Value(n))` contributes to a successful total. `Uncertain(Some(answer))` can carry a value even when its acknowledgement was lost, and any failed or missing reply must reach the caller as a failure.
 
-The current native profile keeps staging inside the creating function and checks one named pure handler and one fold borrowing a fresh team from `main`. It supports straight-line batches and fixed loops of one to eight iterations, and these builds keep the C runtime checks. The verifier checks application contracts against source-pinned models of the library and runtime. It does not verify the operating system.
+The [file helpers](effects/staged_helpers.slop) return an open file to the caller as `Result[NewFile,FileError]`. Each call to `append` borrows the file with `in file:NewFile`, and the owner later passes it to `publish` or `discard`. The checker tracks the path, the written bytes in order, and the first write error across these calls. This helper profile allows one shared file per call, no mutable parameters, and no loops or recursion in the helpers.
+
+The [streaming fold](effects/worker_stream.slop) sends one row per input byte and waits for its receipt before submitting the next batch. Running `printf 'Hello, Slop!' | ./slop run examples/contracts/effects/worker_stream.slop --no-z3` prints `12`. Empty input gives `0` after a successful launch. The loop invariant `total==i` states the count before each iteration, and Slop also checks that each step adds the confirmed value exactly once—even when every reply carries the same value.
+
+The native worker profile checks one named pure handler and one fold that borrows a fresh team from `main`. It supports straight-line batches, a single range loop that sends and waits, or separate submission and receipt loops. For symbolic ranges, the checker tracks one batch per index and one running total. Separate loops must submit equal-sized batches and wait for the exact same number of receipts. A failed launch or fold must leave stdout empty and return a status whose low byte is nonzero.
+
+These builds keep the C runtime checks enabled. Slop checks application contracts against source-pinned models of the library and runtime, and does not verify the operating system.
 
 ---
 

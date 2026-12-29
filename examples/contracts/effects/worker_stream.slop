@@ -1,0 +1,52 @@
+use std.workers.{Team,Job,Answer,Row,ReserveError,Submission,Event,Outcome,
+                 start,reserve,push,send,wait,size}
+
+fn count(job:Job)->Answer !{}
+  ensures match out { Value(n)=>n==job_size(job), Failed(e)=>false }
+= Value(size(job))
+
+fn fold(in team:Team,in src:[u8])->Result[usize,ReserveError]
+  ensures match out { Ok(n)=>n==src.len, Err(e)=>true }
+= {
+  let mut total=0
+  for i in 0..src.len
+    invariant total==i {
+    let mut batch=reserve(team)?
+    let mut accepted=false
+    push(mut batch,Row(0,widen(src[i])),mut accepted)
+    if !accepted { return Err(Full) }
+    let mut submission=Empty
+    send(mut batch,mut submission)
+    match submission {
+      Sent(id)=>(),
+      Empty | Expired | SequenceFull=>{ return Err(Closed) }
+    }
+    match wait(team) {
+      Next(r)=>match r.outcome {
+        Confirmed(a)=>match a {
+          Value(n)=>{ total=total+n },
+          Failed(e)=>{ return Err(Closed) }
+        },
+        Uncertain(reply)=>{ return Err(Closed) }
+      },
+      Idle | Waiting | Stopped=>{ return Err(Closed) }
+    }
+  }
+  Ok(total)
+}
+
+fn main(in src:[u8])->usize
+  ensures (out==0 && stdout==concat(decimal(src.len),"\n")) || (out==1 && stdout=="")
+= {
+  let result:Result[usize,ReserveError]=match start(1,1,count) {
+    Err(e)=>Err(Closed),
+    Ok(team)=>fold(team,src)
+  }
+  match result {
+    Err(e)=>1,
+    Ok(n)=>{
+      print_num(n)
+      0
+    }
+  }
+}

@@ -80,12 +80,39 @@ class Files:
     def __init__(self, check):
         self.check = check
         self.stages = {}
+        self.borrowed = set()
         self.events = []
+
+    def enter(self, fn, env, site, *, caller=None, path=None):
+        c = self.check
+        for param, ty, mode in fn.params:
+            if ty != c.program.new_file:
+                continue
+            handle = env[param]
+            if caller is None:
+                # Prove the helper independently, even if all its current
+                # callers supply clean files or the same literal prefix.
+                error = c.fresh("usize", site)
+                c.add(error < 2**31)
+                stage = Stage(handle, site, c.fresh("Bytes", site), c.ops.BoolVal(True), error, c.trace(site))
+            else:
+                stage = caller.open(handle, path, site)
+                if mode == "values":
+                    # Transfer only on paths that actually reach the call.
+                    stage.live = c.ops.And(stage.live, c.ops.Not(path))
+                    stage = replace(stage, live=path, site=fn.node)
+            self.stages[id(handle)] = stage
+            if mode == "shared":
+                self.borrowed.add(id(handle))
 
     def abstract(self, fn, env, site):
         # Allocate a slot for each possible operation, including those
         # behind a guard. Absent slots model paths that bypass the call.
         c = self.check
+        if site is fn.node:
+            self.enter(fn, env, site)
+        elif fn.symbol in c.program.file_helpers:
+            return  # invoke constructs the concrete, guarded events below.
         if not any(n.kind == "call" and n.args[0].text in PREDICATES
                    for clause in fn.post for n in preorder(clause)):
             return
@@ -98,15 +125,48 @@ class Files:
         env["#files"] = [(kind, c.fresh("Bool", site), c.fresh("Bytes", site), c.trace(site)) for kind in kinds]
 
     def invoke(self, target, after, path, node):
-        # A callee without a file clause still has arbitrary effects. Never
-        # turn a missing promise into a promise of silence.
         c = self.check
+        if target.symbol in c.program.file_helpers:
+            return self.replay(target, after, path, node)
+        # An abstract callee without a file clause still has arbitrary
+        # effects. Never turn a missing promise into a promise of silence.
         for i, kind in enumerate(c.program.file_slots.get(target.symbol, ())):
             if "#files" in after:
                 _, present, name, data = after["#files"][i]
             else:
                 present, name, data = c.fresh("Bool", node), c.fresh("Bytes", node), c.trace(node)
             self.events.append((kind, c.ops.And(path, present), name, data))
+
+    def replay(self, fn, after, path, node):
+        """Evaluate the checked helper in a new lexical frame in this proof."""
+        from .contracts import merge
+        c = self.check
+        local = Files(c)
+        local.enter(fn, after, node, caller=self, path=path)
+        actual = {name: after[name] for name, _, _ in fn.params}
+        # Keep the caller's solver, evidence, fresh-name supply and proof
+        # budget. A return or ? here leaves just this activation.
+        frame = dict(fn=fn, scope=fn, initial=actual, live=path, default=after.get("out"),
+                     files=local, streams=c.program.output.used[fn.symbol], returns=[], calls=[],
+                     locals={}, ghosts={}, heads=[], jumps=[], ranged=set())
+        saved = {key: getattr(c, key) for key in frame}
+        c.__dict__.update(frame)
+        try:
+            env = {**actual, **{name: c.literal(b"") for name in c.streams}}
+            result = c.body(fn.body, env, path, fn.result != "Unit")
+            changes = c.outputs(env, result)
+            exits = c.live
+            for taken, change in c.returns:
+                changes = merge(c.ops, taken, change, changes)
+                exits = c.ops.Or(exits, taken)
+            after.update(changes)
+            returned = local.finish(after, exits)
+        finally:
+            c.__dict__.update(saved)
+        self.events.extend(local.events)
+        if returned is not None:
+            returned.site = node
+            self.stages[id(returned.handle)] = returned
 
     def predicate(self, node, env, evaluate):
         c, args = self.check, node.args
@@ -125,10 +185,63 @@ class Files:
 
     def finish(self, after, exits):
         c = self.check
-        for stage in self.stages.values():
+        after["#files"] = self.events
+        owners = []
+        for key, stage in self.stages.items():
+            if key in self.borrowed:
+                c.prove(c.ops.Implies(exits, stage.live), c.fn.body, "closed_file",
+                        "a borrowed file must remain open")
+            else:
+                owners.append(stage)
+        if c.fn.symbol in c.program.file_returns:
+            return self.transfer(owners, after, exits)
+        for stage in owners:
             c.prove(c.ops.Not(c.ops.And(exits, stage.live)), stage.site, "unclosed_file",
                     "finish or cancel the staged file on every path")
-        after["#files"] = self.events
+        if ((c.fn.symbol == "main" or c.fn.public) and c.fn.result == "usize" and
+                any(n.kind == "call" and n.args[0].text == "unpublished"
+                    for clause in c.fn.post for n in preorder(clause))):
+            # A published branch can constrain out while a disjunction
+            # with unpublished(path) admits every status on cancellation.
+            # Hold the actual events fixed on *each* returning path.
+            ops = c.ops
+            status = ops.Int("file_status")
+            changed = {**after, "out": status}
+            promises = ops.And(*(c.predicate(rule, changed, c.initial) for rule in c.fn.post))
+            valid = ops.And(0 <= status, status <= c.program.bounds["usize"][1])
+            arbitrary = ops.ForAll(status, ops.Implies(valid, promises))
+            c.prove(ops.Implies(exits, ops.Not(arbitrary)), c.fn.body, "vacuous_postcondition",
+                    "the contract does not constrain out on every file outcome", output="out")
+
+    def transfer(self, owners, after, exits):
+        # Opaque payloads lose Python identity when two returns merge.
+        # Linearity and this count identify exactly one outgoing owner
+        # on success, even when different branches created different files.
+        from .contracts import merge
+        c, ops = self.check, self.check.ops
+        direct = c.fn.result == c.program.new_file
+        ok = ops.BoolVal(True) if direct else after["out"].ok
+        count = sum((ops.If(s.live, 1, 0) for s in owners), ops.IntVal(0))
+        c.prove(ops.Implies(exits, count == ops.If(ok, 1, 0)), c.fn.body, "unclosed_file",
+                "return exactly one open file on success and close every file on failure")
+        handle = Product(c.program.new_file, {})
+        after["out"] = handle if direct else replace(after["out"], success=handle)
+        path, data, error = c.literal(b""), c.literal(b""), ops.IntVal(0)
+        if owners:
+            path, data, error = owners[0].path, owners[0].data, owners[0].error
+        for stage in owners[1:]:
+            path = merge(ops, stage.live, stage.path, path)
+            data = merge(ops, stage.live, stage.data, data)
+            error = ops.If(stage.live, stage.error, error)
+        return Stage(handle, c.fn.node, path, ops.And(exits, ok), error, data)
+
+    def open(self, handle, path, node):
+        c = self.check
+        stage = self.stages.get(id(handle))
+        if not stage:
+            c.unsupported(node, "a staged file without a known owner")
+        c.prove(c.ops.Implies(path, stage.live), node, "closed_file", "the staged file must still be open")
+        return stage
 
     def call(self, name, node, args, path):
         from .contracts import Outcome, merge
@@ -157,10 +270,7 @@ class Files:
             # Keep the handle alive as long as its identity can be used.
             self.stages[id(handle)] = Stage(handle, node, args[0], ops.And(path, ok), ops.IntVal(0), c.literal(b""))
             return Outcome(ok, handle, cause(args[0]))
-        stage = self.stages.get(id(args[0]))
-        if not stage:
-            c.unsupported(node, "a staged file outside its creating function")
-        c.prove(ops.Implies(path, stage.live), node, "closed_file", "the staged file must still be open")
+        stage = self.open(args[0], path, node)
         sticky = ops.If(stage.error != 0, stage.error, code)
         c.add(ops.Implies(ok, stage.error == 0))
         if name == "write_chunk":
@@ -186,10 +296,23 @@ class Files:
 def slots(program, order):
     """Count only the slots a function can actually emit, before checking any caller."""
     program.file_slots = {}
+    program.new_file = f'{program.effect_modules["fs"]}_NewFile' if "fs" in program.effect_modules else None
+    program.file_returns = {s for s, f in program.functions.items()
+                            if f.result == program.new_file or
+                            (f.result in program.results and program.results[f.result][0] == program.new_file)}
+    program.file_helpers = set(program.file_returns)
     for symbol in order:
-        if symbol not in program.effect_users:
-            continue
         fn = program.functions[symbol]
+        files = [mode for _, ty, mode in fn.params if ty == program.new_file]
+        if files:
+            program.file_helpers.add(symbol)
+        if symbol in program.file_helpers:
+            if (files.count("shared") > 1 or any(mode.startswith("exclusive") for _, _, mode in fn.params)
+                    or any(n.kind in ("loop", "range_loop") for n in preorder(fn.body))):
+                program.reject(fn, fn.node, "unsupported_effect",
+                               "use one shared file at a time and no mutable parameters or loops in a file helper")
+        elif symbol not in program.effect_users:
+            continue
         if symbol in program.recursive:
             program.reject(fn, fn.node, "unsupported_effect", "a recursive call with file or worker effects")
         kinds = []

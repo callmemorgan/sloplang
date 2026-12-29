@@ -62,6 +62,10 @@ def verify(program):
             program.reject(fn, site, "worker_fold", "use the same borrowed team throughout the fold")
     program.worker_fold = fold
     program.worker_handler = worker
+    # Use one proof strategy for both halves of a split fold, including
+    # when one of the bounds happens to be a small literal.
+    program.worker_induction = any(n.kind == "range_loop" and fixed_range(n) is None and
+                                   any(k in program.stateful for k in n.calls()) for n in preorder(fold.body))
     # The handler contract may be used only after its own obligations. A
     # callback cannot depend on the fold which uses it as an induction fact.
     if worker.symbol not in program.runtime_calls[fold.symbol]:
@@ -72,23 +76,33 @@ def verify(program):
     guards = prove_workers.extract(protocol, runtime_only=True)
     goals = prove_workers.check_width(guards, program.data["usize_bits"], program.evidence)
     return {"runtime_helpers_sha256": HELPERS, "protocol_checks": len(goals),
+            **({"induction": "receipt_prefix"} if program.worker_induction else {}),
             "handler": worker.name, "fold": fold.name, "success": "all_confirmed_once"}
 
 
+def fixed_range(node):
+    # Keep the small, concrete proof for heterogeneous jobs, which may
+    # have no single invariant describing their sizes or row contents.
+    if not loop_parts(node)[0] and all(n.kind == "number" for n in node.args[1:3]):
+        lo, hi = (int(n.args[0].text) for n in node.args[1:3])
+        if 1 <= hi-lo <= 8:
+            return range(lo, hi)
+
+
 def unroll(check, node, env, path):
-    """Check each iteration of a small fixed fold with a separate receipt."""
+    """Check a range of worker operations, concretely or by induction."""
     rules, measure, body = loop_parts(node)
-    if (measure or rules or any(n.kind != "number" for n in node.args[1:3])
+    if (measure or node.kind != "range_loop"
             or any(n.kind in ("break", "continue", "loop", "range_loop") for n in preorder(node) if n is not node)
             or check.fn is not getattr(check.program, "worker_fold", None)
             or any(k in check.program.effect_users or
                    k in check.program.operations and check.program.operations[k] not in OPERATIONS
                    for k in node.calls(check.program.static.targets))):
-        check.unsupported(node, "a loop with effects outside a fixed worker fold")
-    lo, hi = (int(n.args[0].text) for n in node.args[1:3])
-    if not 1 <= hi-lo <= 8:
-        check.unsupported(node, "a worker fold outside the range of one to eight iterations")
-    for index in range(lo, hi):
+        check.unsupported(node, "a loop with effects outside a worker range fold")
+    indices = fixed_range(node)
+    if check.program.worker_induction or indices is None:
+        return check.workers.induct(node, env, path, rules, body)
+    for index in indices:
         local = dict(env)
         local[node.args[0].text] = check.ops.IntVal(index)
         check.statements(body, local, path, False)
@@ -111,6 +125,99 @@ class Fold:
         self.receipts = []
         self.failures = []
         self.completed = None
+        self.number = None
+        self.pending = None
+        self.prefix = None
+
+    def induct(self, node, env, path, rules, body):
+        """One arbitrary admission, retirement, or matched pair.
+
+        At index i the preceding i-lo jobs have been admitted exactly
+        once. A retiring loop has counted the first i-lo confirmed values
+        exactly once. No back edge may carry an error or a live draft.
+        """
+        c, ops = self.check, self.check.ops
+        name, lower, upper = node.args[:3]
+        if self.failures or self.prefix is not None or name.text in c.ghosts:
+            c.unsupported(node, "mixed worker folds or a shadowed loop index")
+        if any(k in c.program.stateful for bound in (lower, upper) for k in bound.calls()):
+            c.unsupported(node, "worker operations in a range bound")
+        lo = c.integer(c.expr(lower, env, path), lower)
+        hi = c.integer(c.expr(upper, env, path), upper)
+        entry = c.active(path)
+        count = ops.If(lo < hi, hi-lo, 0)
+        c.check_rules(rules, {**env, name.text: lo}, entry, "entry")
+        i = c.fresh("usize", name)
+        c.add(ops.Implies(entry, ops.And(lo <= i, i <= lo+count)))
+        head, changed = c.loop_head(body, env, None)
+        ops_used = [c.program.operations.get(k) for stmt in body for k in stmt.calls()]
+        retiring = any(op in ("wait", "wait_for") for op in ops_used)
+        width = ops_used.count("push")
+        if (len(changed) != int(retiring) or (retiring and c.locals.get(next(iter(changed))) != "usize")):
+            c.reject(node, "worker_total", "carry one usize total through the receipt loop")
+        if retiring:
+            total, = changed
+            prefix = head[total]
+            c.prove(ops.Implies(entry, env[total] == 0), node, "worker_total",
+                    "the empty receipt prefix must have total zero")
+            c.add(ops.Implies(ops.And(entry, i == lo), prefix == 0))
+        head[name.text] = changed[name.text] = i
+        c.heads.append((entry, node, changed))
+        c.tables.heads = []
+        for rule in rules:
+            c.add(ops.Implies(entry, c.predicate(rule, head, c.initial)))
+        c.tables.forward([i])
+        taken = ops.And(entry, i < hi)
+        part = Fold(c)
+        part.number = i-lo
+        if self.pending is not None:
+            ready, issued, width = self.pending
+            c.prove(ops.Implies(entry, ops.And(ready, issued == count)), node, "worker_sequence",
+                    "retire exactly the submitted range")
+            # Size and number were established on every dispatch back
+            # edge. Other row contents are arbitrary in a split fold.
+            job = part.job(c.program.worker_handler.params[0][1], node)
+            job["#number"], job["#size"] = part.number, ops.IntVal(width)
+            part.queue.append((taken, job))
+        if retiring and not rules:
+            # Infer the usual row-count invariant, with its own step
+            # obligation below. Other reductions can give an invariant.
+            c.add(ops.Implies(entry, prefix == (i-lo)*width))
+        step = head.copy()
+        c.workers = part
+        try:
+            c.statements(body, step, taken, False)
+        finally:
+            c.workers = self
+        back = c.active(taken)
+        if (len(part.queue) != 1 or len(part.receipts) != int(retiring)
+                or len(part.batches) != int(self.pending is None)):
+            c.reject(node, "worker_sequence", "submit one batch and retire one receipt per index")
+        admitted, job = part.queue[0]
+        complete = ops.And(admitted, *(ops.Implies(p, ok) for p, ok in part.failures),
+                           *(success for _, success, _ in part.receipts))
+        c.prove(ops.Implies(back, complete), node, "worker_unconfirmed",
+                "only successful submissions and confirmed values can advance the fold")
+        done = ops.And(entry, i >= hi)
+        if retiring:
+            value = part.receipts[0][2]
+            part.account(step[total], [prefix, value], back, node)
+            if not rules:
+                c.prove(ops.Implies(back, step[total] == (i+1-lo)*width), node, "invariant_step",
+                        "give a loop invariant for a total other than the row count")
+            self.completed, self.prefix, self.pending = done, prefix, None
+        else:
+            c.prove(ops.Implies(back, job["#size"] == width), node, "worker_batch",
+                    "each submitted batch must have the same number of rows")
+            self.pending = done, count, width
+        step[name.text] = i+1
+        c.prove(ops.Implies(back, ops.And(i < i+1, i+1 <= hi)), node, "range_progress",
+                "the receipt index must advance within the range")
+        c.check_rules(rules, step, back, "step")
+        # A successful early return cannot use the exit summary. Only the
+        # false test at the induction head reaches the continuation.
+        c.live = ops.And(c.live, ops.Not(back))
+        env.update({key: head[key] for key in env})
 
     def job(self, ty, node, *, draft=False):
         c = self.check
@@ -160,6 +267,8 @@ class Fold:
         if name in ("size", "number", "item"):
             values = effect_logic.arguments(c, node, env, path)
             return self.access(name, values, node, c.active(path))
+        if self.pending is not None or self.prefix is not None:
+            c.unsupported(node, "worker dispatch outside the inductive ranges")
         if name == "reserve":
             result = c.fresh(node.ty, node)
             ty = c.program.worker_handler.params[0][1]
@@ -196,12 +305,13 @@ class Fold:
             # earlier slot to exist before assigning a concrete number.
             for admitted, _ in self.queue:
                 c.prove(ops.Implies(path, admitted), node, "worker_sequence", "a previous submission may be missing")
-            number = ops.IntVal(len(self.queue))
+            number = ops.IntVal(len(self.queue)) if self.number is None else self.number
             update(env, dest, replace(result, slots={**result.slots, "Sent": number}))
             batch.job["#number"] = number
             # The child can run as soon as the submission is accepted,
             # even if the dispatcher returns before asking for its reply.
             admitted = ops.And(path, sent)
+            c.add(ops.Implies(admitted, number < c.program.bounds["usize"][1]-2))
             worker = c.program.worker_handler
             c.preconditions(node, worker, {worker.params[0][0]: batch.job}, admitted)
             self.queue.append((admitted, batch.job.copy()))
@@ -238,7 +348,7 @@ class Fold:
         self.receipts.append((received, success, answer.slots["Value"]))
         return event
 
-    def contributions(self, result):
+    def account(self, result, values, success, node):
         """Count the addends on the taken path, even when two replies both equal one.
 
         Use a separate arbitrary weight for each receipt. A correct fold
@@ -248,7 +358,7 @@ class Fold:
         from .replay_terms import Term
         c = self.check
         ops = c.ops
-        weights = [(value, c.fresh("u8", c.fn.body)) for _, _, value in self.receipts]
+        weights = [(value, c.fresh("u8", node)) for value in values]
         zero = ops.IntVal(0)
         seen = {}
 
@@ -270,7 +380,9 @@ class Fold:
                 seen[key] = value
             return seen[key]
 
-        return visit(result) == sum((w for _, w in weights), zero)
+        once = visit(result) == sum((w for _, w in weights), zero)
+        c.prove(ops.Implies(success, ops.And(result == sum(values, zero), once)), node, "worker_total",
+                "the total must count each confirmed chunk exactly once")
 
     def finish(self, after, exits):
         c = self.check
@@ -280,15 +392,14 @@ class Fold:
         accepted = [ops.Implies(path, ok) for path, ok in self.failures]
         if c.fn is c.program.worker_fold:
             result = after["out"]
-            complete = ops.And(*accepted, *(claim for _, claim, _ in self.receipts),
-                               ops.BoolVal(len(self.queue) == len(self.receipts) > 0))
+            complete = self.completed if self.prefix is not None else ops.And(
+                *accepted, *(claim for _, claim, _ in self.receipts),
+                ops.BoolVal(len(self.queue) == len(self.receipts) > 0))
             success = ops.And(exits, result.ok)
             c.prove(ops.Implies(success, complete), c.fn.body, "worker_unconfirmed",
                     "a complete fold needs a confirmed value for every submitted chunk")
-            total = sum((n for _, _, n in self.receipts), ops.IntVal(0))
-            once = self.contributions(result.success)
-            c.prove(ops.Implies(success, ops.And(result.success == total, once)), c.fn.body, "worker_total",
-                    "the total must count each confirmed chunk exactly once")
+            values = [self.prefix] if self.prefix is not None else [n for _, _, n in self.receipts]
+            self.account(result.success, values, success, c.fn.body)
         elif c.fn.symbol == "main":
             if self.completed is None:
                 c.unsupported(c.fn.body, "an indirect worker fold")

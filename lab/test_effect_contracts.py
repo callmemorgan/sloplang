@@ -14,6 +14,8 @@ from tools import certify
 
 EXAMPLES = builds.EXAMPLES/"effects"
 STAGED, REGULAR, WORKERS = [(EXAMPLES/(name+".slop")).read_text() for name in ("staged", "regular", "workers")]
+HELPERS = (EXAMPLES/"staged_helpers.slop").read_text()
+STREAM = (EXAMPLES/"worker_stream.slop").read_text()
 ROUTES = ((), ("--no-z3",))
 
 
@@ -21,8 +23,8 @@ class EffectProofs(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
     call = test_policy.ProofPolicy.call
 
-    def execute(self, status=0):
-        run = subprocess.run([self.output], cwd=self.work, capture_output=True, timeout=15)
+    def execute(self, status=0, *, data=None):
+        run = subprocess.run([self.output], cwd=self.work, input=data, capture_output=True, timeout=15)
         self.assertEqual(run.returncode, status, run.stderr)
         return run
 
@@ -190,6 +192,126 @@ fn main()->usize
         self.check(source.replace('"hel"', '"leh"'), "postcondition")
         self.check(source.replace("Err(reason)=>{return 1}", "Err(reason)=>{return 0}"), "postcondition")
 
+    def test_helper_paths_borrows_and_ownership(self):
+        self.mutate(HELPERS,
+                    ('create_new(path)', 'create_new("./note.txt")', "postcondition"),
+                    ('append(file,"hel")', 'append(file,"leh")', "postcondition"),
+                    ("CreationUnknown(e)=>2", "CreationUnknown(e)=>1", "postcondition"),
+                    ("CreationUnknown(e)=>2", "CreationUnknown(e)=>0", "postcondition"),
+                    ("Err(e)=>discard(file)", "Err(e)=>1", "unclosed_file"),
+                    ("match cancel_new(file) { Ok=>1, Err(e)=>1 }", "1", "unclosed_file"),
+                    ("fn publish(file:", "fn publish(in file:", "borrowed_file"))
+        self.check(HELPERS.replace('= match begin', '  ensures unpublished("./note.txt")\n= match begin'))
+
+    def test_distinct_returned_owners_never_swap_paths(self):
+        source = HELPERS[:HELPERS.index("fn main")] + '''fn relay(file:NewFile)->NewFile = file
+fn choose(left:Bool)->Result[NewFile,FileError] = {
+  if left { return begin("a") }
+  begin("b")
+}
+fn main(in src:[u8])->usize
+  ensures unpublished(if src.len==0 then "b" else "a")
+  ensures out!=0 || published(if src.len==0 then "a" else "b","")
+  ensures out<=2
+= match choose(src.len==0) {
+  Err(e)=>1,
+  Ok(file)=>{
+    let owned=relay(file)
+    publish(owned)
+  }
+}
+'''
+        self.check(source)
+        self.check(source.replace('begin("b")', 'begin("a")'), "postcondition")
+        self.check(source.replace("publish(owned)", "publish(file)"), "closed_file")
+
+    def test_helper_transfers_the_prefix_and_first_write_error(self):
+        # Even finishing after a failed write cannot publish the prefix.
+        # No later write, including the empty write, can clear its error.
+        source = HELPERS.replace('= create_new(path)', '''= {
+  let file=create_new(path)?
+  match append(file,"hel") {
+    Ok=>Ok(file),
+    Err(e)=>{
+      let status=discard(file)
+      return Err(e)
+    }
+  }
+}''')
+        source = source[:source.index('  Ok(file)=>')] + '''  Ok(file)=>match append(file,"lo\\n") {
+    Ok=>publish(file),
+    Err(first)=>match append(file,"") {
+      Ok=>{ let status=discard(file)
+            0 },
+      Err(second)=>{
+        let status=publish(file)
+        if first.code==second.code && status==1 then 1 else 0
+      }
+    }
+  }
+}
+'''
+        self.check(source)
+        self.mutate(source,
+                    ('append(file,"hel")', 'append(file,"he")', "postcondition"),
+                    ("status==1", "status==0", "postcondition"),
+                    ("let status=discard(file)", "()", "unclosed_file"))
+
+    def test_native_helper_failures_before_and_after_rename(self):
+        command = verified.command_for(builds.COMPILER, builds.ROOT, EXAMPLES/"staged_helpers.slop")
+        code, _, _ = verified.build_unit(command, no_z3=True)
+        # Fail the second write or the directory close after publication.
+        # Interpose only inside the actual staging helper.
+        faults = b"""
+#define SLOP_FILE_SINK_H
+#include "system.h"
+#undef SLOP_FILE_SINK_H
+static ssize_t chunk(int fd, const void *data, size_t size) {
+    static int writes;
+    if (++writes == 2 && getenv("FAIL_WRITE")) { errno=ENOSPC; return -1; }
+    return write(fd,data,size);
+}
+static int finish(int fd) {
+    struct stat info;
+    if (fstat(fd,&info)) abort();
+    int rc=close(fd);
+    if (S_ISDIR(info.st_mode)) { errno=EIO; return -1; }
+    return rc;
+}
+#define write chunk
+#define close finish
+#include "file_sink.h"
+#undef close
+#undef write
+"""
+        build_c(self.output, code.replace(b'#include "system.h"', faults))
+        note = self.work/"note.txt"
+        run = subprocess.run([self.output], cwd=self.work, env=dict(self.env, FAIL_WRITE="1"), timeout=15)
+        self.assertEqual(run.returncode, 1)
+        self.assertFalse(note.exists())
+        self.assertFalse(list(self.work.glob(".slop-out-*")))
+        self.execute(status=2)
+        self.assertEqual(note.read_bytes(), b"hello\n")
+
+    def test_cross_function_cancellation_still_needs_an_exit_contract(self):
+        source = HELPERS[:HELPERS.index("fn main")] + '''fn main()->usize
+  ensures unpublished("note.txt")
+  ensures out==1
+= match begin("note.txt") { Ok(file)=>discard(file), Err(e)=>1 }
+'''
+        self.check(source)
+        self.call("build", self.source, "--no-z3", "-o", self.output)
+        self.execute(status=1)
+        self.assertFalse((self.work/"note.txt").exists())
+        self.assertFalse(list(self.work.glob(".slop-out-*")))
+        self.check(HELPERS.replace('(out==1 && unpublished("note.txt"))', 'unpublished("note.txt")'),
+                   "vacuous_postcondition", output="out")
+        self.check(source.replace('unpublished("note.txt")\n  ensures out==1',
+                                  'out==1 || unpublished("note.txt")'),
+                   "vacuous_postcondition", output="out")
+        self.check(source.replace("ensures out==1", 'ensures out==1 || unpublished("note.txt")'),
+                   "vacuous_postcondition", output="out")
+
     def test_failed_or_oversize_reads_cannot_supply_output(self):
         self.mutate(REGULAR,
                     ('read_regular("note.txt",64)', 'read_regular("note.txt",65)', "postcondition"),
@@ -223,9 +345,69 @@ fn main()->usize
         self.assertEqual(json.loads(rejected.stderr)["code"], "certificate_context")
         self.assertEqual(self.execute().stdout, b"2\n")
 
-    def test_lost_acknowledgement_in_either_child_suppresses_the_total(self):
-        command = verified.command_for(builds.COMPILER, builds.ROOT, EXAMPLES/"workers.slop")
-        code, _, _ = verified.build_unit(command, no_z3=True)
+    def test_new_examples_run_with_fresh_and_saved_proofs(self):
+        note, proof = self.work/"note.txt", self.work/"saved.proof"
+        for name in ("staged_helpers", "worker_stream"):
+            source = EXAMPLES/(name+".slop")
+            self.call("certify", source, "--no-z3", "-o", proof)
+            for route in (*ROUTES, ("--proof", proof)):
+                with self.subTest(name=name, route=route):
+                    self.call("build", source, *route, "-o", self.output)
+                    if name == "staged_helpers":
+                        note.unlink(missing_ok=True)
+                        self.execute()
+                        self.assertEqual(note.read_bytes(), b"hello\n")
+                        note.write_bytes(b"older")
+                        self.execute(status=1)
+                        self.assertEqual(note.read_bytes(), b"older")
+                        self.assertFalse(list(self.work.glob(".slop-out-*")))
+                    else:
+                        for data in (b"", b"X", bytes(range(65))):
+                            self.assertEqual(self.execute(data=data).stdout, f"{len(data)}\n".encode())
+            self.source.write_text(HELPERS.replace('"hel"', '"leh"') if name == "staged_helpers" else
+                                   STREAM.replace("total+n", "total+1"))
+            result = self.call("check", self.source, "--json", "--proof", proof, status=1)
+            self.assertEqual(json.loads(result.stderr)["code"], "certificate_context")
+
+    def test_worker_induction_requires_a_confirmed_addend_and_the_complete_prefix(self):
+        self.mutate(STREAM,
+                    ("total=total+n", "total=total+1", "worker_total"),
+                    ("total=total+n", "if i==1 { total=n+n } else { total=total+n }", "worker_total"),
+                    ("Ok(total)", "Ok(src.len)", "worker_total"),
+                    ("let mut total=0", "let mut total=1", "invariant_entry"),
+                    ("Uncertain(reply)=>{ return Err(Closed) }", "Uncertain(reply)=>()", "worker_unconfirmed"),
+                    ("Stopped=>{ return Err(Closed) }", "Stopped=>{ return Ok(src.len) }", "worker_unconfirmed"),
+                    ("match wait(team)", "let lost=wait(team)\n    match wait(team)", "worker_sequence"),
+                    ("match wait(team)", "if i==9 { return Ok(src.len) }\n    match wait(team)", "worker_unconfirmed"),
+                    ("Sent(id)=>()", "Sent(id)=>{ prove id==i }", None),
+                    ("Sent(id)=>()", "Sent(id)=>{ prove id==0 }", "assertion"))
+        failed = STREAM.replace("Failed(e)=>false", "Failed(e)=>true").replace(
+            "Value(size(job))", "if size(job)==1 then Failed(9) else Value(size(job))")
+        self.check(failed.replace("Failed(e)=>{ return Err(Closed) }", "Failed(e)=>{ total=total+1 }"),
+                   "worker_unconfirmed")
+        uncertain = STREAM.replace("Uncertain(reply)=>{ return Err(Closed) }", """Uncertain(reply)=>match reply {
+          Some(a)=>{ return Ok(src.len) }, None=>{ return Err(Closed) }
+        }""")
+        self.check("use std.option.{Option}\n"+uncertain, "worker_unconfirmed")
+        for status in (256, 512, 257):
+            with self.subTest(status=status):
+                source = STREAM.replace("out==1", f"out=={status}").replace("Err(e)=>1", f"Err(e)=>{status}")
+                self.check(source, None if status == 257 else "worker_unconfirmed")
+
+    def test_symbolic_submissions_and_receipts_have_the_same_length(self):
+        split = WORKERS.replace("in team:Team", "in team:Team,chunks:usize").replace("0..2", "0..chunks")
+        split = split.replace("n==2", "n==chunks").replace("fold(team)", "fold(team,2)")
+        self.check(split)
+        self.mutate(split,
+                    ("0..chunks {\n    match", "1..chunks {\n    match", "worker_sequence"),
+                    ("0..chunks {\n    let", "1..chunks {\n    let", "worker_sequence"),
+                    ("total=total+n", "total=total+1", "worker_total"),
+                    ("Sent(id)=>()", "Sent(id)=>{ prove id==i }", None))
+        large = WORKERS.replace("0..2", "0..12").replace("n==2", "n==12").replace(
+            '"2\\n"', '"12\\n"').replace("start(2,", "start(12,")
+        self.check(large)
+
+    def test_lost_acknowledgement_suppresses_the_total(self):
         # The runtime exposes these trace points on both sides of the
         # acknowledgement. Kill one child, leaving the other untouched.
         trace = b"""
@@ -234,14 +416,19 @@ void slop_crew_trace(const char *event, size_t id, size_t worker, const void *da
     if (id == (size_t)atoi(getenv("JOB")) && !strcmp(event, getenv("DROP_HERE"))) _Exit(23);
 }
 """
-        build_c(self.output, b"#define SLOP_CREW_TRACE\n"+code+trace)
-        for job in ("0", "1"):
-            for point in ("receive", "published", "ack"):
-                with self.subTest(job=job, point=point):
-                    env = dict(self.env, JOB=job, DROP_HERE=point)
-                    run = subprocess.run([self.output], cwd=self.work, env=env, capture_output=True, timeout=15)
-                    expected = (0, b"2\n") if point == "ack" else (1, b"")
-                    self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
+        for source, jobs, data, output in (("workers.slop", ("0", "1"), b"", b"2\n"),
+                                           ("worker_stream.slop", ("11",), b"x"*12, b"12\n")):
+            command = verified.command_for(builds.COMPILER, builds.ROOT, EXAMPLES/source)
+            code, _, _ = verified.build_unit(command, no_z3=True)
+            build_c(self.output, b"#define SLOP_CREW_TRACE\n"+code+trace)
+            for job in jobs:
+                for point in ("receive", "published", "ack"):
+                    with self.subTest(source=source, job=job, point=point):
+                        env = dict(self.env, JOB=job, DROP_HERE=point)
+                        run = subprocess.run([self.output], cwd=self.work, input=data, env=env,
+                                             capture_output=True, timeout=15)
+                        expected = (0, output) if point == "ack" else (1, b"")
+                        self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
 
     def test_a_publication_is_not_a_confirmation(self):
         self.mutate(WORKERS,
