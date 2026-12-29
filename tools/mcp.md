@@ -31,14 +31,14 @@ The server works in the folder the client starts it in. Choose another one with 
 | `slop_focus` | What does `parse` look like? One or more functions or types by name, from any file, with the types and signatures they use, their imports and what else the file declares. Can add what uses each one and which branches no test reaches. |
 | `slop_refs` | Where is this name used? Every reference, or the functions that use it, like [`slop refs`](refs.md). |
 | `slop_holes` | What fits here? The type each `_` needs and what the compiler accepts there, like [`slop holes`](holes.md). |
-| `slop_edit` | Replace a function or type, add a new one or edit an exact piece of text. Checks the programs that use those files before saving, and can also check contracts, effects and proofs. |
+| `slop_edit` | Replace a function or type, add a new one, or edit an exact piece of text. Checks the programs that use those files before saving, can format edited files with `fmt`, and can also check contracts, effects, and proofs. |
 | `slop_rename` | Rename a declaration and its uses. Saves the changes by default. Pass `dry_run` for a [preview](rename.md). |
 | `slop_receipt` | What has been checked in this program, and what hasn't? The same report as [`slop receipt`](receipt.md). |
-| `slop_changes` | What did my changes break? The same report as [`slop changes`](changes.md). With `strict`, it also says whether the CI gate would fail. |
+| `slop_changes` | What did my changes break? Returns the same report as [`slop changes`](changes.md). With `affected`, it lists affected tests and stale checks without running tests. With `strict`, it also says whether the CI gate would fail. |
 
 The agent doesn't have to know which file something is in. If a name has several declarations, `slop_focus` shows them all, and `slop_refs` and `slop_rename` ask for the file. The end of a file's path can come before a name, so `eval.slop.split`, `awk.eval.split` and `apps/awk/eval.slop:split` all work if only one file ends that way. The same goes for file paths. Your project comes first. If it also declares `map`, ask for `std.option.map` to see the one in the standard library.
 
-An agent pays for every word it reads. That starts before the first call, because a client shows its model what each tool does. All eight tools and the server's instructions together take about 820 tokens (3,700 characters) with the o200k_base tokenizer. Parameters that only programs need aren't listed there, though they still work. Those are `format` for every tool, `strict` and `entry` for `slop_changes`, and `revision` for `slop_rename`. A wrong call gets an answer that names every parameter.
+An agent pays for every word it reads. That starts before the first call, because the client sends each tool's description to the model. Together, all eight tools and the server's instructions take 848 tokens (3,793 characters) with the o200k_base tokenizer. Parameters meant only for programs are left out of those descriptions, though they still work: `format` on every tool, `strict` and `entry` on `slop_changes`, and `revision` on `slop_rename`. If a call has the wrong arguments, the error response lists every parameter.
 
 Answers are short text by default. With `"format": "json"`, a tool returns an object instead. A long outline first leaves out contracts, private functions and inferred effects, then shows only names, files or folders. It always says what's missing. Any other answer over 30,000 characters is cut, and says so.
 
@@ -161,6 +161,8 @@ Before replacing a whole declaration, the agent needs to have seen its current v
 - By default, edits aren't checked against contracts, proofs or tests. With `"prove": true`, Slop compares effects, contracts and proofs with the files on disk, and only saves if it can check everything and finds no regressions. That takes longer. Pass `prove` again when saving a draft if you want the same checks.
 - If the new code leaves out a contract clause, the answer calls it out, for example `double loses ensures out==x+x`.
 - `"dry_run": true` never saves anything. To make that a rule for the whole session, start the server with `slop mcp --read-only`. It applies to renames too.
+- With `"fmt": true`, `slop_edit` runs [`slop fmt`](fmt.md) in memory on every edited file before checking and saving. If formatting, compilation, or `prove` fails, nothing is written to disk.
+- To see which entry programs are stale and which tests in a suite depend on your changes—without running any tests—call `slop_changes` with `"affected": true` (and `"suite": "tests.tsv"` if your suite lives elsewhere). `affected` cannot be combined with `strict`.
 
 ## What an answer doesn't say
 

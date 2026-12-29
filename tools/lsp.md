@@ -1,6 +1,6 @@
 # Use Slop in your editor
 
-`slop lsp` gives an editor what the compiler knows. While you type, it marks mistakes, shows signatures and effects, finds every use of a name, renames it across files, formats code and suggests what fits in place of a `_`. It works with any editor that speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) (LSP).
+`slop lsp` brings everything the compiler knows into your editor. As you type, it flags mistakes, shows signatures and effects, completes names, fields, methods, imports, and `_` holes, offers quick fixes, and displays inline type and effect hints. It can also find every use of a name, rename it across files, and format your code. It works with any editor that speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) (LSP).
 
 Build Slop with `make check` first. The server needs Python 3.12 or newer. Then tell your editor how to start it.
 
@@ -44,7 +44,9 @@ Other editors need the same command, `/path/to/sloplang/slop lsp`, for files tha
 | Find references | Every use in the project, like [`slop refs`](refs.md). |
 | Rename | The edits for every file, checked the same way as [`slop rename`](rename.md). |
 | Format | The same layout as [`slop fmt`](fmt.md). It only replaces the lines that change. |
-| Completion | On a `_`, everything that the compiler accepts there, like [`slop holes`](holes.md). |
+| Completion | Compiler-checked suggestions on `_` (like [`slop holes`](holes.md)), plus local, module, built-in, and standard library prefixes (adding missing `use` lines), record fields and `Vec`/`ByteVec`/slice methods after `.`, and module paths and exported symbols in `use` lines. |
+| Code actions | Quick fixes from compiler diagnostics: insert missing `match` arms, add or update `!{...}` effect annotations, and import missing public symbols from project modules or `std`. |
+| Inlay hints | Inferred types on untyped `let` bindings, inferred `!{...}` effect summaries on functions without declared effects, and proof status when `--contracts` is enabled. |
 | Outline | The functions, types, fields and cases in a file. |
 
 The server never writes to your files. Your editor makes the edits, so you can undo them. Some editors change files that aren't open without saving them, so save all files after a rename.
@@ -56,6 +58,23 @@ Everything works on the text in your editor, saved or not. If you change a signa
 A syntax error doesn't stop the rest. Until you fix it, hover, definitions, references and the outline use the last version of that file that could be read, and point at the right place in your new text. Rename and format wait, because they change the text that's there now.
 
 Slop waits 0.1 seconds after a single edit. If you make another change while a check is waiting or running, Slop cancels that check and waits 0.2 seconds after your last change. Other requests don't wait for a check to finish.
+
+### Completion, quick fixes and inlay hints
+
+Completion works on unsaved buffers in four places:
+
+- On a standalone `_`, Slop runs [`slop holes`](holes.md) and lists expressions the compiler accepts there.
+- Inside a `use` line, Slop completes project and `std` module paths (leaving out `std.core` and files with `main`) and exported `pub` names inside `{...}`, skipping names already imported.
+- After `.`, Slop completes record fields (respecting `opaque` records across modules), `Vec`, `ByteVec`, and slice methods that match the receiver's mutability, `.len` on `Bytes` and views, and `.min`/`.max` on numeric types.
+- On an identifier prefix, Slop completes locals in scope, same-file and imported names, built-ins, and unimported `pub` symbols from project modules or `std` (automatically inserting or merging the needed `use` line).
+
+Code actions (`quickfix`) turn compiler diagnostics into exact edits:
+
+- Non-exhaustive `match`: inserts the missing arms, using `Variant(_)` when a variant carries a payload.
+- Missing effect: adds or updates the function's `!{...}` effect row.
+- Unknown symbol: imports a matching `pub` declaration from another project module or `std`, merging into an existing `use` line when one is already present.
+
+Inlay hints show inferred `: Type` labels on untyped `let` and `let mut` bindings and inferred `!{...}` effect rows on functions without explicit effect annotations. With `--contracts`, functions with contracts also show `[proved]`, `[unproved]`, or `[refuted]` once the saved file has been checked.
 
 ### Contracts
 
@@ -98,10 +117,9 @@ For a file outside any project, or a new file without a name, the server only ch
 
 - The compiler stops at the first mistake in each program. Once you fix it, the next one shows up.
 - The compiler only checks a generic function for the types it's called with. If nothing calls it, the server marks its name with a hint.
-- Completion works on a `_`, not on half a name.
 - The server skips files over 4 MiB and links that lead out of the project. It doesn't treat a folder with more than 20,000 subfolders, such as a home folder, as a project unless it's in a Git repository.
 - In Slop's own repository, the server only checks the syntax of files in `compiler/`, because they are built into one unit without importing each other.
-- The server runs on Linux.
+- The server runs on Linux and macOS.
 
 If the server can't check your code, for example because you're rebuilding the compiler, it says so in the file and tries again on its own a few times. An edit makes it try again too.
 

@@ -210,7 +210,7 @@ class McpTests(unittest.TestCase):
             self.assertNotIn(f'"{word}"', shown)
         # What isn't listed works anyway, and a wrong call says so.
         self.assertEqual(client.data("outline", path="main.slop")["files"][0]["file"], "main.slop")
-        self.assertIn("It takes base, head, suite, strict, entry, format", client.problem("changes", nope=1))
+        self.assertIn("It takes base, head, suite, affected, strict, entry, format", client.problem("changes", nope=1))
         self.assertIn("symbols needs 1 to 100 items", client.problem("focus", symbols=[]))
         self.assertIn("line has to be at least 1", client.problem("refs", symbol="main", file="main.slop", line=0))
 
@@ -1690,6 +1690,91 @@ print(open("x.slop").read())
                 with self.assertRaises(ProcessLookupError):
                     os.kill(number, 0)
         self.assertEqual(list(temporary.iterdir()), [])
+
+    def test_changes_affected(self):
+        self.write({"other.slop": "fn main()->Unit = print_num(9)\n",
+                    "tests.tsv": TESTS + "nine\tother.slop\t\t9\\n\t\t0\n"})
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "initial")
+        # Modify lib/math.slop, which main.slop imports but other.slop does not.
+        self.write({"lib/math.slop": MATH.replace("x+x", "2*x")})
+        client = self.start()
+        data = client.data("changes", affected=True, suite="tests.tsv")
+        self.assertEqual(data["files"], ["lib/math.slop"])
+        self.assertIs(data["tested"], False)
+        self.assertEqual([row["name"] for row in data["affected_tests"]], ["four"])
+        self.assertEqual(data["affected_tests"][0]["changed"], ["lib/math.slop"])
+        self.assertEqual([row["file"] for row in data["stale_checks"]], ["main.slop"])
+        self.assertEqual(data["stale_checks"][0]["changed"], ["lib/math.slop"])
+        text = client.text("changes", affected=True, suite="tests.tsv")
+        self.assertIn("Stale checks", text)
+        self.assertIn("Affected tests", text)
+        self.assertIn("four", text)
+        self.assertNotIn("nine", text)
+        # Mutually exclusive with strict.
+        self.assertEqual(client.problem("changes", affected=True, strict=True), "affected and strict cannot be used together")
+        self.assertEqual(client.close(), 0)
+
+    def test_edit_fmt(self):
+        client = self.start()
+        client.text("focus", symbols=["double"])
+        # Whitespace-only messy edit that formats back to disk is detected as unchanged.
+        same_messy = "pub fn double( x:usize )->usize\n  requires x<100\n  ensures out==x+x\n= x + x"
+        self.assertEqual(client.text("edit", edits=[{"file": "lib/math.slop", "code": same_messy}], fmt=True), "The files already say exactly that.")
+        # Real messy edit is formatted canonically before verification and atomic save.
+        messy = "pub fn double( x:usize )->usize\n  requires x < 100\n  ensures out == x+x\n= 2 * x"
+        result = client.data("edit", edits=[{"file": "lib/math.slop", "code": messy}], fmt=True)
+        self.assertTrue(result["saved"])
+        self.assertTrue(result["formatted"])
+        on_disk = (self.work / "lib/math.slop").read_bytes()
+        expected = subprocess.check_output([ROOT / "build/slop-fmt"], input=on_disk)
+        self.assertEqual(on_disk, expected)
+        self.assertIn("pub fn double(x:usize)->usize", on_disk.decode())
+        self.assertIn("= 2*x", on_disk.decode())
+        # Text output mentions formatting when saved.
+        text = client.text("edit", edits=[{"file": "lib/math.slop", "old_text": "= 2*x", "new_text": "= x + x"}], fmt=True)
+        self.assertIn("Formatted and compiles", text)
+        self.assertIn("= x+x", (self.work / "lib/math.slop").read_text())
+        # Dry run with fmt=True does not write to disk, but saving the draft writes formatted bytes.
+        before = self.snapshot()
+        draft_res = client.data("edit", edits=[{"file": "lib/math.slop", "old_text": "= x+x", "new_text": "= 2 * x"}], dry_run=True, fmt=True)
+        self.assertFalse(draft_res["saved"])
+        self.assertTrue(draft_res["formatted"])
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(client.data("edit", draft=draft_res["draft"])["saved"])
+        self.assertIn("= 2*x", (self.work / "lib/math.slop").read_text())
+        # Atomic rollback when compiler check fails with fmt=True.
+        before = self.snapshot()
+        bad_type = client.data("edit", edits=[{"file": "lib/math.slop", "old_text": "= 2*x", "new_text": "= true"}], fmt=True)
+        self.assertFalse(bad_type["saved"])
+        self.assertEqual(self.snapshot(), before)
+        # Atomic rollback when formatting fails (syntax error in multi-file edit touches neither file!).
+        before = self.snapshot()
+        bad_fmt = client.tool("edit", edits=[
+            {"file": "main.slop", "old_text": "No => 0", "new_text": "No => 1"},
+            {"file": "lib/math.slop", "old_text": "= 2*x", "new_text": "= (x+x"},
+        ], fmt=True, format="json")
+        self.assertTrue(bad_fmt["isError"])
+        self.assertEqual(bad_fmt["structuredContent"]["error"], "format_failed")
+        self.assertTrue(bad_fmt["structuredContent"].get("draft"))
+        self.assertEqual(self.snapshot(), before)
+        # Fixing the draft and re-running with fmt=True saves both files cleanly.
+        fix_draft = bad_fmt["structuredContent"]["draft"]
+        fixed = client.data("edit", draft=fix_draft, edits=[{"file": "lib/math.slop", "old_text": "= (x+x", "new_text": "= x + x"}], fmt=True)
+        self.assertTrue(fixed["saved"])
+        self.assertIn("No => 1", (self.work / "main.slop").read_text())
+        self.assertIn("= x+x", (self.work / "lib/math.slop").read_text())
+        # Atomic rollback when formatter binary itself fails/is missing.
+        before = self.snapshot()
+        script = f"import sys; sys.path.insert(0, {str(ROOT / 'tools')!r}); import fmt, mcp_server; fmt.FORMATTER = '/nonexistent/slop-fmt'; sys.exit(mcp_server.main())"
+        broken_client = self.start(command=[sys.executable, "-c", script])
+        err = broken_client.tool("edit", edits=[{"file": "lib/math.slop", "old_text": "= x+x", "new_text": "= 2*x"}], fmt=True, format="json")
+        self.assertTrue(err["isError"])
+        self.assertEqual(err["structuredContent"]["error"], "format_failed")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(broken_client.close(), 0)
+        self.assertEqual(client.close(), 0)
 
     def test_starting(self):
         for options, message in ((("--root", "nowhere"), "--root needs a folder, and nowhere is not one"), (("--root", ""), "--root needs a folder, and an empty path is not one"),

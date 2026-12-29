@@ -26,6 +26,7 @@ import built_in
 import changes
 import cover
 from edits import Code, above, applied, covered, edited, empty, ending
+import fmt as slop_fmt
 from fmt import Failed, discard, stage
 import holes
 import names
@@ -1060,7 +1061,7 @@ class Tools:
                 found[os.path.relpath(path, root)] = "link", os.fsencode(os.path.relpath(real, os.path.dirname(path)))
         return found
 
-    def edit(self, edits=(), draft=None, dry_run=False, prove=False):
+    def edit(self, edits=(), draft=None, dry_run=False, prove=False, fmt=False):
         """Change files if every program that uses them still compiles. Otherwise, keep the new versions as a draft."""
         if not edits and draft is None:
             raise Problem("usage", "this needs edits")
@@ -1075,6 +1076,8 @@ class Tools:
             made = self.proposed(edits, before, old, draft)
             if made.failed:
                 raise self.failure(made, len(edits), number)
+            if fmt and made.files:
+                self.formatted(made, number)
             found = self.judged(before, made, dry, prove, number)
             # Any other file can matter to the compiler too.
             if not found.save or self.project.look() == state:
@@ -1094,7 +1097,37 @@ class Tools:
                 self.follow(path, one.new, one.known)
         elif made.files:
             self.keep(number, made)
+        if fmt:
+            found.data["formatted"] = True
+            if found.save:
+                found.text = found.text.replace("It compiles", "Formatted and compiles", 1) if "It compiles" in found.text else found.text + " Formatted with slop fmt."
         return found.text, found.data
+
+    def formatted(self, made, number):
+        """Format every proposed file in memory with `slop fmt` before verification or saving."""
+        for path, one in list(made.files.items()):
+            with self.lock:
+                if self.stopped:
+                    raise Problem("stopped", "stopped")
+            try:
+                after = slop_fmt.layout(one.new, path)
+            except slop_fmt.Stopped as error:
+                raise Problem("format_failed", f"nothing is saved. {error}") from None
+            except Failed as error:
+                self.keep(number, made)
+                raise Problem("format_failed", f"nothing is saved, because formatting failed: {error}\nTo fix this, pass draft {number} and only what has to change in it.", draft=number) from None
+            if len(after) > names.LARGEST:
+                raise Problem("usage", f"{path} would have {len(after) / (1 << 20):.1f} MiB, and these tools leave out files over {names.LARGEST >> 20} MiB")
+            if after == one.new:
+                continue
+            pre_code = self.code(path, one.new)
+            known_names = {row.name for row in pre_code.rows if covered(one.new, pre_code.first(row), pre_code.last(row), one.known)} | one.sent
+            post_code = self.code(path, after)
+            one.known = [(post_code.first(row), post_code.last(row)) for row in post_code.rows if row.name in known_names]
+            one.new = after
+            if one.old == one.new:
+                del made.files[path]
+        made.unread = [row for row in made.unread if row["file"] in made.files]
 
     def keep(self, number, made):
         self.drafts[number] = made
@@ -1756,12 +1789,17 @@ class Tools:
         result = self.answer("receipt", "--root", base, *([f"--suite={self.suite(suite)}"] if suite else []), *(f"--skip={name}" for name in skip), "--", path)
         return self.printed(receipt.report, result), result
 
-    def changes(self, base=None, head=None, strict=False, entry=(), suite=None):
+    def changes(self, base=None, head=None, strict=False, entry=(), suite=None, affected=False):
+        if affected and strict:
+            raise Problem("usage", "affected and strict cannot be used together")
         for name in (base, head):
             if name is not None and (name.startswith("-") or not name):
                 raise Problem("usage", f"{name or 'an empty name'} is not a Git revision")
-        result = self.answer("changes", *(f"--entry={self.project.slop(name)}" for name in entry), *([f"--suite={self.suite(suite)}"] if suite else []), "--",
+        result = self.answer("changes", *(["--affected"] if affected else []), *(f"--entry={self.project.slop(name)}" for name in entry),
+                             *([f"--suite={self.suite(suite)}"] if suite else []), "--",
                              *([base or "HEAD"] if base or head else []), *([head] if head else []))
+        if affected:
+            return self.printed(lambda report: changes.report_affected(report, False), result), result
         text = "\n".join(changes.lines(result, untested="Tests and coverage weren't compared. Pass suite to include them."))
         gate = f"\n\nslop changes --strict {'passes' if result['passed'] else 'fails'}."
         return self.plain(text) + (gate if strict else ""), {**result, **({"strict": "passes" if result["passed"] else "fails"} if strict else {})}
@@ -1807,14 +1845,14 @@ TOOLS = {
                   "Pass a draft number with fixes or alone to save.",
                   {"edits": {"type": "array", "maxItems": 100, "items": {"type": "object", "properties": {
                       "file": text("For new or ambiguous names. Can create files"), "symbol": text("Limit search or replace this declaration. Empty code deletes it"), "code": text(), "old_text": text(), "new_text": text()}}},
-                   "draft": NUMBER, "dry_run": flag(), "prove": flag("Refuse contract, effect or proof regressions")}, ()),
+                   "draft": NUMBER, "dry_run": flag(), "prove": flag("Refuse contract, effect or proof regressions"), "fmt": flag("Run slop fmt")}, ()),
     "slop_rename": ("Rename a symbol and its uses if they still compile.",
                     {"symbol": text(), "new_name": text(), "file": text(), "line": NUMBER, "column": NUMBER, "dry_run": flag(), "revision": rare(text())}, ("symbol", "new_name")),
     "slop_receipt": ("Check types, proofs, generated inputs and tests.",
                      {"file": text(), "suite": text(SUITE), "skip": {"type": "array", "items": text(enum=["proof", "tests", "inputs"])}}, ("file",)),
-    "slop_changes": ("Compare effects, contracts, proofs and signatures. ! marks regressions or unchecked changes.",
+    "slop_changes": ("Compare effects, contracts, proofs and signatures. ! marks regressions or unchecked.",
                      {"base": text("Git revision, default HEAD"), "head": text("Defaults to disk"), "suite": text(SUITE),
-                      "strict": rare(flag()), "entry": rare(words())}, ()),
+                      "affected": flag("List affected tests"), "strict": rare(flag()), "entry": rare(words())}, ()),
 }
 for _, properties, _ in TOOLS.values():
     properties["format"] = rare(text(enum=["text", "json"]))

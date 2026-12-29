@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, unquote_to_bytes
 
+import built_in
 import changes
 import cover
 from cover import Commands
@@ -48,7 +49,13 @@ TRIES = 5
 # How many pairs of lines to compare at most. More than this takes too long.
 MATCHED = 1_000_000
 SYMBOLS = {"function": 12, "record": 23, "union": 10, "callback type": 11, "variant": 22, "field": 8}
-COMPLETIONS = {"function": 3, "variant": 20, "local": 6, "parameter": 6, "field": 5, "literal": 12}
+COMPLETIONS = {
+    "function": 3, "method": 2, "variant": 20, "local": 6, "parameter": 6,
+    "payload": 6, "loop variable": 6, "lambda parameter": 6, "ghost": 6,
+    "field": 5, "literal": 12, "record": 22, "union": 13, "callback type": 8,
+    "type parameter": 25, "module": 9, "constant": 21, "type": 7,
+}
+PRIMITIVES = ("Bool", "Bytes", "ByteVec", "ByteView", "Unit", "Vec", "Result", "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "f64")
 ERROR, WARNING, INFORMATION, HINT = 1, 2, 3, 4
 CANCELLED, MODIFIED, FAILED, EARLY = -32800, -32801, -32803, -32002
 # What the verifier has to prove in a file, apart from what it checks everywhere.
@@ -60,7 +67,10 @@ HEAD = re.compile(rb"\s*(?:pub\s+)?(?:fn|type)\s+(\w+)")
 # The compiler and the verifier only take whole programs.
 MAIN = b"\nfn main()->Unit = ()\n"
 
-TRIM = getattr(ctypes.CDLL(None), "malloc_trim", None)
+try:
+    TRIM = getattr(ctypes.CDLL(None), "malloc_trim", None)
+except OSError:
+    TRIM = None
 
 
 def say(text):
@@ -324,6 +334,8 @@ class View(Project):
         self.library = self.disk.library
         # The files in the copy, the state that it was made from, what the names in it mean, the sources that are worth keeping parsed, and why a file is missing.
         self.have, self.seen, self.programs, self.kept, self.missing = {}, None, {}, set(), None
+        # Cached compiler inferences for the current state, cleared whenever anything changes.
+        self.effects_cache, self.measured_cache = {}, {}
         # The last version of each open file that could be read, the files for which that comes from the disk, and the versions since then.
         self.good, self.borrowed, self.older = {}, set(), {}
         # When somebody last looked whether the copy is still there.
@@ -446,7 +458,10 @@ class View(Project):
         for path, (kind, data) in self.have.items():
             target = os.path.join(folder, path)
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            os.link(os.path.join(self.root, path), target, follow_symlinks=False)
+            if kind == "link":
+                os.symlink(os.fsdecode(data), target)
+            else:
+                os.link(os.path.join(self.root, path), target)
 
     def readable(self, contents, older=None):
         """The open files, with the last version that could be read in place of one with a syntax error. The versions before it can help, because nobody may have looked at them."""
@@ -493,6 +508,8 @@ class View(Project):
                 # The names point at the file that they're in, so nothing else would free them soon.
                 module.clear()
         self.programs = {}
+        self.effects_cache.clear()
+        self.measured_cache.clear()
 
     def load(self, path):
         """The names in a file, with everything that it imports."""
@@ -566,6 +583,202 @@ def spelled(type):
     if None in given or not isinstance(name, str) or not re.fullmatch(r"\w+", name) or name in ("plain", "number", "integer"):
         return None
     return f"fn({','.join(given[:-1])})->{given[-1]}" if name == "fn" else name + (f"[{','.join(given)}]" if given else "")
+
+
+def in_comment_or_string(source, offset):
+    """Whether a byte offset sits inside a line comment or string literal."""
+    line_start = source.rfind(b"\n", 0, offset) + 1
+    for match in names.QUOTED.finditer(source, line_start):
+        if match.start() >= offset:
+            break
+        if match.start() < offset < match.end() or (match[0].startswith(b"//") and match.start() < offset <= match.end()):
+            return True
+    return b'"' in names.QUOTED.sub(b"", source[line_start:offset])
+
+
+def ranges_overlap(first, second):
+    """Whether two LSP ranges share at least one position."""
+    a1, a2 = (first["start"]["line"], first["start"]["character"]), (first["end"]["line"], first["end"]["character"])
+    b1, b2 = (second["start"]["line"], second["start"]["character"]), (second["end"]["line"], second["end"]["character"])
+    return not (a2 < b1 or b2 < a1)
+
+
+def import_edits(source, mod_path, symbol, unit, lines=None):
+    """Exact LSP TextEdits to import `symbol` from `mod_path`, merging into an existing `use` line when present."""
+    lines = lines or Lines(source)
+    masked = names.QUOTED.sub(lambda match: b" " * len(match[0]), source).decode("latin-1")
+    last_use_end, target_match = None, None
+    for match in re.finditer(r"(?m)^[ \t]*use[ \t]+(\w+(?:\s*\.\s*\w+)*)\s*\.\s*\{([^{}]*)\}", masked):
+        last_use_end = match.end()
+        if "".join(match[1].split()) == mod_path:
+            target_match = match
+    if target_match:
+        body = target_match[2]
+        existing = [word.strip() for word in body.split(",") if word.strip()]
+        if symbol in existing:
+            return []
+        body_start = target_match.start(2)
+        if not existing:
+            return [{"range": lines.range(body_start, target_match.end(2), unit), "newText": symbol}]
+        last_word = list(re.finditer(r"\w+", body))[-1]
+        sep = ", " if ", " in body else ","
+        at = body_start + last_word.end()
+        return [{"range": lines.range(at, at, unit), "newText": f"{sep}{symbol}"}]
+    line_text = f"use {mod_path}.{{{symbol}}}\n"
+    if last_use_end is not None:
+        end_nl = source.find(b"\n", last_use_end)
+        if end_nl >= 0:
+            at = end_nl + 1
+            return [{"range": lines.range(at, at, unit), "newText": line_text}]
+        return [{"range": lines.range(len(source), len(source), unit), "newText": "\n" + line_text}]
+    # Insert after any leading file comment block (if followed by a blank line or declaration), else at byte 0.
+    at = 0
+    while at < len(source):
+        nl = source.find(b"\n", at)
+        end = len(source) if nl < 0 else nl + 1
+        line = source[at:end]
+        if line.lstrip().startswith(b"//"):
+            at = end
+        elif at and not line.strip():
+            at = end
+            break
+        else:
+            break
+    if at and not source[:at].endswith(b"\n"):
+        line_text = "\n" + line_text
+    return [{"range": lines.range(at, at, unit), "newText": line_text}]
+
+
+def module_path_for(view, file_path, bases):
+    """Dotted import path for a file in `view`, or None if it cannot be imported."""
+    if below(file_path, view.std) is not None:
+        rel = below(file_path, view.std)
+        if rel == "core.slop" or not rel.endswith(".slop") or hidden(rel):
+            return None
+        parts = rel[:-5].split(os.sep)
+        return "std." + ".".join(parts) if all(re.fullmatch(r"[A-Za-z_]\w*", part) for part in parts) else None
+    for base in bases:
+        rel = below(file_path, base)
+        if rel is not None and rel.endswith(".slop") and not hidden(rel):
+            parts = rel[:-5].split(os.sep)
+            if all(re.fullmatch(r"[A-Za-z_]\w*", part) for part in parts):
+                return ".".join(parts)
+    return None
+
+
+def scope_bindings(module, at):
+    """Local bindings visible at byte offset `at` inside its enclosing function."""
+    owner = module.inside(at)
+    if not owner or owner.kind != "function":
+        return {}
+    found = {formal.name: formal for formal in owner.formals}
+    for param in owner.members:
+        found[param.name] = param
+
+    def walk(node):
+        kind, kids = node.kind, node.kids
+        if kind in ("block", "scratch"):
+            for kid in kids:
+                if kid.start > at:
+                    break
+                if kid.kind in names.BINDS and kid.end <= at:
+                    item = module.table[kid.kids[0].index]
+                    if isinstance(item, Binding):
+                        found[item.name] = item
+                elif kid.start <= at <= kid.end:
+                    walk(kid)
+            return
+        if kind == "arm":
+            for leaf in kids[1:-1]:
+                item = module.table[leaf.index]
+                if isinstance(item, Binding):
+                    found[item.name] = item
+            if kids and kids[-1].start <= at <= kids[-1].end:
+                walk(kids[-1])
+            return
+        if kind == "range_loop":
+            if len(kids) >= 3 and kids[2].end <= at:
+                item = module.table[kids[0].index]
+                if isinstance(item, Binding):
+                    found[item.name] = item
+            for kid in kids[1:]:
+                if kid.start <= at <= kid.end:
+                    walk(kid)
+            return
+        if kind == "lambda":
+            for leaf in kids[:-1]:
+                if leaf.kind == "NAME":
+                    item = module.table[leaf.index]
+                    if isinstance(item, Binding):
+                        found[item.name] = item
+            if kids and kids[-1].start <= at <= kids[-1].end:
+                walk(kids[-1])
+            return
+        for kid in kids:
+            if kid.start <= at <= kid.end:
+                walk(kid)
+
+    body = owner.node.kids[-1]
+    if body.start <= at <= body.end:
+        walk(body)
+    return found
+
+
+def param_group_kind(item):
+    """Parameter passing mode (`shared`, `exclusive`, `borrowed`, `exclusive_slice`, or None) for a parameter Binding."""
+    if not isinstance(item, Binding) or item.kind != "parameter" or not item.owner or item.owner.kind != "function":
+        return None
+    kids = item.owner.node.kids
+    first = 2 if item.owner.formals else 1
+    for group in kids[first].kids:
+        if any(leaf is item.leaf for leaf in group.kids[:-1]):
+            return group.kind
+    return None
+
+
+def member_items(type_obj, type_args, writable, is_slice, module_path):
+    """Dot-completion entries `(label, kind, detail)` for a resolved receiver type."""
+    if isinstance(type_obj, Binding) and type_obj.kind == "record":
+        if type_obj.node.kind in ("private_record", "opaque_record") and type_obj.module.path != module_path:
+            return []
+        known = dict(zip(type_obj.formals, type_args))
+        items = []
+        for field in type_obj.members:
+            ftype = spelled(names.fill(field.type, known)) if field.type else None
+            items.append((field.name, "field", f"{field.name}: {ftype}" if ftype else field.name))
+        return items
+    name = type_obj.name if isinstance(type_obj, Binding) else type_obj
+    if is_slice:
+        elem = spelled(type_args[0]) if type_args else "T"
+        items = [("len", "field", "len: usize")]
+        if writable:
+            items.append(("set", "method", f"set(index:usize,value:{elem})->Unit !{{state}}"))
+        return items
+    if name == "Vec":
+        elem = spelled(type_args[0]) if type_args else "T"
+        items = [("len", "field", "len: usize"), ("view", "method", f"view()->View[{elem}] !{{}}")]
+        if writable:
+            items += [
+                ("push", "method", f"push(value:{elem})->Unit !{{alloc,state}}"),
+                ("pop", "method", f"pop()->{elem} !{{state}}"),
+                ("set", "method", f"set(index:usize,value:{elem})->Unit !{{state}}"),
+                ("clear", "method", "clear()->Unit !{state}"),
+                ("swap_remove", "method", f"swap_remove(index:usize)->{elem} !{{state}}"),
+            ]
+        return items
+    if name == "ByteVec":
+        items = [("len", "field", "len: usize"), ("view", "method", "view()->ByteView !{}")]
+        if writable:
+            items += [
+                ("push", "method", "push(value:u8)->Unit !{alloc,state}"),
+                ("pop", "method", "pop()->u8 !{state}"),
+                ("set", "method", "set(index:usize,value:u8)->Unit !{state}"),
+                ("clear", "method", "clear()->Unit !{state}"),
+            ]
+        return items
+    if name in ("Bytes", "ByteView", "View"):
+        return [("len", "field", "len: usize")]
+    return []
 
 
 def messages(pieces, refuse):
@@ -662,6 +875,8 @@ class Server(mcp_server.Server):
         # How often checks have failed since the last change, what the last one failed for, how many files have been opened, and which messages the user has seen.
         self.failures, self.failing, self.opens, self.told_once, self.telling = 0, set(), 0, set(), threading.Lock()
         self.views, self.homes, self.tasks, self.published, self.proofs = {}, {}, {}, {}, {}
+        # Structured compiler diagnostic metadata per URI for code actions.
+        self.diagnostics = {}
         # The proofs that failed, with the text and how often.
         self.attempts = {}
         self.blank, self.answered, self.copies, self.fresh, self.looked = None, 0, 0, False, set()
@@ -785,7 +1000,10 @@ class Server(mcp_server.Server):
         return {"serverInfo": {"name": "slop", "version": mcp_server.slop_version()}, "capabilities": {
             "positionEncoding": self.unit, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": False}},
             "hoverProvider": True, "definitionProvider": True, "referencesProvider": True, "documentSymbolProvider": True, "documentFormattingProvider": True,
-            "renameProvider": {"prepareProvider": True} if self.client["prepare"] else True, "completionProvider": {"triggerCharacters": ["_"]},
+            "renameProvider": {"prepareProvider": True} if self.client["prepare"] else True,
+            "completionProvider": {"triggerCharacters": ["_", ".", "{", ","]},
+            "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+            "inlayHintProvider": True,
             "workspace": {"workspaceFolders": {"supported": True, "changeNotifications": True}}}}
 
     def initialized(self, params):
@@ -1236,6 +1454,9 @@ class Server(mcp_server.Server):
         owner = module.inside(leaf.start)
         if not owner or owner.kind != "function" or owner.node.kids[-1].start > leaf.start:
             return None
+        key = (module.path, module.source, leaf.start)
+        if key in view.measured_cache:
+            return view.measured_cache[key]
         text = module.source if module.has_main else module.source + MAIN
         done = self.begin(view).commands.run([view.compiler, "--json", "--no-verify", "--focus", owner.name, "--file", module.path, "--root", module.base or view.std,
                                               "--std-root", view.std, "--at", str(leaf.start - owner.node.kids[-1].start), "--overlay-stdin"], input=text)
@@ -1243,7 +1464,20 @@ class Server(mcp_server.Server):
             return None
         found = {asked(one, "expression", "type") for one in json.loads(done.stdout)["instances"]}
         # A generic function can have several.
-        return " or ".join(sorted(re.sub(r"[\w./-]+\.(\w+)", r"\1", one) for one in found)) if found and None not in found else None
+        result = " or ".join(sorted(re.sub(r"[\w./-]+\.(\w+)", r"\1", one) for one in found)) if found and None not in found else None
+        view.measured_cache[key] = result
+        return result
+
+    def cached_effects(self, view, path, source):
+        """Inferred function effects for a file, cached until the project state changes."""
+        key = (path, source)
+        if key in view.effects_cache:
+            return view.effects_cache[key]
+        tools = self.begin(view)
+        known, problem = tools.effects(path, source)
+        if not problem:
+            view.effects_cache[key] = known
+        return known
 
     def definition(self, params, documents):
         found = self.understood(params, documents)
@@ -1386,26 +1620,792 @@ class Server(mcp_server.Server):
         return {"changes": {uri: rows for uri, _, rows in edits}}
 
     def completion(self, params, documents):
-        """What fits in place of a `_`. The compiler has checked every suggestion."""
-        view, path, source, shown = self.about(params, documents, True)
-        if source is None or source != shown:
+        """Completions for holes `_`, `use` imports, dot fields/methods, and local/module/stdlib prefixes."""
+        view, path, source, shown = self.about(params, documents)
+        if view is None or shown is None or len(shown) > names.LARGEST:
             return []
-        at = Lines(shown).offset(params.get("position"), self.unit)
-        start = next((one for one in (at - 1, at) if one >= 0 and re.compile(rb"(?<!\w)_(?!\w)").match(source, one)), None)
-        if start is None:
+        lines = Lines(shown)
+        at = lines.offset(params.get("position"), self.unit)
+        if in_comment_or_string(shown, at):
+            return []
+        # 1. Standalone `_` hole completion (compiler-verified via `slop holes`).
+        hole_start = next((one for one in (at - 1, at) if one >= 0 and re.compile(rb"(?<!\w)_(?!\w)").match(shown, one)), None)
+        if hole_start is not None:
+            view, path, exact_source, _ = self.about(params, documents, True)
+            if exact_source is None or exact_source != shown:
+                return []
+            try:
+                result = self.begin(view).answer("holes", "--", path)
+            except Problem as problem:
+                # An editor asks on its own, so a message would only be in the way.
+                say(self.why(problem))
+                return []
+            hole = next((one for one in result["holes"] if one["start"] == hole_start), None)
+            if not hole:
+                return []
+            hole_range = lines.range(hole_start, hole_start + 1, self.unit)
+            return [{"label": one["text"], "kind": COMPLETIONS.get(one["kind"], 1), "detail": one.get("signature") or f"{one['kind']} of type {hole['type']}", "sortText": f"{index:04}", "filterText": "_",
+                     "textEdit": {"range": hole_range, "newText": one["text"]}} for index, one in enumerate(hole["fits"][:FITS])]
+        # Ensure view reflects live unsaved buffers for import/module discovery.
+        contents = self.contents(view, documents)
+        view.update(self.readable(view, documents, contents))
+        # 2. `use` import completion (both module paths and `{...}` exported symbols).
+        if (items := self.use_completions(view, path, shown, at, lines)) is not None:
+            return items
+        # 3. Dot completion (`expr.<prefix>` for record fields, Vec/ByteVec/slice methods, numeric bounds).
+        if (items := self.dot_completions(view, path, source, shown, at, lines)) is not None:
+            return items
+        # 4. Identifier prefix completion (locals, module, built-ins, and auto-imported project/stdlib symbols).
+        return self.prefix_completions(view, path, source, shown, at, lines)
+
+    def use_completions(self, view, here, shown, at, lines):
+        """Module-path and exported-symbol completions inside a `use` statement, or None if not in one."""
+        before = shown[:at]
+        # Inside `use mod.path.{a, pre|` (allowing multiline `{ ... }`).
+        brace = re.search(rb"(?:^|\n)[ \t]*use[ \t]+(\w+(?:\s*\.\s*\w+)*)\s*\.\s*\{([^{}\n]*(?:\n[^{}]*)?)\Z", before)
+        if brace:
+            mod_path = b"".join(brace[1].split()).decode("ascii", errors="ignore")
+            inside = brace[2]
+            prefix_match = re.search(rb"([A-Za-z_]\w*)?\Z", inside)
+            prefix = prefix_match[1].decode() if prefix_match and prefix_match[1] else ""
+            already = set(re.findall(r"\b[A-Za-z_]\w*\b", inside[:len(inside) - len(prefix)].decode("latin-1")))
+            replace_range = lines.range(at - len(prefix.encode()), at, self.unit)
+            parts = mod_path.split(".")
+            target = None
+            if len(parts) > 1 and parts[0] == "std":
+                cand = os.path.join(view.std, *parts[1:]) + ".slop"
+                if parts[1:] != ["core"] and cand in view.now[True]:
+                    target = cand
+            else:
+                for base in view.program().bases(here):
+                    cand = os.path.join(base, *parts) + ".slop"
+                    if cand in view.now[False]:
+                        target = cand
+                        break
+            if not target:
+                return []
+            target_source = view.source(target)
+            rows = view.declarations(target, target_source) if target_source is not None else "unreadable"
+            if isinstance(rows, str):
+                return []
+            items = []
+            for row in sorted(rows, key=lambda one: one.name):
+                if row.public and row.name not in already and row.name.startswith(prefix):
+                    items.append({"label": row.name, "kind": COMPLETIONS.get(row.kind, 1), "detail": row.signature, "sortText": f"{len(items):04}",
+                                  "textEdit": {"range": replace_range, "newText": row.name}})
+            return items[:FITS]
+        # Module path `use foo.ba|`.
+        mod = re.search(rb"(?:^|\n)[ \t]*use[ \t]+([\w.]*)\Z", before)
+        if not mod:
+            return None
+        typed = mod[1].decode("ascii", errors="ignore")
+        parts = typed.split(".")
+        dir_parts, seg_prefix = parts[:-1], parts[-1]
+        replace_range = lines.range(at - len(seg_prefix.encode()), at, self.unit)
+        found = {}
+        if not dir_parts:
+            if "std".startswith(seg_prefix):
+                found["std"] = "standard library"
+            bases = view.program().bases(here)
+            for file_path, src in view.now[False].items():
+                if file_path == here:
+                    continue
+                for base in bases:
+                    rel = below(file_path, base)
+                    if rel is None or not rel.endswith(".slop") or hidden(rel):
+                        continue
+                    segs = rel[:-5].split(os.sep)
+                    if not all(re.fullmatch(r"[A-Za-z_]\w*", s) for s in segs):
+                        continue
+                    first = segs[0]
+                    if not first.startswith(seg_prefix):
+                        continue
+                    if len(segs) == 1:
+                        if not names.MAIN.search(src):
+                            found.setdefault(first, "module")
+                    else:
+                        found[first] = "module folder"
+        elif dir_parts[0] == "std":
+            sub = dir_parts[1:]
+            for file_path in view.now[True]:
+                rel = below(file_path, view.std)
+                if rel is None or rel == "core.slop" or not rel.endswith(".slop") or hidden(rel):
+                    continue
+                segs = rel[:-5].split(os.sep)
+                if len(segs) > len(sub) and segs[:len(sub)] == sub:
+                    nxt = segs[len(sub)]
+                    if nxt.startswith(seg_prefix) and re.fullmatch(r"[A-Za-z_]\w*", nxt):
+                        found.setdefault(nxt, "standard library module" if len(segs) == len(sub) + 1 else "standard library folder")
+        else:
+            bases = view.program().bases(here)
+            for file_path, src in view.now[False].items():
+                if file_path == here:
+                    continue
+                for base in bases:
+                    rel = below(file_path, base)
+                    if rel is None or not rel.endswith(".slop") or hidden(rel):
+                        continue
+                    segs = rel[:-5].split(os.sep)
+                    if len(segs) > len(dir_parts) and segs[:len(dir_parts)] == dir_parts:
+                        nxt = segs[len(dir_parts)]
+                        if nxt.startswith(seg_prefix) and re.fullmatch(r"[A-Za-z_]\w*", nxt):
+                            if len(segs) == len(dir_parts) + 1:
+                                if not names.MAIN.search(src):
+                                    found.setdefault(nxt, "module")
+                            else:
+                                found[nxt] = "module folder"
+        return [{"label": name, "kind": COMPLETIONS["module"], "detail": detail, "sortText": f"{idx:04}",
+                 "textEdit": {"range": replace_range, "newText": name}} for idx, (name, detail) in enumerate(sorted(found.items())[:FITS])]
+
+    def load_overlay(self, view, here, patched):
+        """Resolve names for an in-memory patched source of `here` without touching disk."""
+        program = names.Program(view.compiler, view.root, view.std, overlay={here: patched}, trees=view.trees)
+        module = program.find(here)
+        program.resolve()
+        return program, module
+
+    def parse_type_str(self, text, program, module):
+        """Parse a compiler type string (e.g. `Vec[usize]`, `view Vec[u8]`, `Point`) into `(type_obj, args, is_slice, readonly)`."""
+        text = text.strip()
+        if " or " in text:
+            text = text.split(" or ", 1)[0].strip()
+        is_slice, readonly = False, False
+        if text.startswith("view "):
+            text = text[5:].strip()
+            is_slice, readonly = True, True
+        tokens = list(re.finditer(r"(\w+)|([\[\],])", text))
+        if not tokens:
+            return None, (), False, False
+
+        def parse_at(idx):
+            name = tokens[idx][1]
+            idx += 1
+            args = []
+            if idx < len(tokens) and tokens[idx][2] == "[":
+                idx += 1
+                while idx < len(tokens) and tokens[idx][2] != "]":
+                    part, idx = parse_at(idx)
+                    args.append(part)
+                    if idx < len(tokens) and tokens[idx][2] == ",":
+                        idx += 1
+                idx += 1
+            found = module.types.get(name)
+            if not found:
+                for mod in program.modules.values():
+                    if name in mod.own and mod.own[name].kind == "record":
+                        found = mod.own[name]
+                        break
+            return (found or name, tuple(args)), idx
+
+        parsed, _ = parse_at(0)
+        head, args = parsed
+        if head == "Slice":
+            return head, args, True, False
+        if head in ("View", "ByteView"):
+            return head, args, is_slice or head == "View", True
+        return head, args, is_slice, readonly
+
+    def resolve_receiver(self, view, program, module, recv_end):
+        """Resolve the type, mutability, and slice-ness of an expression ending at byte offset `recv_end`."""
+        owner = module.inside(recv_end - 1)
+        if not owner or owner.kind != "function":
+            return None
+
+        EXPR_KINDS = {"variable", "field", "project", "length", "index", "slot_index", "slice", "call", "method", "string", "borrow_mut"}
+        target = None
+
+        def find_expr(node):
+            nonlocal target
+            if node.end == recv_end and node.kind in EXPR_KINDS and target is None:
+                target = node
+            elif node.kind in ("field", "length") and node.kids and node.kids[0].end == recv_end and target is None:
+                target = node.kids[0]
+            for kid in node.kids:
+                if kid.start < recv_end <= kid.end:
+                    find_expr(kid)
+
+        find_expr(owner.node.kids[-1])
+        if target is None:
+            return None
+
+        def eval_node(node):
+            kind, kids = node.kind, node.kids
+            if kind == "string":
+                return ("Bytes", ()), False, False, None
+            if kind in ("variable", "NAME"):
+                leaf = node if kind == "NAME" else kids[0]
+                item = module.table[leaf.index]
+                if isinstance(item, Binding):
+                    gkind = param_group_kind(item)
+                    is_slice = gkind in ("borrowed", "exclusive_slice")
+                    writable = gkind in ("exclusive", "exclusive_slice") if gkind else item.mutable
+                    ty = item.type
+                    if is_slice and gkind == "exclusive_slice" and ty and ty[0] == "Vec":
+                        return ty, True, True, item.leaf
+                    if is_slice and gkind == "borrowed":
+                        return ty, False, True, item.leaf
+                    if item.kind == "local" and ty and ty[0] in ("Vec", "ByteVec") and not writable:
+                        init = self.local_initializer(owner.node.kids[-1], item.leaf)
+                        if init is not None and (init.kind == "slice" or (init.kind == "method" and len(init.kids) > 1 and init.kids[1].text == "view")):
+                            return ty, False, True, item.leaf
+                    if item.kind == "local" and (ty is None or ty[0] in ("plain", "number", "integer")):
+                        init = self.local_initializer(owner.node.kids[-1], item.leaf)
+                        if init is not None and init.kind == "call":
+                            bty = self.builtin_return_type(init, program, module)
+                            if bty is not None:
+                                head, args, inf_slice, readonly = bty
+                                return (head, args), False if readonly else writable, inf_slice, item.leaf
+                    return ty, writable, False, item.leaf
+                return None, False, False, leaf
+            if kind == "borrow_mut":
+                leaf = kids[0]
+                item = module.table[leaf.index]
+                ty = item.type if isinstance(item, Binding) else None
+                for field_leaf in kids[1:]:
+                    ty = self.step_field(ty, field_leaf.text)
+                return ty, True, False, leaf
+            if kind in ("field", "length"):
+                leaf = kids[0]
+                item = module.table[leaf.index]
+                gkind = param_group_kind(item) if isinstance(item, Binding) else None
+                writable = gkind in ("exclusive", "exclusive_slice") if gkind else (item.mutable if isinstance(item, Binding) else False)
+                ty = item.type if isinstance(item, Binding) else None
+                for field_leaf in kids[1:]:
+                    ty = self.step_field(ty, field_leaf.text)
+                return ty, writable, False, kids[-1]
+            if kind == "project":
+                ty, writable, _, _ = eval_node(kids[0])
+                return self.step_field(ty, kids[1].text), writable, False, kids[1]
+            if kind in ("index", "slot_index"):
+                if kids[0].kind == "NAME":
+                    item = module.table[kids[0].index]
+                    ty = item.type if isinstance(item, Binding) else None
+                    writable = item.mutable if isinstance(item, Binding) else False
+                else:
+                    ty, writable, _, _ = eval_node(kids[0])
+                return names.element(ty), writable, False, kids[0]
+            if kind == "slice":
+                if kids[0].kind == "NAME":
+                    item = module.table[kids[0].index]
+                    ty = item.type if isinstance(item, Binding) else None
+                else:
+                    ty, _, _, _ = eval_node(kids[0])
+                return ty, False, True, kids[0]
+            if kind == "method":
+                ty, _, _, _ = eval_node(kids[0])
+                if kids[1].text == "view":
+                    return ty, False, True, kids[1]
+                if kids[1].text in ("pop", "swap_remove"):
+                    return names.element(ty), False, False, kids[1]
+                return None, False, False, kids[1]
+            if kind == "call":
+                callee = kids[0].kids[0] if kids[0].kind == "type_apply" else kids[0]
+                found = module.table[callee.index] if callee.kind == "NAME" else None
+                if isinstance(found, Binding):
+                    if found.kind == "record":
+                        return (found, ()), False, False, callee
+                    if found.kind == "function":
+                        return found.result, False, False, callee
+                if callee.kind == "NAME" and callee.text == "byte_vec":
+                    return ("ByteVec", ()), False, False, callee
+                if (bty := self.builtin_return_type(node, program, module)) is not None:
+                    head, args, inf_slice, _ = bty
+                    return (head, args), False, inf_slice, callee
+                return None, False, False, callee
+            return None, False, False, None
+
+        ty, writable, is_slice, probe_leaf = eval_node(target)
+        if ty is not None and ty[0] not in ("plain", "number", "integer"):
+            return ty[0], ty[1], writable, is_slice
+        # Fallback to compiler type inference at the receiver binding or expression.
+        if probe_leaf is not None and probe_leaf.kind == "NAME":
+            inferred = self.measured(view, module, probe_leaf)
+            if inferred:
+                head, args, inf_slice, readonly = self.parse_type_str(inferred, program, module)
+                if head is not None:
+                    return head, args, False if readonly else writable, is_slice or inf_slice
+        return None
+
+    def builtin_return_type(self, call_node, program, module):
+        """Return `(head, args, is_slice, readonly)` if `call_node` calls a language built-in with a known return type."""
+        callee = call_node.kids[0].kids[0] if call_node.kids[0].kind == "type_apply" else call_node.kids[0]
+        if callee.kind != "NAME":
+            return None
+        sig = built_in.signatures().get(callee.text)
+        if not sig or "->" not in sig:
+            return None
+        ret = sig.rsplit("->", 1)[1].strip()
+        head, args, inf_slice, readonly = self.parse_type_str(ret, program, module)
+        return (head, args, inf_slice, readonly) if head is not None else None
+
+    def local_initializer(self, root, target_leaf):
+        """Return the initializer AST node for a `let`/`let mut` binding declaring `target_leaf`, or None."""
+        waiting = [root]
+        while waiting:
+            node = waiting.pop()
+            if node.kind in names.BINDS and node.kids and node.kids[0] is target_leaf:
+                return node.kids[-1]
+            waiting.extend(node.kids)
+        return None
+
+    def step_field(self, ty, field_name):
+        if ty is None:
+            return None
+        if isinstance(ty[0], Binding) and ty[0].kind == "record":
+            for field in ty[0].members:
+                if field.name == field_name:
+                    return names.fill(field.type, dict(zip(ty[0].formals, ty[1])))
+        return names.USIZE if field_name == "len" else None
+
+    def dot_completions(self, view, here, source, shown, at, lines):
+        """Dot-access completions (`expr.<prefix>`) for record fields, vector/slice/ByteVec methods, and numeric bounds."""
+        dot_match = re.search(rb"\.([A-Za-z_]\w*)?\Z", shown[:at])
+        if not dot_match:
+            return None
+        dot_pos = dot_match.start()
+        if dot_pos == 0 or shown[dot_pos - 1:dot_pos] == b".":
+            return None
+        before_dot = shown[:dot_pos]
+        if re.search(rb"(?<!\w)\d+\Z", before_dot):
+            return None
+        prefix = dot_match[1].decode() if dot_match[1] else ""
+        replace_range = lines.range(dot_pos + 1, at, self.unit)
+        # Numeric type bounds like `usize.max`, `u8.min`.
+        num_match = re.search(rb"(?<!\w)([A-Za-z_]\w*)\Z", before_dot)
+        if num_match and num_match[1].decode() in names.NUMBERS:
+            num_type = num_match[1].decode()
+            bounds = [("min", "constant", f"{num_type}.min: {num_type}"), ("max", "constant", f"{num_type}.max: {num_type}")]
+            return [{"label": label, "kind": COMPLETIONS[kind], "detail": detail, "sortText": f"{idx:04}",
+                     "textEdit": {"range": replace_range, "newText": label}}
+                    for idx, (label, kind, detail) in enumerate(bounds) if label.startswith(prefix)]
+        # Patch out `.prefix` with spaces so the unsaved buffer parses with unchanged byte offsets.
+        patched = shown[:dot_pos] + b" " * (at - dot_pos) + shown[at:]
+        program, module, recv_end = None, None, dot_pos
+        with contextlib.suppress(Problem):
+            program, module = self.load_overlay(view, here, patched)
+        if module is None:
+            with contextlib.suppress(Problem):
+                program, module = self.load_overlay(view, here, shown)
+        if module is None and source is not None:
+            mapped = Change(shown, source).carry(dot_pos)
+            if mapped is not None:
+                with contextlib.suppress(Problem):
+                    program, module = view.load(here)
+                    recv_end = mapped
+        if module is None:
+            return []
+        resolved = self.resolve_receiver(view, program, module, recv_end)
+        if not resolved:
+            return []
+        entries = member_items(*resolved, module.path)
+        items = [{"label": label, "kind": COMPLETIONS.get(kind, 1), "detail": detail, "sortText": f"{idx:04}",
+                  "textEdit": {"range": replace_range, "newText": label}}
+                 for idx, (label, kind, detail) in enumerate(entries) if label.startswith(prefix)]
+        return items[:FITS]
+
+    def prefix_completions(self, view, here, source, shown, at, lines):
+        """Prefix completions for locals, same-file/imported symbols, built-ins, and auto-imported project/stdlib symbols."""
+        word_match = re.search(rb"([A-Za-z_]\w*)\Z", shown[:at])
+        if not word_match:
+            return []
+        prefix = word_match[1].decode()
+        word_start = word_match.start(1)
+        # Don't offer completions on declaration names right after `fn`, `type`, `let`, `let mut`.
+        before_word = shown[:word_start]
+        if re.search(rb"\b(?:fn|type|let(?:\s+mut)?)\s+\Z", before_word):
+            return []
+        replace_range = lines.range(word_start, at, self.unit)
+        program, module, mapped_at = None, None, at
+        if source == shown:
+            with contextlib.suppress(Problem):
+                program, module = view.load(here)
+        if module is None:
+            # Try loading readable fallback mapped to cursor.
+            if source is not None:
+                with contextlib.suppress(Problem):
+                    program, module = view.load(here)
+                    mapped_at = Change(shown, source).carry(word_start)
+                    if mapped_at is None:
+                        mapped_at = Change(shown, source).carry(at)
+        items, seen = [], set()
+
+        def add_item(group, label, kind, detail, extra_edits=None):
+            key = (label, bool(extra_edits), detail if extra_edits else "")
+            if key in seen:
+                return
+            seen.add(key)
+            entry = {"label": label, "kind": COMPLETIONS.get(kind, 1), "detail": detail, "sortText": f"{group}_{label}",
+                     "textEdit": {"range": replace_range, "newText": label}}
+            if extra_edits:
+                entry["additionalTextEdits"] = extra_edits
+            items.append(entry)
+
+        # Group 0: Locals, parameters, payloads, loop vars in scope at cursor.
+        if module is not None and mapped_at is not None:
+            for name, binding in sorted(scope_bindings(module, mapped_at).items()):
+                if name.startswith(prefix) and name != "_":
+                    ty = spelled(binding.type)
+                    add_item(0, name, binding.kind, f"{name}: {ty}" if ty else binding.kind)
+        # Group 1: Same-file declarations and already-imported symbols (values, types, variants).
+        in_scope_names = set(seen_name for seen_name, _, _ in seen)
+        if module is not None:
+            decl_sigs = {}
+            for mod in program.modules.values():
+                rows = view.declarations(mod.path, mod.source)
+                if not isinstance(rows, str):
+                    for row in rows:
+                        decl_sigs[(mod.path, row.name)] = row.signature
+            for name, binding in sorted({**module.types, **module.values}.items()):
+                if not name.startswith(prefix) or name == "main" or name in in_scope_names:
+                    continue
+                if isinstance(binding, Binding):
+                    sig = decl_sigs.get((binding.module.path, binding.name)) or (f"{binding.owner.name}.{binding.name}" if binding.owner else binding.kind)
+                    add_item(1, name, binding.kind, sig)
+                    in_scope_names.add(name)
+        else:
+            rows = view.declarations(here, source) if source is not None else "unreadable"
+            if not isinstance(rows, str):
+                for row in sorted(rows, key=lambda one: one.name):
+                    if row.name.startswith(prefix) and row.name != "main" and row.name not in in_scope_names:
+                        add_item(1, row.name, row.kind, row.signature)
+                        in_scope_names.add(row.name)
+                    if row.kind == "union":
+                        for member_name in row.members:
+                            if member_name.startswith(prefix) and member_name not in in_scope_names:
+                                add_item(1, member_name, "variant", f"{row.name}.{member_name}")
+                                in_scope_names.add(member_name)
+        # Group 2: Language built-ins and primitive types.
+        for name, sig in sorted(built_in.signatures().items()):
+            if name.startswith(prefix) and name not in in_scope_names:
+                add_item(2, name, "function", sig)
+                in_scope_names.add(name)
+        for prim in PRIMITIVES:
+            if prim.startswith(prefix) and prim not in in_scope_names:
+                add_item(2, prim, "type", "built-in type")
+                in_scope_names.add(prim)
+        for lit, detail in (("Ok", "Result.Ok"), ("Err", "Result.Err"), ("true", "Bool"), ("false", "Bool")):
+            if lit.startswith(prefix) and lit not in in_scope_names:
+                add_item(2, lit, "variant" if lit in ("Ok", "Err") else "literal", detail)
+                in_scope_names.add(lit)
+        # Group 3: Unimported `pub` symbols from project modules and `std/*` with automatic `use` insertion.
+        prefix_bytes = prefix.encode()
+        bases = view.program().bases(here)
+        candidates = []
+        for library in (False, True):
+            for file_path, src in sorted(view.now[library].items()):
+                if file_path == here or (library and file_path in view.now[False]):
+                    continue
+                if prefix_bytes not in src:
+                    continue
+                if not library and names.MAIN.search(src):
+                    continue
+                mod_path = module_path_for(view, file_path, bases)
+                if not mod_path:
+                    continue
+                rows = view.declarations(file_path, src)
+                if isinstance(rows, str):
+                    continue
+                for row in rows:
+                    if not row.public:
+                        continue
+                    if row.name.startswith(prefix) and row.name not in in_scope_names:
+                        candidates.append((row.name, mod_path, row.name, row.kind, row.signature))
+                    if row.kind == "union":
+                        for member_name in row.members:
+                            if member_name.startswith(prefix) and member_name not in in_scope_names:
+                                candidates.append((member_name, mod_path, row.name, "variant", f"{row.name}.{member_name}"))
+        for label, mod_path, import_sym, kind, sig in sorted(candidates):
+            extra = import_edits(shown, mod_path, import_sym, self.unit, lines)
+            add_item(3, label, kind, f"{sig} (use {mod_path}.{{{import_sym}}})", extra)
+            if len(items) >= FITS:
+                break
+        return items[:FITS]
+
+    def workspace_edit(self, uri, version, edits):
+        """Wrap single-file TextEdits into a WorkspaceEdit matching the client's capabilities."""
+        if self.client["changes"]:
+            return {"documentChanges": [{"textDocument": {"uri": uri, "version": version}, "edits": edits}]}
+        return {"changes": {uri: edits}}
+
+    def diagnose_file(self, view, here, shown):
+        """Run a quick compiler check on `here` with `shown` to obtain structured diagnostic metadata synchronously."""
+        lines = Lines(shown)
+        try:
+            program, module = self.load_overlay(view, here, shown)
+        except Problem as problem:
+            if problem.module and problem.start is not None:
+                diag = self.mistake(lines, str(problem), problem.start, problem.end, None, problem.code)
+                return [(diag, {"code": problem.code, "message": str(problem), "span": (problem.start, problem.end)})]
+            return []
+        text = shown if module.has_main else shown + MAIN
+        done = self.begin(view).commands.run([view.compiler, "--json", "--no-verify", "--file", here, "--root", module.base or view.root,
+                                              "--std-root", view.std, "--overlay-stdin"], input=text)
+        if done.returncode <= 0:
             return []
         try:
-            result = self.begin(view).answer("holes", "--", path)
-        except Problem as problem:
-            # An editor asks on its own, so a message would only be in the way.
-            say(self.why(problem))
+            row = mcp_server.mistake(done)
+        except Problem:
             return []
-        hole = next((one for one in result["holes"] if one["start"] == start), None)
-        if not hole:
+        place = os.path.realpath(row.get("file", here))
+        if place != os.path.realpath(here):
             return []
-        range = Lines(source).range(start, start + 1, self.unit)
-        return [{"label": one["text"], "kind": COMPLETIONS.get(one["kind"], 1), "detail": one.get("signature") or f"{one['kind']} of type {hole['type']}", "sortText": f"{index:04}", "filterText": "_",
-                 "textEdit": {"range": range, "newText": one["text"]}} for index, one in enumerate(hole["fits"][:FITS])]
+        msg = mcp_server.detail(row, shown)
+        start, end = row.get("start"), row.get("end")
+        diag = self.mistake(lines, msg, start, end, row.get("line"), row.get("code"))
+        meta = {"code": row.get("code"), "message": msg, "span": (start, end), "line": row.get("line"),
+                **{k: row[k] for k in ("expected", "actual", "missing", "missing_cases") if k in row}}
+        return [(diag, meta)]
+
+    def code_action(self, params, documents):
+        """Compiler-driven quick fixes: missing match arms, missing effect annotations, and missing imports."""
+        uri = member(params, "textDocument", "uri")
+        req_range = params.get("range")
+        if not isinstance(req_range, dict):
+            raise Refused(-32602, "range is missing, or it isn't what it should be")
+        coordinates(req_range.get("start"))
+        coordinates(req_range.get("end"))
+        only = asked(params, "context", "only")
+        if isinstance(only, list) and only and not any(kind == "quickfix" or kind.startswith("quickfix.") or kind == "" for kind in only if isinstance(kind, str)):
+            return []
+        view, here, source, shown = self.about(params, documents, True)
+        if view is None or shown is None or source != shown:
+            return []
+        document = documents.get(uri)
+        version = document.version if document else None
+        lines = Lines(shown)
+        cached = self.diagnostics.get(uri)
+        pairs = cached[1] if cached and cached[0] == shown else self.diagnose_file(view, here, shown)
+        if not pairs:
+            return []
+        try:
+            program, module = view.load(here)
+        except Problem:
+            program, module = None, None
+        actions = []
+        for diag, row in pairs:
+            if not ranges_overlap(diag["range"], req_range):
+                continue
+            code = row.get("code") or diag.get("code")
+            message = row.get("message") or diag.get("message", "")
+            span = row.get("span") or (lines.offset(diag["range"]["start"], self.unit), lines.offset(diag["range"]["end"], self.unit))
+            # 1. Insert missing `match` arms from `missing_cases`.
+            if code == "missing_case" and module is not None:
+                raw_cases = row.get("missing_cases") or ([row["missing"]] if row.get("missing") else [])
+                cases = [case.rpartition(".")[2] for case in raw_cases if case]
+                if cases and (edit := self.fix_missing_match(module, shown, span, cases, lines)):
+                    title = f"Add missing match arm: {cases[0]}" if len(cases) == 1 else f"Add missing match arms: {', '.join(cases)}"
+                    actions.append({"title": title, "kind": "quickfix", "isPreferred": True, "diagnostics": [diag],
+                                    "edit": self.workspace_edit(uri, version, [edit])})
+            # 2. Add or update missing `!{...}` effect annotation on the enclosing function.
+            if code == "missing_effect" and module is not None:
+                if fix := self.fix_missing_effect(module, shown, span, row, message, lines):
+                    title, edit = fix
+                    actions.append({"title": title, "kind": "quickfix", "isPreferred": True, "diagnostics": [diag],
+                                    "edit": self.workspace_edit(uri, version, [edit])})
+            # 3. Suggest missing imports for unknown functions, types, constructors, or locals.
+            unknown = re.search(r"unknown (?:function|type|constructor|local) (\w+)", message)
+            if unknown and unknown[1] != "_":
+                for mod_path, import_sym in self.find_import_candidates(view, here, unknown[1])[:5]:
+                    edits = import_edits(shown, mod_path, import_sym, self.unit, lines)
+                    if edits:
+                        actions.append({"title": f"Import '{import_sym}' from '{mod_path}'", "kind": "quickfix", "diagnostics": [diag],
+                                        "edit": self.workspace_edit(uri, version, edits)})
+        self.same({uri: document})
+        return actions
+
+    def fix_missing_match(self, module, shown, span, cases, lines):
+        """Build a TextEdit inserting missing `match` arms with payload awareness."""
+        start = span[0] if span[0] is not None else 0
+        match_node = None
+
+        def find_match(node):
+            nonlocal match_node
+            if node.kind == "match" and node.start <= start <= node.end:
+                match_node = node
+            for kid in node.kids:
+                if kid.start <= start <= kid.end:
+                    find_match(kid)
+
+        find_match(module.root)
+        if match_node is None:
+            return None
+        close_brace = shown.rfind(b"}", match_node.start, match_node.end)
+        if close_brace < 0:
+            return None
+        patterns = []
+        for case in cases:
+            if case in ("Ok", "Err"):
+                patterns.append(f"{case}(_)")
+            else:
+                binding = module.values.get(case)
+                has_payload = isinstance(binding, Binding) and binding.kind == "variant" and len(binding.node.kids) > 1
+                patterns.append(f"{case}(_)" if has_payload else case)
+        arms = [kid for kid in match_node.kids[1:] if kid.kind == "arm"]
+        multiline = b"\n" in shown[match_node.start:close_brace]
+        if arms:
+            after_last = shown[arms[-1].end:close_brace]
+            comma = re.match(rb"[ \t]*,", after_last)
+            insert_at = arms[-1].end + comma.end() if comma else arms[-1].end
+            if multiline:
+                line_start = shown.rfind(b"\n", 0, arms[-1].start) + 1
+                indent = re.match(rb"[ \t]*", shown[line_start:arms[-1].start])[0].decode()
+                body = ",\n".join(f"{indent}{pat} => _" for pat in patterns)
+                new_text = f"\n{body}," if comma else f",\n{body}"
+            else:
+                body = ", ".join(f"{pat} => _" for pat in patterns)
+                new_text = f" {body}" if comma else f", {body}"
+        else:
+            insert_at = close_brace
+            new_text = " " + ", ".join(f"{pat} => _" for pat in patterns) + " "
+        return {"range": lines.range(insert_at, insert_at, self.unit), "newText": new_text}
+
+    def fix_missing_effect(self, module, shown, span, row, message, lines):
+        """Build a `(title, TextEdit)` adding or updating the function's `!{...}` effect row."""
+        hint = re.search(r"Write !\{([^}]*)\} after the result type of (\w+)", message)
+        fn_node, new_effects = None, None
+        if hint:
+            new_effects = [eff.strip() for eff in hint[1].split(",") if eff.strip()]
+            fn_name = hint[2]
+            fn_node = next((node for node, _ in module.declarations() if node.kind == "function" and node.kids[0].text == fn_name), None)
+        if fn_node is None:
+            start = span[0] if span[0] is not None else 0
+            owner = module.inside(start)
+            if not owner or owner.kind != "function":
+                return None
+            fn_node, fn_name = owner.node, owner.name
+            eff_node = next((kid for kid in fn_node.kids if kid.kind == "effects"), None)
+            existing = [leaf.text for leaf in eff_node.kids] if eff_node else []
+            missing = row.get("expected")
+            if not missing:
+                return None
+            new_effects = [*existing, *([missing] if missing not in existing else [])]
+        eff_node = next((kid for kid in fn_node.kids if kid.kind == "effects"), None)
+        effect_text = f"!{{{','.join(new_effects)}}}"
+        if eff_node is not None:
+            edit = {"range": lines.range(eff_node.start, eff_node.end, self.unit), "newText": effect_text}
+        else:
+            first = 2 if len(fn_node.kids) > 1 and fn_node.kids[1].kind == "generics" else 1
+            ret_end = fn_node.kids[first + 1].end
+            edit = {"range": lines.range(ret_end, ret_end, self.unit), "newText": " " + effect_text}
+        missing_name = row.get("expected")
+        title = f"Add effect '{missing_name}' to '{fn_name}'" if missing_name else f"Update effects of '{fn_name}' to {effect_text}"
+        return title, edit
+
+    def find_import_candidates(self, view, here, symbol):
+        """Find `(mod_path, import_symbol)` pairs in project modules and `std/*` that export `symbol`."""
+        bases = view.program().bases(here)
+        word_bytes = symbol.encode()
+        found = []
+        for library in (False, True):
+            for file_path, src in sorted(view.now[library].items()):
+                if file_path == here or (library and file_path in view.now[False]):
+                    continue
+                if word_bytes not in src:
+                    continue
+                if not library and names.MAIN.search(src):
+                    continue
+                mod_path = module_path_for(view, file_path, bases)
+                if not mod_path:
+                    continue
+                rows = view.declarations(file_path, src)
+                if isinstance(rows, str):
+                    continue
+                for row in rows:
+                    if not row.public:
+                        continue
+                    if row.name == symbol or (row.kind == "union" and symbol in row.members):
+                        found.append((mod_path, row.name))
+        return sorted(set(found))
+
+    def inlay_hints(self, params, documents):
+        """Inferred `let` binding types and function effect (and proof) summaries inside the requested range."""
+        uri = member(params, "textDocument", "uri")
+        req_range = params.get("range")
+        if not isinstance(req_range, dict):
+            raise Refused(-32602, "range is missing, or it isn't what it should be")
+        coordinates(req_range.get("start"))
+        coordinates(req_range.get("end"))
+        view, here, source, shown = self.about(params, documents)
+        if view is None or source is None or shown is None or len(shown) > names.LARGEST:
+            return []
+        lines = Lines(shown)
+        req_start = lines.offset(req_range["start"], self.unit)
+        req_end = lines.offset(req_range["end"], self.unit)
+        try:
+            _, module = view.load(here)
+        except Problem:
+            return []
+        change = Change(source, shown) if source != shown else None
+
+        def map_offset(offset):
+            return offset if change is None else change.carry(offset)
+
+        def map_span(start, end):
+            if change is None:
+                return start, end
+            place = change.carry(start, end)
+            return place if place and intact(source, start, end, shown, place) else None
+
+        hints = []
+        # 1. Inferred `let` / `let mut` binding types (skip explicitly typed bindings and `_`).
+        probes = 0
+        for node, _ in module.declarations():
+            if node.kind != "function":
+                continue
+            body = node.kids[-1]
+            waiting = [body]
+            while waiting:
+                cur = waiting.pop()
+                if cur.kind in ("bind", "mutable"):
+                    leaf = cur.kids[0]
+                    if leaf.text != "_":
+                        mapped = map_span(leaf.start, leaf.end)
+                        if mapped and req_start <= mapped[1] <= req_end:
+                            item = module.table[leaf.index]
+                            ty = spelled(item.type) if isinstance(item, Binding) else None
+                            if ty is None and probes < 20:
+                                probes += 1
+                                ty = self.measured(view, module, leaf)
+                            if ty:
+                                hints.append({"position": lines.place(mapped[1], self.unit), "label": f": {ty}", "kind": 1, "paddingLeft": False, "paddingRight": False})
+                waiting.extend(reversed(cur.kids))
+        # 2. Inferred function effect summaries (for functions without explicit `!{...}`) and proof status when available.
+        known_effects = {}
+        with contextlib.suppress(Problem):
+            known_effects = self.cached_effects(view, here, source)
+        real_path = view.real(here)
+        proof = self.proofs.get(real_path) if self.contracts else None
+        if proof is not None and proof.source != shown:
+            proof = None
+        for node, _ in module.declarations():
+            if node.kind != "function":
+                continue
+            fn_name = node.kids[0].text
+            first = 2 if len(node.kids) > 1 and node.kids[1].kind == "generics" else 1
+            ret_node = node.kids[first + 1]
+            pos = map_offset(ret_node.end)
+            if pos is None or not (req_start <= pos <= req_end):
+                continue
+            has_declared_effects = any(kid.kind == "effects" for kid in node.kids)
+            if not has_declared_effects and known_effects.get(fn_name) is not None:
+                eff_label = f"!{{{','.join(known_effects[fn_name])}}}"
+                hints.append({"position": lines.place(pos, self.unit), "label": eff_label, "kind": 1, "paddingLeft": True, "paddingRight": False})
+            if proof is not None and any(kid.kind in names.CLAUSES for kid in node.kids):
+                fn_range = lines.range(node.start, node.end, self.unit)
+                wrong_diags = [diag for p, diag in proof.wrong if p == real_path and ranges_overlap(diag["range"], fn_range)]
+                if wrong_diags:
+                    status = "refuted" if any(d["severity"] == ERROR for d in wrong_diags) else "unproved"
+                elif (real_path, fn_name) in proof.reached:
+                    status = "proved"
+                else:
+                    status = None
+                if status:
+                    eff_node = next((kid for kid in node.kids if kid.kind == "effects"), None)
+                    anchor = map_offset(eff_node.end) if eff_node is not None else pos
+                    if anchor is not None and req_start <= anchor <= req_end:
+                        hints.append({"position": lines.place(anchor, self.unit), "label": f"[{status}]", "paddingLeft": True, "paddingRight": False})
+        hints.sort(key=lambda h: (h["position"]["line"], h["position"]["character"], h["label"]))
+        return hints
 
     # Checks
 
@@ -1584,12 +2584,16 @@ class Server(mcp_server.Server):
             if tools.stopped:
                 raise Problem("stopped", "stopped")
 
-        def tell(path, *mistake):
+        def tell(path, *mistake, meta=None):
             if path not in lines:
                 lines[path] = Lines(now.get(path, ("", b""))[1])
-            row, rows = self.mistake(lines[path], *mistake), found.setdefault(self.uri(os.path.join(root, path)), [])
+            uri = self.uri(os.path.join(root, path))
+            row, rows = self.mistake(lines[path], *mistake), found.setdefault(uri, [])
             if row not in rows:
                 rows.append(row)
+            if meta is not None:
+                diag_meta.setdefault(uri, []).append((row, meta))
+        diag_meta = {}
         # The compiler reads the external library. Parse its declarations only when a question needs them.
         for path, source in view.now[False].items():
             if source not in view.trees:
@@ -1625,7 +2629,14 @@ class Server(mcp_server.Server):
                 failed[root] = why
                 tell(row["file"], why, *row["span"], row["line"], "not_checked")
             else:
-                tell(row["file"], row["message"], *row["span"], row["line"], row.get("code"))
+                tell(row["file"], row["message"], *row["span"], row["line"], row.get("code"), meta=row)
+        for path, (kind, data) in now.items():
+            if kind == "file":
+                uri = self.uri(os.path.join(root, path))
+                if uri in diag_meta:
+                    self.diagnostics[uri] = (data, diag_meta[uri])
+                elif uri in self.diagnostics:
+                    del self.diagnostics[uri]
         self.elsewhere(view, problems)
         wrong, unused = {row["file"] for row in problems}, {}
         unread = [source for path, (kind, source) in now.items() if kind == "file" and isinstance(view.declarations(os.path.join(view.root, path), source), str)]
@@ -1743,7 +2754,8 @@ class Server(mcp_server.Server):
 NOTICES = {"initialized": Server.initialized, "textDocument/didOpen": Server.opened, "textDocument/didChange": Server.changed, "textDocument/didClose": Server.closed, "textDocument/didSave": Server.stored,
            "workspace/didChangeWatchedFiles": lambda self, params: self.disturb(), "workspace/didChangeWorkspaceFolders": Server.moved, "$/cancelRequest": lambda self, params: self.cancel(params.get("id"))}
 ANSWERS = {"textDocument/hover": Server.hover, "textDocument/definition": Server.definition, "textDocument/references": Server.references, "textDocument/documentSymbol": Server.symbols,
-           "textDocument/formatting": Server.formatting, "textDocument/prepareRename": Server.prepare, "textDocument/rename": Server.rename, "textDocument/completion": Server.completion}
+           "textDocument/formatting": Server.formatting, "textDocument/prepareRename": Server.prepare, "textDocument/rename": Server.rename, "textDocument/completion": Server.completion,
+           "textDocument/codeAction": Server.code_action, "textDocument/inlayHint": Server.inlay_hints}
 
 
 def main():

@@ -844,11 +844,291 @@ class LspTests(unittest.TestCase):
             self.assertEqual([one["label"] for one in found], ["n", "double(_)", "pick(_)"])
             self.assertEqual(applied(text, [found[1]["textEdit"]]), text.replace("=> _", "=> double(_)"))
             self.assertEqual((found[0]["detail"], found[1]["detail"], found[1]["filterText"]), ("payload of type usize", "double(x:usize)->usize", "_"))
-        for place in ("pick(", "print_num", "_num"):
-            self.assertEqual(client.ask("textDocument/completion", client.at("main.slop", place, 1)), [])
+        for place in ("// é😀", "fn pick(", '"é😀"'):
+            self.assertEqual(client.ask("textDocument/completion", client.at("main.slop", place, 3)), [], place)
         # An editor asks by itself while somebody types, so a mistake elsewhere isn't worth a message.
         client.change("main.slop", text + "fn (", 2)
         self.assertEqual(client.ask("textDocument/completion", client.at("main.slop", "_,", 1)), [])
+
+    def test_prefix_completion(self):
+        self.write({"lib/extra.slop": "pub fn triple(n:usize)->usize = n*3\nfn secret()->usize = 9\n"})
+        client = self.client("--std-root", str(ROOT / "std"))
+        text = "// é😀\n" + MAIN.replace("print_num(p.across)", "let local_val = 1\n  print_num(p.across + lo)")
+        client.open("main.slop", text)
+        # Local binding in scope (after UTF-16 surrogate pair on an earlier line, plus same-line emoji check).
+        found = client.ask("textDocument/completion", client.at("main.slop", "+ lo)", 4))
+        labels = [one["label"] for one in found]
+        self.assertIn("local_val", labels)
+        loc = next(one for one in found if one["label"] == "local_val")
+        self.assertEqual(applied(text, [loc["textEdit"]]), text.replace("+ lo)", "+ local_val)"))
+        # Imported and same-file symbols + built-ins.
+        built = client.ask("textDocument/completion", client.at("main.slop", "print_num", 6))
+        self.assertIn("print_num", [one["label"] for one in built])
+        self.assertIn("print_line", [one["label"] for one in built])
+        # Unimported project module symbol includes automatic `use` insertion.
+        auto_text = MAIN.replace("print_num(p.across)", 'let s = "é😀"\n  print_num(tri)')
+        client.change("main.slop", auto_text, 2)
+        found = client.ask("textDocument/completion", client.at("main.slop", "tri)", 3))
+        tri = next(one for one in found if one["label"] == "triple")
+        self.assertNotIn("secret", [one["label"] for one in found])
+        self.assertTrue(tri.get("additionalTextEdits"))
+        after = applied(auto_text, [tri["textEdit"], *tri["additionalTextEdits"]])
+        self.assertIn("use lib.extra.{triple}\n", after)
+        self.assertIn("print_num(triple)", after)
+        # Unimported stdlib symbol merges or inserts `use std.*`.
+        std_text = MAIN.replace("print_num(p.across)", "print_num(byte_l)")
+        client.change("main.slop", std_text, 3)
+        found = client.ask("textDocument/completion", client.at("main.slop", "byte_l)", 6))
+        bl = next(one for one in found if one["label"] == "byte_len")
+        after_std = applied(std_text, [bl["textEdit"], *bl["additionalTextEdits"]])
+        self.assertIn("use std.text.{byte_len}\n", after_std)
+        # Unsaved buffer overlay in another module is immediately visible for auto-import merge.
+        client.open("lib/math.slop", MATH + "pub fn quadruple(x:usize)->usize = x*4\n")
+        quad_text = MAIN.replace("print_num(p.across)", "print_num(quad)")
+        client.change("main.slop", quad_text, 4)
+        found = client.ask("textDocument/completion", client.at("main.slop", "quad)", 4))
+        quad = next(one for one in found if one["label"] == "quadruple")
+        after_merge = applied(quad_text, [quad["textEdit"], *quad["additionalTextEdits"]])
+        self.assertIn("use lib.math.{double,Point,quadruple}", after_merge)
+        self.assertIn("print_num(quadruple)", after_merge)
+        self.assertEqual(client.close(), 0)
+
+    def test_dot_completion(self):
+        self.write({"lib/secret.slop": "pub type Hidden = opaque { pin:usize }\npub fn make_hidden()->Hidden = Hidden(1)\npub fn peek(h:Hidden)->usize = h.pin\n",
+                    "lib/box.slop": "use lib.math.{Point}\npub type Box = { pt:Point }\npub type Pair[A,B] = { first:A, second:B }\n"})
+        client = self.client()
+        # Record fields (including unsaved incomplete `p.` and prefix `p.na`, with UTF-16 emoji on the same line).
+        text = MAIN.replace("print_num(p.across)", 'let tag = "é😀"\n  print_num(p.)')
+        client.open("main.slop", text)
+        found = client.ask("textDocument/completion", client.at("main.slop", "p.)", 2))
+        self.assertEqual([(one["label"], one["detail"]) for one in found], [("across", "across: usize"), ("name", "name: Bytes")])
+        self.assertEqual(applied(text, [found[0]["textEdit"]]), text.replace("p.)", "p.across)"))
+        utf16_text = MAIN.replace("print_num(p.across)", 'print_num(join_bytes("é😀", p.na).len)')
+        client.change("main.slop", utf16_text, 2)
+        found = client.ask("textDocument/completion", client.at("main.slop", "p.na)", 4))
+        self.assertEqual([one["label"] for one in found], ["name"])
+        self.assertEqual(applied(utf16_text, [found[0]["textEdit"]]), utf16_text.replace("p.na)", "p.name)"))
+        # Mutable Vec, immutable Vec, ByteVec, Bytes, ByteView, writable slice, read-only slice, chained & generic records, opaque records, and numeric bounds.
+        base_vecs = """\
+use lib.secret.{Hidden,make_hidden}
+use lib.math.{Point}
+use lib.box.{Box,Pair}
+fn work(mut s:[usize], in ro:[usize])->Unit = {
+  let mut mv = Vec[usize]()
+  let iv = Vec[usize]()
+  let mut bv = byte_vec()
+  let bview = vec_view(bv)
+  let bs = join_bytes("a","b")
+  let h = make_hidden()
+  let bx = Box(Point(1,"x"))
+  let pr = Pair[usize,Bytes](1,"x")
+  let _ = TARGET
+  ()
+}
+fn main()->Unit = ()
+"""
+        client.open("vecs.slop", base_vecs.replace("TARGET", "mv.len"))
+        cases = (
+            ("mv.", ["len", "view", "push", "pop", "set", "clear", "swap_remove"]),
+            ("iv.", ["len", "view"]),
+            ("bv.", ["len", "view", "push", "pop", "set", "clear"]),
+            ("bview.", ["len"]),
+            ("bs.", ["len"]),
+            ("s.", ["len", "set"]),
+            ("ro.", ["len"]),
+            ("h.", []),
+            ("bx.pt.", ["across", "name"]),
+            ("pr.", ["first", "second"]),
+            ("usize.", ["min", "max"]),
+        )
+        for version, (expr, expected) in enumerate(cases, 2):
+            client.change("vecs.slop", base_vecs.replace("TARGET", expr), version)
+            got = [one["label"] for one in client.ask("textDocument/completion", client.at("vecs.slop", "let _ = " + expr, 8 + len(expr)))]
+            self.assertEqual(got, expected, expr)
+            if expr == "pr.":
+                details = [one["detail"] for one in client.ask("textDocument/completion", client.at("vecs.slop", "let _ = " + expr, 8 + len(expr)))]
+                self.assertEqual(details, ["first: usize", "second: Bytes"])
+        # Dot completion also works right after `.` before an existing member name (e.g. `mv.|len`).
+        client.change("vecs.slop", base_vecs.replace("TARGET", "mv.len"), len(cases) + 2)
+        self.assertEqual([one["label"] for one in client.ask("textDocument/completion", client.at("vecs.slop", "mv.len", 3))], ["len", "view", "push", "pop", "set", "clear", "swap_remove"])
+        # Inside its own module, an opaque record's fields ARE visible.
+        client.open("lib/secret.slop", "pub type Hidden = opaque { pin:usize }\npub fn make_hidden()->Hidden = Hidden(1)\npub fn peek(h:Hidden)->usize = h.\n")
+        self.assertEqual([one["label"] for one in client.ask("textDocument/completion", client.at("lib/secret.slop", "h.", 2))], ["pin"])
+        self.assertEqual(client.close(), 0)
+
+    def test_use_import_completion(self):
+        self.write({"lib/util.slop": "pub fn helper()->usize = 1\nfn hidden()->usize = 2\n"})
+        client = self.client("--std-root", str(ROOT / "std"))
+        # Module path completion: top-level, project folder, and stdlib (excluding core).
+        client.open("main.slop", "use \nfn main()->Unit = ()\n")
+        top = [one["label"] for one in client.ask("textDocument/completion", client.at("main.slop", "use ", 4))]
+        self.assertIn("std", top)
+        self.assertIn("lib", top)
+        self.assertNotIn("main", top)
+        client.change("main.slop", "use lib.\nfn main()->Unit = ()\n", 2)
+        sub = [one["label"] for one in client.ask("textDocument/completion", client.at("main.slop", "use lib.", 8))]
+        self.assertEqual(sub, ["math", "util"])
+        client.change("main.slop", "use std.\nfn main()->Unit = ()\n", 3)
+        std_mods = [one["label"] for one in client.ask("textDocument/completion", client.at("main.slop", "use std.", 8))]
+        self.assertIn("option", std_mods)
+        self.assertIn("text", std_mods)
+        self.assertNotIn("core", std_mods)
+        # Exported symbol completion inside `{...}`, omitting private and already-imported names, respecting unsaved overlays.
+        client.open("lib/util.slop", "pub fn helper()->usize = 1\npub fn live_added()->usize = 3\nfn hidden()->usize = 2\n")
+        client.change("main.slop", "use lib.util.{}\nfn main()->Unit = ()\n", 4)
+        syms = [one["label"] for one in client.ask("textDocument/completion", client.at("main.slop", "{", 1))]
+        self.assertEqual(syms, ["helper", "live_added"])
+        client.change("main.slop", "use lib.util.{helper, li}\nfn main()->Unit = ()\n", 5)
+        found = client.ask("textDocument/completion", client.at("main.slop", "li}", 2))
+        self.assertEqual([one["label"] for one in found], ["live_added"])
+        self.assertEqual(applied(client.sources["main.slop"], [found[0]["textEdit"]]), "use lib.util.{helper, live_added}\nfn main()->Unit = ()\n")
+        self.assertEqual(client.close(), 0)
+
+    def test_code_actions(self):
+        client = self.client("--std-root", str(ROOT / "std"))
+        # 1. Missing match arms (both unit and payload variants, with UTF-16 emoji before the match).
+        missing_match = """\
+type Status = Ready(usize) | Busy | Done
+fn show(s:Status)->usize = {
+  let tag = "é😀"
+  match s {
+    Ready(n) => n
+  }
+}
+fn main()->Unit = print_num(show(Busy))
+"""
+        client.open("match.slop", missing_match)
+        diags = client.problems("match.slop", 1, bool)
+        self.assertEqual(len(diags), 1)
+        pos = client.at("match.slop", "match s")["position"]
+        actions = client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("match.slop")}, "range": {"start": pos, "end": pos}, "context": {"diagnostics": []}})
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0]["kind"], "quickfix")
+        self.assertIn("Busy", actions[0]["title"])
+        self.assertIn("Done", actions[0]["title"])
+        edits = actions[0]["edit"]["documentChanges"][0]["edits"]
+        fixed_match = applied(missing_match, edits)
+        self.assertIn("Busy => _", fixed_match)
+        self.assertIn("Done => _", fixed_match)
+        # Missing payload variant gets `Ready(_) => _`.
+        missing_payload = missing_match.replace("Ready(n) => n", "Busy => 1,\n    Done => 2")
+        client.change("match.slop", missing_payload, 2)
+        client.problems("match.slop", 2, bool)
+        actions = client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("match.slop")}, "range": {"start": pos, "end": pos}, "context": {"diagnostics": []}})
+        fixed_payload = applied(missing_payload, actions[0]["edit"]["documentChanges"][0]["edits"])
+        self.assertIn("Ready(_) => _", fixed_payload)
+
+        # 2. Missing effect annotation quick fix.
+        missing_eff = """\
+fn talk()->Unit !{} = {
+  print_num(1)
+}
+fn main()->Unit = talk()
+"""
+        client.open("eff.slop", missing_eff)
+        client.problems("eff.slop", 1, bool)
+        eff_pos = client.at("eff.slop", "print_num")["position"]
+        actions = client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("eff.slop")}, "range": {"start": eff_pos, "end": eff_pos}, "context": {"diagnostics": []}})
+        eff_fix = next(a for a in actions if "io" in a["title"])
+        fixed_eff = applied(missing_eff, eff_fix["edit"]["documentChanges"][0]["edits"])
+        self.assertIn("fn talk()->Unit !{io} =", fixed_eff)
+        client.change("eff.slop", fixed_eff, 2)
+        self.assertEqual(client.problems("eff.slop", 2, lambda rows: not rows), [])
+
+        # 3. Missing import quick fix (both inserting a new `use` line and merging into an existing one).
+        missing_imp = "fn main()->Unit = print_num(double(2))\n"
+        client.open("imp.slop", missing_imp)
+        client.problems("imp.slop", 1, bool)
+        imp_pos = client.at("imp.slop", "double(2)")["position"]
+        actions = client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("imp.slop")}, "range": {"start": imp_pos, "end": imp_pos}, "context": {"diagnostics": []}})
+        imp_fix = next(a for a in actions if a["title"] == "Import 'double' from 'lib.math'")
+        fixed_imp = applied(missing_imp, imp_fix["edit"]["documentChanges"][0]["edits"])
+        self.assertEqual(fixed_imp, "use lib.math.{double}\n" + missing_imp)
+        client.change("imp.slop", fixed_imp, 2)
+        self.assertEqual(client.problems("imp.slop", 2, lambda rows: not rows), [])
+        # Merge into existing `use lib.math.{double}` when `Point` is used without importing it.
+        merge_imp = "use lib.math.{double}\nfn main()->Unit = {\n  let p = Point(double(1), \"ok\")\n  print_num(p.across)\n}\n"
+        client.change("imp.slop", merge_imp, 3)
+        client.problems("imp.slop", 3, bool)
+        pt_pos = client.at("imp.slop", "Point(")["position"]
+        actions = client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("imp.slop")}, "range": {"start": pt_pos, "end": pt_pos}, "context": {"diagnostics": []}})
+        pt_fix = next(a for a in actions if a["title"] == "Import 'Point' from 'lib.math'")
+        fixed_merge = applied(merge_imp, pt_fix["edit"]["documentChanges"][0]["edits"])
+        self.assertIn("use lib.math.{double,Point}\n", fixed_merge)
+        client.change("imp.slop", fixed_merge, 4)
+        self.assertEqual(client.problems("imp.slop", 4, lambda rows: not rows), [])
+
+        # `only` filter and invalid range handling.
+        self.assertEqual(client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("imp.slop")}, "range": {"start": pt_pos, "end": pt_pos}, "context": {"diagnostics": [], "only": ["refactor"]}}), [])
+        self.assertEqual(client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("imp.slop")}, "range": {"start": {"line": -1, "character": 0}, "end": {"line": 0, "character": 0}}})["code"], -32602)
+        self.assertEqual(client.close(), 0)
+
+        # Plain client (no `documentChanges` capability) uses `changes`.
+        plain = self.client(plain=True)
+        plain.open("imp.slop", missing_imp)
+        plain.problems("imp.slop", 1, bool)
+        p_pos = plain.at("imp.slop", "double(2)")["position"]
+        p_actions = plain.ask("textDocument/codeAction", {"textDocument": {"uri": plain.uri("imp.slop")}, "range": {"start": p_pos, "end": p_pos}, "context": {"diagnostics": []}})
+        self.assertIn("changes", p_actions[0]["edit"])
+        self.assertEqual(plain.close(), 0)
+
+    def test_inlay_hints(self):
+        client = self.client("--contracts")
+        text = """\
+use lib.math.{double,Point}
+fn typed_pure(x:usize)->usize !{} = {
+  let explicit:usize = x
+  let inferred = double(explicit)
+  inferred
+}
+fn loud(n:usize)->Unit = {
+  let tag = "é😀"
+  let p = Point(n, tag)
+  let joined = join_bytes(p.name, "!")
+  print_num(joined.len)
+}
+pub fn checked(x:usize)->usize
+  requires x<50
+  ensures out==x+x
+= x+x
+fn main()->Unit = loud(typed_pure(checked(2)))
+"""
+        client.open("hints.slop", text)
+        full_range = {"start": {"line": 0, "character": 0}, "end": {"line": 25, "character": 0}}
+        hints = client.ask("textDocument/inlayHint", {"textDocument": {"uri": client.uri("hints.slop")}, "range": full_range})
+        by_line = {}
+        for hint in hints:
+            by_line.setdefault(hint["position"]["line"], []).append((hint["position"]["character"], hint["label"]))
+        # Explicitly typed `explicit:usize` gets no type hint; `inferred` gets `: usize`; `typed_pure` already has `!{}` so no effect hint.
+        self.assertNotIn(2, by_line)
+        self.assertEqual(by_line[3], [(14, ": usize")])
+        self.assertNotIn(1, by_line)
+        # `loud` has no explicit effects -> `!{io,alloc}` or `!{alloc,io}`; `tag` `: Bytes`, `p` `: Point`, `joined` `: Bytes`.
+        self.assertTrue(any(label.startswith("!{") and "io" in label for _, label in by_line[6]), by_line)
+        self.assertEqual(by_line[7], [(9, ": Bytes")])
+        self.assertEqual(by_line[8], [(7, ": Point")])
+        self.assertEqual(by_line[9], [(12, ": Bytes")])
+        # Range filtering strictly limits hints to the requested slice.
+        sub_range = {"start": {"line": 7, "character": 0}, "end": {"line": 8, "character": 20}}
+        sub_hints = client.ask("textDocument/inlayHint", {"textDocument": {"uri": client.uri("hints.slop")}, "range": sub_range})
+        self.assertEqual([(h["position"]["line"], h["label"]) for h in sub_hints], [(7, ": Bytes"), (8, ": Point")])
+        # Proof summary hint appears after saving with `--contracts`.
+        client.problems("hints.slop")
+        self.write({"hints.slop": text})
+        client.save("hints.slop")
+        # Wait until proof runs (poll diagnostics/hover cleanly by checking inlay hints for [proved]).
+        end = time.monotonic() + 30
+        proved_labels = []
+        while time.monotonic() < end:
+            h = client.ask("textDocument/inlayHint", {"textDocument": {"uri": client.uri("hints.slop")}, "range": {"start": {"line": 12, "character": 0}, "end": {"line": 13, "character": 0}}})
+            proved_labels = [one["label"] for one in h]
+            if "[proved]" in proved_labels:
+                break
+            time.sleep(.1)
+        self.assertIn("[proved]", proved_labels)
+        # Invalid range returns -32602.
+        self.assertEqual(client.ask("textDocument/inlayHint", {"textDocument": {"uri": client.uri("hints.slop")}, "range": {"start": {"line": -1, "character": 0}, "end": {"line": 0, "character": 0}}})["code"], -32602)
+        self.assertEqual(client.close(), 0)
 
     # Which files
 
@@ -1001,7 +1281,7 @@ class LspTests(unittest.TestCase):
             client.change(uri, "// More\nfn go()->usize = 1\nfn (\n", 2)
             self.assertEqual([(one["name"], one["range"]["start"]["line"]) for one in client.ask("textDocument/documentSymbol", {"textDocument": {"uri": uri}})], [("go", 1)])
         # Without its text, nobody gets to know what's in it.
-        for uri in (client.uri("../secret.slop"), "file://" + str(self.work) + "/../secret.slop", "file:///etc/hostname", "file:///dev/zero"):
+        for uri in (client.uri("../secret.slop"), "file://" + str(self.work) + "/../secret.slop", "file:///etc/hosts", "file:///dev/zero"):
             for question in ("hover", "definition", "references", "documentSymbol", "formatting", "completion"):
                 self.assertFalse(client.ask("textDocument/" + question, {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 8}}), (uri, question))
 
