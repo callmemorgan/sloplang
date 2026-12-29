@@ -641,6 +641,82 @@ fn main()->Unit = {
         self.assertEqual(self.outputs(source), ["AAABBB", "ADDBCC", "ADDDDC", "EEEFFF",
                                                 "22", "22", "33", "11", "11"])
 
+    def test_a_read_and_a_write_can_share_storage(self):
+        source = """
+type Grid = {cells:Vec[usize],text:ByteVec}
+fn add(in a:[usize],mut b:[usize])->Unit = { for i in 0..a.len { b.set(i,b[i]+a[i]) } }
+fn onto(mut b:[usize],in a:[usize])->Unit = add(a,mut b)
+fn around(in a:[usize],mut b:[usize],in c:[usize])->Unit = { b.set(0,a.len*10+c.len) }
+fn bytes(src:Bytes,mut dst:[u8])->Unit = { for i in 0..src.len { dst.set(i,src[i]) } }
+fn below(mut g:Grid,w h:usize)->Unit = {
+  for i in 0..h { for j in i+1..h { add(g.cells[i*w..(i+1)*w],mut g.cells[j*w..(j+1)*w]) } }
+}
+fn pair(mut v:[usize],w i j:usize)->Unit = {
+  if i<j { onto(mut v[w*j..w*j+w],v[i*w..i*w+w]) }
+}
+fn show(in v:[usize])->Unit = {
+  for i in 0..v.len { print_bytes(join_bytes(number_text(v[i])," ")) }
+  print_line("")
+}
+fn main()->Unit = {
+  let mut g=Grid(Vec[usize](),byte_vec())
+  for i in 0..6 { g.cells.push(i+1) }
+  add(g.cells[0..3],mut g.cells[3..6])
+  show(g.cells)
+  onto(mut g.cells[0..2],g.cells[4..g.cells.len])
+  show(g.cells)
+  around(g.cells[0..2],mut g.cells[2..5],g.cells[5..6])
+  show(g.cells)
+  below(mut g,2,3)
+  show(g.cells)
+  pair(mut g.cells,2,0,2)
+  pair(mut g.cells,2,2,0)
+  show(g.cells)
+  vec_extend(mut g.text,"abcdef")
+  bytes(g.text[0..g.text.len/2],mut g.text[g.text.len/2..g.text.len])
+  print_line(g.text)
+}
+"""
+        # Follow the same steps on lists.
+        self.assertEqual(self.outputs(source), ["1 2 3 5 7 9 ", "8 11 3 5 7 9 ", "8 11 21 5 7 9 ",
+                                                "8 11 29 16 44 36 ", "8 11 29 16 52 47 ", "abcabc"])
+
+    def test_row_bounds_need_a_proof_that_they_are_apart(self):
+        head = SIGNATURES + """
+fn add(in a:[u32],mut b:[u32])->Unit = ()
+fn tick(mut i:usize)->usize = { i=0
+ i }
+fn f(mut v:Vec[u32],w h i j:usize)->Unit = {
+"""
+        for body in (
+                "two(mut v[i*w..(i+1)*w],mut v[(i+1)*w..(i+2)*w])", "two(mut v[i*w..i*w+w],mut v[w*(1+i)..v.len])",
+                "add(v[0..i],mut v[i..v.len])", "add(v[(i+1)*w*2..v.len],mut v[i*w*2..w*2*i+2*w])",
+                "if i<j { add(v[i*w..(i+1)*w],mut v[j*w..(j+1)*w]) }",
+                "if h>0 && j>=i+1 { add(v[j*w..(j+1)*w],mut v[i*w..(i+1)*w]) }",
+                "if i<j || j<i { add(v[i*w..(i+1)*w],mut v[j*w..(j+1)*w]) }",
+                "for k in i+1..h { add(v[i*w..(i+1)*w],mut v[k*w..(k+1)*w]) }",
+                "for k in 0..i { add(v[i*w..(i+1)*w],mut v[k*w..(k+1)*w]) }"):
+            with self.subTest(body=body):
+                self.compile(head + body + "\n}" + MAIN, "--no-verify")
+        for body in (
+                "add(v[0..i+1],mut v[i..v.len])", "add(v,mut v[0..1])", "add(v[0..1],mut v)",
+                "add(v[i*w..(i+1)*w],mut v[j*w..(j+1)*w])", "two(mut v[i*w..(i+1)*w],mut v[j*w..(j+1)*w])",
+                "if i<=j { add(v[i*w..(i+1)*w],mut v[j*w..(j+1)*w]) }",
+                "if i<j { add(v[i*w..(i+2)*w],mut v[j*w..(j+1)*w]) }",
+                "if i<j { add(v[i*w..(i+1)*w],mut v[j*h..(j+1)*h]) }",
+                "if i<j || h>0 { add(v[i*w..(i+1)*w],mut v[j*w..(j+1)*w]) }",
+                "if i<j { () } else { add(v[i*w..(i+1)*w],mut v[j*w..(j+1)*w]) }",
+                "for k in i..h { add(v[i*w..(i+1)*w],mut v[k*w..(k+1)*w]) }",
+                "let mut k=i\n for m in k+1..h { k=k+1\n add(v[k*w..(k+1)*w],mut v[m*w..(m+1)*w]) }",
+                "let mut k=i\n if k<j { k=j\n add(v[k*w..(k+1)*w],mut v[j*w..(j+1)*w]) }",
+                "let mut k=i\n add(v[0..tick(mut k)],mut v[k..v.len])",
+                "add(v[0..i*%w],mut v[i*w..v.len])", "add(v[0..i/2*2+1],mut v[i..v.len])",
+                "add(v[0..i*1048576],mut v[i*1048575..v.len])", "add(v[0..j][0..i],mut v[j..v.len])"):
+            with self.subTest(body=body):
+                result = self.translate(head + body + "\n}" + MAIN, "--no-verify")
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertEqual(json.loads(result.stderr)["code"], "loan_conflict")
+
     def test_literal_splits_agree_with_sets_of_writable_indices(self):
         ranges = list(itertools.combinations_with_replacement(range(4), 2))
         for (a, b), (c, d) in itertools.product(ranges, repeat=2):
@@ -682,8 +758,8 @@ fn f(mut v:Vec[u32],mut i:usize,j:usize)->Unit = {
                 "mut v:Vec[u32])->Unit = two(mut v,mut v)", "mut v:Vec[u32])->Unit = two(mut v[0..2],mut v[1..2])",
                 "mut v:[u32])->Unit = two(mut v,mut v)", "mut v:[u32])->Unit = two(mut v[0..2],mut v[1..2])",
                 "mut v:Vec[u32])->Unit = after(mut v,v)", "mut v:Vec[u32])->Unit = before(v,mut v)",
-                "mut v:[u32])->Unit = after(mut v[0..1],v[1..2])", "mut v:[u32])->Unit = before(v,mut v)",
-                "mut v:Vec[u32])->Unit = before(v[0..1],mut v[1..2])",
+                "mut v:[u32])->Unit = after(mut v[0..2],v[1..2])", "mut v:[u32])->Unit = before(v,mut v)",
+                "mut v:Vec[u32])->Unit = before(v[0..2],mut v[1..2])",
                 "mut v:Vec[u32])->Unit = before(v.view(),mut v)", "mut p:Pair)->Unit = two(mut p.left,mut p.left[0..1])",
                 "mut v:Vec[u32])->u32 = put(mut v,v[0])", "mut v:Vec[u32])->u32 = put(mut v,grow(mut v))",
                 "mut v:Vec[u32])->u32 = put(mut v[0..1],grow(mut v))", "mut v:[u32])->Unit = v.set(0,put(mut v,3))",

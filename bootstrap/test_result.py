@@ -595,7 +595,30 @@ fn main()->usize = sum_files(".",0,2,Context(Empty),visit)
 
 
 class NativeResultTests(ResultChecks, unittest.TestCase):
-    pass
+    def test_an_underscore_skips_a_unit_payload(self):
+        self.check("""
+fn step(n:usize)->Result[Unit,Bytes] = if n==0 then Err("zero") else Ok(())
+fn both(n:usize)->usize = match step(n) {
+  Ok(_) => match step(n-1) { Ok(_) => 2, Err(e) => 1 },
+  Err(_) => 0
+}
+fn main()->Unit = {
+  for i in 0..3 { print_num(both(i)) }
+  let tail=match step(1) { Ok(_) => 7, Err(e) => e.len }
+  print_num(tail)
+  match step(0) { Err(e) => print_line(e), Ok(_) => () }
+}
+""", b"0\n1\n2\n7\nzero\n")
+
+    def test_no_other_name_or_case_can_stand_for_unit(self):
+        union = "type Signal = Red | Go(usize)\n"
+        for source in (
+                "fn f(x:Result[Unit,Bytes])->usize = match x { Ok(unit) => 1, Err(e) => 0 }",
+                "fn f(x:Result[Unit,Bytes])->usize = match x { Ok(_,_) => 1, Err(e) => 0 }",
+                "fn f(x:Result[Unit,Bytes])->Unit = match x { Ok(_) => print_num(_), Err(e) => () }",
+                "fn f(x:Signal)->usize = match x { Red(_) => 1, Go(n) => n }"):
+            with self.subTest(source=source):
+                self.reject(MAIN + union + source)
 
 
 class PythonResultTests(ResultChecks, unittest.TestCase):

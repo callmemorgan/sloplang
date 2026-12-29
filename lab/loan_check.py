@@ -196,10 +196,63 @@ class Scope:
         return Scope(self.moved.copy(), self.views.copy(), self.guards)
 
 
+def named(node):
+    """Does a path name one place, without an index or a range in it?"""
+    return node.kind in ("NAME", "variable", "field", "borrow_mut") or node.kind == "project" and named(node.args[0])
+
+
+def strides(node, fixed):
+    """Expand a bound into products of names. Each is a sorted tuple with a count, in the order they were written."""
+    if node.kind == "number":
+        return [((), int(node.args[0].text))]
+    if node.kind in ("add", "sub"):
+        sign = 1 if node.kind == "add" else -1
+        return strides(node.args[0], fixed) + [(key, sign*count) for key, count in strides(node.args[1], fixed)]
+    if node.kind == "binary" and node.args[1].text == "*":
+        return times(strides(node.args[0], fixed), strides(node.args[2], fixed))
+    if node.kind == "binary" and node.args[1].text == "/":
+        parts = [sorted(total(strides(n, fixed)).items()) for n in (node.args[0], node.args[2])]
+        return [((repr(parts),), 1)]
+    path = place(node) if named(node) or node.kind == "length" else ()
+    if not path or not fixed(path):
+        raise ValueError
+    return [((repr(path),), 1)]
+
+
+def times(left, right):
+    # The compiler never needs more products than this for one bound.
+    if len(left)*len(right) > 256:
+        raise ValueError
+    return [(tuple(sorted(a + b)), m*n) for a, m in left for b, n in right]
+
+
+def total(products):
+    found = {}
+    for key, count in products:
+        found[key] = found.get(key, 0) + count
+    return found
+
+
+def never_above(high, low, order=()):
+    """Prove high <= low for names that are at least zero.
+
+    Checked usize arithmetic stops on overflow, so every expansion is exact.
+    A known order x <= y also gives x*m <= y*m for each product m. Take each m
+    from the bounds themselves. A product 3*j*w there suggests 3*w for j.
+    """
+    gap = [*low, *((key, -count) for key, count in high)]
+    if not order:
+        return min(total(gap).values()) >= 0
+    scales = {(key[:i] + key[i+1:], abs(count)) for key, count in gap for i in range(len(key))}
+    return any(min(total(gap + times(order, [(key, -count)])).values()) >= 0 for key, count in scales)
+
+
 def disjoint(program, call, first, second, guards):
-    """Prove two explicit ranges separate even before symbolic execution."""
-    if any(arg is None or arg.kind != "slice" or len(arg.args) != 3 or arg.args[0].kind != "borrow_mut"
-           for arg in (first, second)) or place(first) != place(second):
+    """Prove two explicit ranges separate even before symbolic execution. One of them can be a read."""
+    pair = first, second
+    if any(arg is None or arg.kind != "slice" or len(arg.args) != 3 or not named(arg.args[0]) for arg in pair):
+        return False
+    if place(first) != place(second) or all(arg.args[0].kind != "borrow_mut" for arg in pair):
         return False
     written_roots = {p[0] for p in writes_in(program, call) if p}
 
@@ -233,12 +286,37 @@ def disjoint(program, call, first, second, guards):
             return le(a[1], b)
         return isinstance(b, tuple) and b[0] == "add" and le(a, b[1])
 
-    try:
-        lo, hi = map(bound, first.args[1:])
-        start, stop = map(bound, second.args[1:])
-    except ValueError:
-        return False
+    def simple(n):
+        try:
+            return bound(n)
+        except ValueError:
+            # A product, for example. Only its expansion below can order it.
+            return object()
+
+    lo, hi, start, stop = (simple(n) for arg in pair for n in arg.args[1:])
     if le(hi, start) or le(stop, lo) or lo == hi or start == stop:
+        return True
+
+    try:
+        ends = [strides(n, lambda path: path[0] not in written_roots or path == place(first) + ("len",))
+                for arg in pair for n in arg.args[1:]]
+    except ValueError:
+        ends = None
+
+    def apart(order=()):
+        # One range ends before the other starts, or one of them is empty.
+        return ends is not None and any(never_above(ends[high], ends[low], order)
+                                        for high, low in ((1, 2), (3, 0), (1, 0), (3, 2)))
+
+    def ordered(low, high, strict, changes):
+        """Use low <= high or low < high, but only for names that nothing in its scope writes."""
+        try:
+            low, high = (strides(n, lambda path: path[0] not in changes) for n in (low, high))
+        except ValueError:
+            return False
+        return apart([*high, *((key, -count) for key, count in low), ((), -strict)])
+
+    if apart():
         return True
 
     def separates(test, changes):
@@ -250,15 +328,23 @@ def disjoint(program, call, first, second, guards):
         x, op, y = test.args
         if x.ty != "usize" or any(p and p[0] in changes for p in touched_paths(test)):
             return False
-        try:
-            a, b = bound(x), bound(y)
-        except ValueError:
-            return False
+        if (op.text in ("<", "<=", "==") and ordered(x, y, op.text == "<", changes) or
+                op.text in (">", ">=", "==") and ordered(y, x, op.text == ">", changes)):
+            return True
+        a, b = simple(x), simple(y)
         return (op.text in ("<", "<=", "==") and a in (hi, stop) and b in (lo, start) or
                 op.text in (">", ">=", "==") and b in (hi, stop) and a in (lo, start))
 
-    return any(separates(branch.args[0], {p[0] for p in writes_in(program, branch) if p})
-               for branch in guards)
+    for guard in guards:
+        changes = {p[0] for p in writes_in(program, guard) if p}
+        if guard.kind == "range_loop":
+            # The index never changes in the body, and the loop reads its bounds once.
+            index, low, high = guard.args[:3]
+            if ordered(low, index, False, changes) or ordered(index, high, True, changes):
+                return True
+        elif separates(guard.args[0], changes):
+            return True
+    return False
 
 
 def touched_paths(node):
@@ -295,7 +381,9 @@ def check(program):
             # Transfers between bindings stay inside one block. A return
             # transfers only on its exiting path.
             local = scope.nested()
-            for statement in a:
+            for i, statement in enumerate(a):
+                if k == "range_loop" and i == 3:
+                    local.guards += (node,)
                 visit(statement, local)
             return
         if k in ("branch", "match"):
@@ -358,8 +446,8 @@ def check(program):
         """Two arguments of one call must not reach the same elements if it can write to them.
 
         The proof gives each argument its own contents. A write through one
-        of them has to leave all the others alone. Only explicit writable
-        ranges can share a place, and each pair must be disjoint.
+        of them has to leave all the others alone. Only explicit ranges can
+        share a place, and a writable one must be disjoint from every other.
         """
         if operation(node) == "extend":
             _, dst, src = node.args
@@ -379,17 +467,18 @@ def check(program):
             later = [path] if arg is None else [origin(p, scope) for p in touched_paths(arg)]
             for previous, other in lent:
                 if any(overlaps(previous, b) for b in later):
-                    if mode != "exclusive_slice" or not disjoint(program, node, other, arg, scope.guards):
+                    if not disjoint(program, node, other, arg, scope.guards):
                         program.reject(fn, arg or node, "loan_conflict", "overlapping access to a mutable argument")
             if mode in WRITES:
-                if not path or path in seen or any(overlaps(path, b) for b in seen):
+                if not path or any(overlaps(path, b) and not disjoint(program, node, other, arg, scope.guards)
+                                   for b, other in seen):
                     program.reject(fn, arg or node, "loan_conflict", "overlapping access to a mutable argument")
                 lent.append((path, arg if mode == "exclusive_slice" else None))
             elif mode != "values" or keeps(ty):
                 shown = [path] if arg is None else [origin(p, scope) for p in shows(arg)]
                 # A Bytes parameter can also be a loan of vector storage.
-                seen += [p for p in shown if p and (mode != "values" or p[0] in byte_owners or
-                                                    arg is not None and arg.ty in BYTE_STORAGE)]
+                seen += [(p, arg) for p in shown if p and (mode != "values" or p[0] in byte_owners or
+                                                         arg is not None and arg.ty in BYTE_STORAGE)]
 
     def keeps(ty):
         """Can a value of this type show bytes that belong to someone else?"""

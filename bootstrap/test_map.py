@@ -45,6 +45,134 @@ class MapTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr[:512])
         self.assertEqual(result.stderr, ALLOC * allocations + FREE * allocations)
 
+    def test_owned_values_can_be_read_and_changed_in_place(self):
+        source = """
+use std.map.{find,find_by,slot_at,contains,contains_by}
+fn add(mut m:Map[Bytes,Vec[usize]],key:Bytes,n:usize)->Unit = {
+  if !contains(m,key) { put(mut m,key,Vec[usize]()) }
+  match find(m,key) { Some(at) => m.entries[at].value.push(n), None => () }
+}
+fn sum(in xs:Vec[usize])->usize !{} = {
+  let mut n = 0
+  for i in 0..xs.len { n = n+xs[i] }
+  n
+}
+fn main()->Unit = {
+  let mut m = empty[Bytes,Vec[usize]]()
+  add(mut m,"pear",1)
+  add(mut m,"fig",2)
+  add(mut m,"pear",3)
+  add(mut m,"kiwi",4)
+  for i in 0..size(m)+1 {
+    match slot_at(m,i) {
+      Some(at) => {
+        print_line(m.entries[at].key)
+        print_num(sum(m.entries[at].value))
+      },
+      None => print_line("end")
+    }
+  }
+  let gone = remove(mut m,"fig")
+  match find(m,"fig") { Some(at) => (), None => print_line("gone") }
+  match find(m,"kiwi") { Some(at) => print_num(m.entries[at].value[0]), None => () }
+  let mut names = empty[usize,ByteVec]()
+  put_by(mut names,7,byte_vec(),by_usize)
+  match find_by(names,7,by_usize) { Some(at) => names.entries[at].value.push(65), None => () }
+  print_line(names.entries[0].value)
+  if contains_by(names,7,by_usize) && !contains_by(names,8,by_usize) { print_line("yes") }
+}
+"""
+        self.check(source, b"fig\n2\nkiwi\n4\npear\n4\nend\ngone\n4\nA\nyes\n", 8)
+
+    def test_find_agrees_with_lookup_and_rank_for_every_key(self):
+        keys = random.Random(5).sample(range(400), 160)
+        self.check("""
+use std.map.{find_by,slot_at,contains_by}
+fn main()->Unit = {
+  let mut m = empty[usize,usize]()
+""" + "".join(f"  put_by(mut m,{k},{k*3},by_usize)\n" for k in keys) + """
+  let mut hits = 0
+  for k in 0..400 {
+    let old = lookup_by(m,k,by_usize)
+    match find_by(m,k,by_usize) {
+      Some(at) => {
+        assert(m.entries[at].key==k && old==Some(m.entries[at].value) && contains_by(m,k,by_usize),"hit")
+        hits = hits+1
+      },
+      None => assert(is_none(old) && !contains_by(m,k,by_usize),"miss")
+    }
+  }
+  let mut last = 0
+  for i in 0..size(m) {
+    match slot_at(m,i) {
+      Some(at) => {
+        assert(i==0 || last<m.entries[at].key,"order")
+        assert(entry_at(m,i)==Some(m.entries[at]),"entry")
+        last = m.entries[at].key
+      },
+      None => assert(false,"rank")
+    }
+  }
+  print_num(hits)
+}
+""", b"160\n", 2)
+
+    def test_sort_is_stable_and_stays_inside_its_range(self):
+        exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "program"
+        source = """
+use std.sort.{sort_by}
+use std.map.{Order,by_usize}
+type Row = {key:usize,at:usize}
+fn by_key(a b:Row)->Order !{} = by_usize(a.key,b.key)
+fn main(in src:[u8])->Unit = {
+  let mut lo = 0
+  while lo<src.len decreases src.len-lo {
+    let end = find_byte(src,lo,10)
+    let mut rows = Vec[Row]()
+    for i in lo..end { rows.push(Row(widen(src[i]),i-lo)) }
+    let n = rows.len
+    sort_by(mut rows[n/5..n-n/7],by_key)
+    for i in 0..n { print_num(rows[i].at) }
+    lo = end+1
+  }
+}
+"""
+        build(exe, source.encode())
+        rng = random.Random(11)
+        lines = [bytes(rng.choices(range(65, 65+rng.choice((1, 2, 5, 26))), k=n))
+                 for n in (*range(40), 63, 64, 65, 127, 128, 129, 500, 1000)]
+        lines += [bytes(sorted(line, reverse=down)) for line in lines[-4:] for down in (False, True)]
+        want = []
+        for line in lines:
+            a, b, order = len(line)//5, len(line)-len(line)//7, list(range(len(line)))
+            want += order[:a] + sorted(order[a:b], key=line.__getitem__) + order[b:]
+        ran = subprocess.run([exe], input=b"".join(line + b"\n" for line in lines), capture_output=True, timeout=30)
+        self.assertEqual((ran.returncode, ran.stderr), (0, b""))
+        self.assertEqual([*map(int, ran.stdout.split())], want)
+
+    def test_a_careless_order_still_keeps_every_item(self):
+        exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "program"
+        build(exe, (IMPORTS + """
+use std.sort.{sort_by}
+fn always(a b:usize)->Order !{} = Greater
+fn never(a b:usize)->Order !{} = Less
+fn main()->Unit = {
+  for n in 0..70 {
+    let mut xs = Vec[usize]()
+    for i in 0..n { xs.push(i) }
+    sort_by(mut xs,always)
+    sort_by(mut xs,never)
+    sort_by(mut xs,by_usize)
+    for i in 0..n { assert(xs[i]==i,"lost an item") }
+  }
+  print_line("kept")
+}
+""").encode(), trace=True)
+        ran = subprocess.run([exe], capture_output=True, timeout=15)
+        self.assertEqual((ran.returncode, ran.stdout), (0, b"kept\n"), ran.stderr[:512])
+        self.assertEqual(ran.stderr.count(ALLOC), ran.stderr.count(FREE))
+        self.assertEqual(ran.stderr.replace(ALLOC, b"").replace(FREE, b""), b"")
+
     def test_missing_zero_overwrite_and_pure_queries(self):
         self.check("""
 fn read(in xs:Map[Bytes,usize],key:Bytes)->usize !{} = unwrap_or(lookup(xs,key),77)

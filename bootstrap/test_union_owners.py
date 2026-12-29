@@ -153,6 +153,113 @@ fn main()->Unit = {
 }
 """, b"7\n9\n7\n2\n", allocations=7)
 
+    def test_a_record_pattern_moves_or_drops_every_field(self):
+        self.run_program(TYPES + """
+type Two[A,B] = {left:A,right:B}
+fn table(n:usize)->Table = Table(row(n),bytes())
+fn rows(n:usize)->Vec[usize] = {
+ let t=table(n)
+ match move(t) { Table(xs,_) => move(xs) }
+}
+fn pick[A,B](x:A,y:B)->A = {
+ let two=Two(move(x),move(y))
+ match move(two) { Two(a,b) => move(a) }
+}
+fn load(n:usize)->Result[usize,usize] = match table(n) { Table(xs,title) => {
+ if n==1 { return Err(vec_len(title)) }
+ let kept=move(xs)
+ Ok(kept[0])
+} }
+fn main()->Unit = {
+ let t=table(4)
+ match move(t) { Table(xs,title) => {
+  let mut more=move(xs)
+  more.push(5)
+  print_num(more[0]+more[1]+vec_len(title))
+ } }
+ let xs=rows(6)
+ print_num(xs[0])
+ let seven=row(7)
+ let word=bytes()
+ let kept=pick[Vec[usize],ByteVec](move(seven),move(word))
+ print_num(kept[0])
+ let other=bytes()
+ print_num(pick[usize,ByteVec](8,move(other)))
+ print_num(pick(9,1))
+ for i in 0..3 {
+  match table(i) { Table(a,b) => {
+   if i==0 { continue }
+   if i==2 { break }
+   let c=match table(a[0]) { Table(_,title) => move(title) }
+   print_num(c.len+b.len)
+  } }
+ }
+ match load(1) { Ok(n)=>print_num(n), Err(e)=>print_num(100+e) }
+ match load(2) { Ok(n)=>print_num(n), Err(e)=>print_num(100+e) }
+ let mut all=Vec[Table]()
+ all.push(table(3))
+ all.push(table(2))
+ match all.pop() { Table(a,b) => print_num(a[0]) }
+ let last=match all.swap_remove(0) { Table(a,_) => a[0] }
+ print_num(last)
+ let place=match Two(3,"abc") { Two(n,s) => n+s.len }
+ print_num(place)
+ match More(table(1)) {
+  More(u)=>match move(u) { Table(a,b)=>print_num(a[0]) },
+  Rows(r)=>(), Raw(b)=>(), Count(n)=>(), Missing=>()
+ }
+}
+""", b"13\n6\n7\n8\n9\n8\n104\n2\n2\n3\n6\n1\n", allocations=26)
+
+    def test_a_record_pattern_needs_the_whole_owner(self):
+        whole = "a pattern takes the whole record"
+        for body, text, code in [
+                ("match t { Table(a,b)=>() }", whole, None),
+                ("match move(t) { Table(a,b)=>() }\nprint_num(t.items.len)", "", "use_after_move"),
+                ("match move(t) { Table(a,b)=>print_num(t.items.len) }", "", "use_after_move"),
+                ("match move(t) { Table(a,b)=>{ let c=move(a)\nprint_num(a.len) } }", "", "use_after_move"),
+                ("match move(t) { Table(a,b)=>{ for i in 0..2 { let c=move(a) } } }", "", None),
+                ("for i in 0..2 { match move(t) { Table(a,b)=>() } }", "", None),
+                ("let v=t.items.view()\nmatch move(t) { Table(a,b)=>print_num(v.len) }", "", "live_view"),
+                ("match move(t) { Table(a,b)=>a.push(1) }", "immutable", None),
+                ("match move(t) { Table(a)=>() }", "name every field", None),
+                ("match move(t) { Table(a,b,c)=>() }", "name every field", None),
+                ("match move(t) { Table=>() }", "name every field", None),
+                ("match move(t) { Table(a,a)=>() }", "duplicate", None),
+                ("match move(t) { Table(a,b)=>(), Table(c,d)=>() }", "only one pattern", None),
+                ("match Missing { Table(a,b)=>() }", "different type", None),
+                ("let mut v=Vec[Table]()\nv.push(move(t))\nmatch v[0] { Table(a,b)=>() }", whole, None),
+                ("let n=match move(t) { Table(a,b)=>a }", "", None),
+                ("let f=Full(1)\nmatch f { Table(a,b)=>(), Empty=>() }", "different type", None)]:
+            with self.subTest(body=body):
+                source = TYPES + "fn main()->Unit = {\n let mut t=Table(row(1),bytes())\n " + body + "\n}"
+                issue = self.translate(source, error=True)
+                self.assertIn(text, issue["message"])
+                if code:
+                    self.assertEqual(issue["code"], code, issue)
+        for mode, value in (("in", "t"), ("mut", "t"), ("in", "move(t)"), ("mut", "move(t)")):
+            source = TYPES + f"fn f({mode} t:Table)->Unit = match {value} {{ Table(a,b)=>() }}\nfn main()->Unit = ()"
+            issue = self.translate(source, error=True)
+            self.assertIn("only lent" if value == "t" else "cannot move a borrowed owner", issue["message"])
+
+    def test_a_record_pattern_respects_the_module_of_an_opaque_record(self):
+        (self.work / "box.slop").write_text("""pub type Hidden = opaque {items:Vec[usize],n:usize}
+pub type Shown = {items:Vec[usize],n:usize}
+pub fn hide()->Hidden = Hidden(Vec[usize](),2)
+pub fn show()->Shown = Shown(Vec[usize](),3)
+pub fn open(n:usize)->usize = match hide() { Hidden(xs,k) => k+n }
+""")
+        entry = self.work / "main.slop"
+        entry.write_text("""use box.{Hidden,Shown,hide,show,open}
+fn main()->Unit = {
+ match show() { Shown(xs,n)=>print_num(n+xs.len) }
+ print_num(open(5))
+}
+""")
+        self.run_program("", b"3\n7\n", flags=("--file", entry), allocations=0)
+        entry.write_text("use box.{Hidden,hide}\nfn main()->Unit = match hide() { Hidden(xs,n)=>() }\n")
+        self.assertEqual(self.translate("", "--file", entry, error=True)["code"], "opaque_field")
+
     def test_forward_generic_layouts_and_modules(self):
         module = self.work / "packet.slop"
         module.write_text("""pub type Outer = {p:Box[Payload]}

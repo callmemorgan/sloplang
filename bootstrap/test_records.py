@@ -175,7 +175,7 @@ fn main()->Unit = match Wrap(R(7)) { Wrap(r) => print_num(r.x) }
             "fn f()->Unit = { let e = Edge(NodeId(1),ChildIndex(2))\ne.node.value = 3 }",
             "fn f(n:NodeId)->Bool = n == ByteOffset(n.value)",
             "fn f(n:NodeId)->Bool = n != ChildIndex(n.value)",
-            "fn f(n:NodeId)->usize = match n { NodeId(x) => x }",
+            "fn f(n:NodeId)->usize = match n { NodeId(x,y) => x }",
         ])
 
 

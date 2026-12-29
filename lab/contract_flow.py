@@ -19,6 +19,8 @@ class ControlFlow:
     def arms(self, node, value, env, path):
         """The condition, the body and the bindings of each arm, once they cover every case exactly once."""
         subject, *arms = node.args
+        if path is not None and isinstance(value, data_types.Product):
+            return [self.fields(arms, value, env)]
         prefix = ""
         if isinstance(value, Union):
             if value.ty not in self.program.visible_unions[self.scope.file]:
@@ -54,7 +56,10 @@ class ControlFlow:
                 if len(labels) > 1 and payload is not None:
                     self.reject(label, issue, "shared cases cannot bind a payload")
                 tests.append(test)
-            if not tests or len(arm.args) != (3 if payload is not None else 2):
+            # Ok(_) is another way to write Ok when its payload is Unit.
+            skipped = (payload is None and isinstance(value, Outcome) and arm.text == "Ok"
+                       and [n.text for n in arm.args[1:-1]] == ["_"])
+            if not tests or len(arm.args) != (3 if payload is not None else 2) and not skipped:
                 self.reject(arm, issue, "wrong number of pattern bindings")
             local = env.copy()
             if payload is not None:
@@ -69,6 +74,20 @@ class ControlFlow:
         if pending:
             self.reject(node, issue, f"missing case {next(iter(pending))}")
         return choices
+
+    def fields(self, arms, value, env):
+        """Take a record apart. The one arm names each field in order, and _ drops one."""
+        arm, *others = arms
+        names = arm.args[1:-1]
+        if others or len(names) != len(value):
+            self.reject(arm, "record_pattern", "wrong number of pattern bindings")
+        local = env.copy()
+        for name, field in zip(names, value.values(), strict=True):
+            if name.text != "_":
+                if name.text in local or name.text in self.ghosts:
+                    self.reject(name, "record_pattern", "payload binding hides an existing name")
+                local[name.text] = field
+        return self.ops.BoolVal(True), arm.args[-1], local
 
     def match(self, node, env, path, old=None, returns=True, logic=None, expected=None):
         value = self.expr(node.args[0], env, path, old, logic)

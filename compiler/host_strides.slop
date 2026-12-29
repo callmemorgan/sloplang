@@ -1,0 +1,183 @@
+// Compare range bounds such as (i+1)*w and j*w. Expand hi and lo into sums of
+// products of names. Checked usize arithmetic stops on overflow, so both have
+// their exact value, and every name is at least zero. Then lo-hi cannot be
+// negative if no product in it has a negative count.
+// One known order x<=y or x<y can help. Subtracting (y-x)*m from lo-hi leaves
+// a smaller number for each m, so the same test on the rest is still enough.
+// Take each m from lo-hi itself. A product 3*j*w there suggests 3*w for j.
+type KnownOrder = {low:usize,high:usize,strict:Bool}
+
+// Each product takes three words: its key, its count and 1 if it is negative.
+fn add_product(sum:Words,key count:usize,negative:Bool)->Unit = {
+ word_push(sum,key)
+ word_push(sum,count)
+ word_push(sum,if negative then 1 else 0)
+}
+
+fn products(sum:Words)->usize = div(word_len(sum),3)
+fn product_key(sum:Words,i:usize)->usize = word_get(sum,3*i)
+fn product_count(sum:Words,i:usize)->usize = word_get(sum,3*i+1)
+fn product_negative(sum:Words,i:usize)->Bool = word_get(sum,3*i+2)==1
+
+fn product_node(in self:Compiler,n:usize)->Bool = is_kind(n,KBinary) && spelling(n,1)=="*"
+
+// A range loop binds its index as a bare name.
+fn bound_name(in self:Compiler,n:usize)->Bytes =
+ if is_kind(n,KName) then text(n) else if is_kind(n,KVariable) then spelling(n,0) else ""
+
+fn same_factor(in self:Compiler,scope loan a b:usize)->Bool =
+ if is_kind(a,KName) || is_kind(b,KName) then bound_name(a)!="" && bound_name(a)==bound_name(b)
+ else same_endpoint(scope,loan,a,b)
+
+// Number the factors from 1. Zero means that this one could change in scope
+// or that there are too many.
+fn factor(in self:Compiler,scope loan n:usize,names:Words)->usize = {
+ let mut found=0
+ if same_factor(scope,loan,n,n) {
+  for i in 0..word_len(names) {
+   if found==0 && same_factor(scope,loan,word_get(names,i),n) { found=i+1 }
+  }
+  if found==0 && word_len(names)<15 {
+   word_push(names,n)
+   found=word_len(names)
+  }
+ }
+ found
+}
+
+// A key lists its factors as sorted digits in base 16, so i*w equals w*i.
+// Six digits fit every host.
+fn insert_factor(key digit:usize)->usize =
+ if key==0 || digit<=rem(key,16) then key*16+digit
+ else insert_factor(div(key,16),digit)*16+rem(key,16)
+
+fn join_factors(a b:usize)->usize =
+ if b==0 then a else join_factors(insert_factor(a,rem(b,16)),div(b,16))
+
+fn few_factors(a b:usize)->Bool = {
+ let mut left=a
+ let mut right=b
+ let mut size=0
+ while left+right>0 decreases left+right {
+  if left>0 { size=size+1 }
+  if right>0 { size=size+1 }
+  left=div(left,16)
+  right=div(right,16)
+ }
+ size<=6
+}
+
+fn factors(key:usize)->usize = if key==0 then 0 else 1+factors(div(key,16))
+
+fn without_factor(key at:usize)->usize =
+ if at==0 then div(key,16) else without_factor(div(key,16),at-1)*16+rem(key,16)
+
+// Read a decimal up to 1048575. A larger one is only compared as written.
+fn small_count(digits:Bytes)->usize = {
+ let s=trim_zeroes(digits)
+ let mut n=0
+ if s.len>7 then { n=1048576 } else { for i in 0..s.len { n=n*10+(widen(s[i])-48) } }
+ if n<1048576 then n else 1048576
+}
+
+// Append the products of n, or say that it is not such a sum.
+fn expand_bound(in self:Compiler,scope loan n:usize,negative:Bool,names sum:Words)->Bool = {
+ let mut valid=products(sum)<=64
+ if is_kind(n,KNumber) then {
+  let count=small_count(spelling(n,0))
+  if count==1048576 then { valid=false } else { add_product(sum,0,count,negative) }
+ } else if is_kind(n,KAdd) || is_kind(n,KSub) then {
+  if valid { valid=expand_bound(scope,loan,child(n,0),negative,names,sum) }
+  if valid { valid=expand_bound(scope,loan,child(n,1),negative!=is_kind(n,KSub),names,sum) }
+ } else if product_node(n) then {
+  let left=words(0)
+  let right=words(0)
+  if valid { valid=expand_bound(scope,loan,child(n,0),negative,names,left) }
+  if valid { valid=expand_bound(scope,loan,child(n,2),false,names,right) }
+  if valid { valid=multiply_bounds(left,right,sum) }
+ } else {
+  let key=factor(scope,loan,n,names)
+  if key==0 then { valid=false } else { add_product(sum,key,1,negative) }
+ }
+ valid
+}
+
+fn multiply_bounds(left right sum:Words)->Bool = {
+ let mut valid=products(left)*products(right)<=64
+ if valid {
+  for i in 0..products(left) {
+   for j in 0..products(right) {
+    let a=product_key(left,i)
+    let b=product_key(right,j)
+    let n=product_count(left,i)
+    let m=product_count(right,j)
+    if !few_factors(a,b) || (m>0 && n>div(1048575,m)) then { valid=false }
+    else { add_product(sum,join_factors(a,b),n*m,product_negative(left,i)!=product_negative(right,j)) }
+   }
+  }
+ }
+ valid
+}
+
+// At most 192 products of less than 1048576 each cannot overflow a count.
+fn never_negative(sum:Words)->Bool = {
+ let mut valid=products(sum)<=192
+ for i in 0..products(sum) {
+  let mut more=0
+  let mut less=0
+  if valid {
+   for j in 0..products(sum) {
+    if product_key(sum,j)==product_key(sum,i) {
+     if product_negative(sum,j) then { less=less+product_count(sum,j) } else { more=more+product_count(sum,j) }
+    }
+   }
+  }
+  if less>more { valid=false }
+ }
+ valid
+}
+
+// Prove hi<=lo. A zero scope has no known order. Otherwise the order holds
+// for names that nothing in scope writes, so only those can match.
+fn stride_le(in self:Compiler,call loan hi lo scope:usize,order:KnownOrder)->Bool = {
+ let names=words(0)
+ let sum=words(0)
+ let mut valid=expand_bound(call,loan,lo,false,names,sum)
+ if valid { valid=expand_bound(call,loan,hi,true,names,sum) }
+ let mut found=valid && scope==0 && never_negative(sum)
+ if valid && scope!=0 {
+  let gap=words(0)
+  valid=expand_bound(scope,0,order.high,true,names,gap)
+  if valid { valid=expand_bound(scope,0,order.low,false,names,gap) }
+  if order.strict { add_product(gap,0,1,false) }
+  let size=if valid then products(sum) else 0
+  for i in 0..size {
+   let key=product_key(sum,i)
+   for j in 0..factors(key) {
+    if !found && product_count(sum,i)>0 {
+     let scale=words(0)
+     add_product(scale,without_factor(key,j),product_count(sum,i),false)
+     let fits=multiply_bounds(gap,scale,sum)
+     found=fits && never_negative(sum)
+     word_truncate(sum,3*size)
+    }
+   }
+  }
+ }
+ found
+}
+
+// One range ends before the other starts, or one of them is empty.
+fn strides_apart(in self:Compiler,call a b scope:usize,order:KnownOrder)->Bool = {
+ let loan=lent_place(a,b)
+ stride_le(call,loan,child(a,2),child(b,1),scope,order) || stride_le(call,loan,child(b,2),child(a,1),scope,order) ||
+  stride_le(call,loan,child(a,2),child(a,1),scope,order) || stride_le(call,loan,child(b,2),child(b,1),scope,order)
+}
+
+// The bounds alone can be enough, without any known order.
+fn strides_split(in self:Compiler,call a b:usize)->Bool = strides_apart(call,a,b,0,KnownOrder(0,0,false))
+
+// The index never changes in the body, and the loop reads its bounds once.
+fn loop_split(in self:Compiler,range call a b:usize)->Bool =
+ strides_apart(call,a,b,range,KnownOrder(child(range,1),child(range,0),false)) ||
+ strides_apart(call,a,b,range,KnownOrder(child(range,0),child(range,2),true))

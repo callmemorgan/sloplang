@@ -239,6 +239,12 @@ class RangeProof(CompilerEdits, unittest.TestCase):
             ("borrowed_subject", "!is_fact(child(value,0),GenericCase)", "true", "borrowed match subject"),
             ("check_local_arm", "check_init(tail,false,want)", "check_init(tail,true,want)", "local match checking"),
             ("emit_match", " && !borrowed_subject(value)", "", "match label emission"),
+            ("emit_match", " && member_type(d,number_of(pattern))!=TUnit", "", "match label emission"),
+            # Only a record pattern may leave the pinned path, and only for its own checker and emitter.
+            ("check_match", "record_pattern(id)!=0", "true", "record pattern dispatch"),
+            ("check_match", "check_unpack(id,result,local)", "check_unpack(id,result,true)", "record pattern dispatch"),
+            ("emit_match", "record_pattern(id)!=0", "record_pattern(id)==0", "record pattern dispatch"),
+            ("emit_match", "emit_unpack(id,result)", "emit_unpack(id,TUnit)", "record pattern dispatch"),
             ("check_local_arm", "statements_of(body,0", "statements_of(body,1", "local match checking"),
             ("arm_tail", "arity(body)-1", "0", "match arm tail"),
             ("arm_exit", "k==KBreak", "k==KBlock", "match arm exits"),

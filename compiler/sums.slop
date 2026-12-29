@@ -115,13 +115,19 @@ fn check_local_arm(mut self:Compiler,arm:usize,want:Type,transfer:Bool)->Unit = 
  }
 }
 
+// Ok(_) means the same as Ok when the payload is Unit. A case declared
+// without a payload has nothing to skip, and no name can hold a Unit.
+fn unit_name(in self:Compiler,d arm index:usize)->Bool =
+ arity(arm)==3 && original(child(arm,1))=="_" && member_type(d,index)==TUnit &&
+ (is_kind(d,KTypeApply) || arity(child(d,index))==2)
+
 // A named place keeps ownership. Only a fresh value or an explicit
 // move gives the selected arm responsibility for its payload.
 fn borrowed_subject(in self:Compiler,value:usize)->Bool =
  local_owner(inferred_type(value)) && (path_parts(value)>0 || indexed_path(value)) &&
  !is_fact(child(value,0),EmptyConstructor) && !is_fact(child(value,0),GenericCase)
 
-fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
+fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = if record_pattern(id)!=0 then check_unpack(id,result,local) else {
  let value=child(id,0)
  let path=path_parts(value)>0 || indexed_path(value)
  if !compiler_mode() && path && !is_kind(value,KBorrowMut) && binding_type(place_root(value))!=TUnknown then check_named_path(value)
@@ -159,7 +165,7 @@ fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
    let payload=member_type(d,index)
    if count>1 then need(payload==TUnit,label,"shared match arm requires variants without payloads")
    else {
-    if arity(arm)!=(if payload==TUnit then 2 else 3) {
+    if arity(arm)!=(if payload==TUnit then 2 else 3) && !unit_name(d,arm,index) {
      error_named(arm,"wrong number of pattern bindings, write ",original(label),if payload==TUnit then "" else "(x)")
     }
     if payload!=TUnit {
@@ -248,7 +254,7 @@ fn emit_local_arm(mut self:Compiler,arm target:usize)->Unit = {
 
 // Save the value once, even when producing it has effects. Each case owns
 // a separate C block so a binding cannot leak into the next arm.
-fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = {
+fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = if record_pattern(id)!=0 then emit_unpack(id,result) else {
  let value=child(id,0)
  let t=inferred_type(value)
  let d=sum_id(t)
@@ -266,7 +272,7 @@ fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = {
   }
   write("{\n")
   let base=local_count()
-  if arity(arm)==3 {
+  if arity(arm)==3 && member_type(d,number_of(pattern))!=TUnit {
    let name=arm_name(d,pattern)
    let payload=member_type(d,number_of(pattern))
    write_type(payload)

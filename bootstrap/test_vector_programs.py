@@ -38,6 +38,51 @@ class NativeVectorPrograms(unittest.TestCase):
         self.assertEqual(run.stdout, output)
         self.assertEqual(run.stderr, trace or b"")
 
+    def test_byte_vectors_have_the_same_methods_everywhere(self):
+        self.check("""
+type Page = {bytes:ByteVec}
+fn fill(mut b:ByteVec,n:usize)->Unit = { for i in 0..n { b.push(u8(65+i)) } }
+fn mark(mut b:ByteVec)->Unit = b.set(0,42)
+fn early(mut b:ByteVec,stop:Bool)->usize = {
+ b.push(33)
+ if stop { return b.len }
+ let last=b.pop()
+ usize(last)
+}
+fn main()->Unit = {
+ let mut b=byte_vec()
+ b.push(90)
+ fill(mut b,3)
+ mark(mut b)
+ print_line(b)
+ let last=b.pop()
+ print_num(usize(last))
+ let w=b.view()
+ print_bytes(w)
+ print_num(w.len)
+ print_num(early(mut b,true))
+ print_num(early(mut b,false))
+ let mut p=Page(move(b))
+ p.bytes.push(90)
+ print_line(p.bytes)
+ p.bytes.clear()
+ print_num(p.bytes.len)
+}
+""", b"*ABC\n67\n*AB3\n4\n33\n*AB!Z\n0\n")
+        for body, reason in (
+                ("let b=byte_vec()\n b.push(1)", b"cannot borrow an immutable place"),
+                ("let mut b=byte_vec()\n let w=b.view()\n b.push(1)\n print_num(w.len)", b"live view"),
+                ("let mut b=byte_vec()\n b.push(300)", b""),
+                ('let mut b=byte_vec()\n b.push("a")', b"type mismatch"),
+                ("let mut b=byte_vec()\n let x=b.swap_remove(0)", b"unknown Vec method"),
+                ("let mut b=byte_vec()\n b.push(b.pop())", b"overlapping access"),
+                ("let mut b=byte_vec()\n let c=move(b)\n b.push(1)", b"use after move")):
+            with self.subTest(body=body):
+                run = subprocess.run([self.compiler], input=f"fn main()->Unit = {{\n {body}\n}}".encode(),
+                                     capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout), (1, b""))
+                self.assertIn(reason, run.stderr)
+
     def test_growth_order_and_scoped_views(self):
         ordered = b"".join(f"{i}\n".encode() for i in range(4097))
         self.check(NODE + """

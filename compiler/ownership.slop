@@ -184,7 +184,7 @@ fn forbid_access(mut self:Compiler,id loan:usize,guard:AccessGuard)->Unit = {
 // therefore names a different local from any later use in the enclosing block.
 fn binds_name(in self:Compiler,id:usize,name:Bytes)->Bool = {
  let mut found=(is_binding(node_kind(id)) && spelling(id,0)==name) ||
-  (is_kind(id,KArm) && arity(id)==3 && spelling(id,1)==name)
+  arm_binds(id,name)
  if !proof_only(node_kind(id)) {
   for i in 0..arity(id) { found=found || binds_name(child(id,i),name) }
  }
@@ -337,6 +337,12 @@ fn borrowed_receiver(in self:Compiler,id:usize)->Bool = {
    uses_receiver(id) && (owner(argument_type(n,0)) || (!compiler_mode() && writes_receiver(id)))
 }
 
+fn check_split(mut self:Compiler,call arg next:usize)->Unit = if !separate_ranges(call,arg,next) {
+ report(source_span(NodeId(next)),"loan_conflict",
+  "overlapping access to a mutable argument. Slop cannot prove these ranges are disjoint (use the same split point for both ranges)",
+  "",place_root(lent_place(arg,next)),"",0)
+}
+
 fn check_owners(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
  if !compiler_mode() && k==KMatch && local_owner(inferred_type(child(id,0))) then {
@@ -363,16 +369,14 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    if range || lent_slot(arg) || is_kind(arg,KBorrowMut) then {
     for j in i+1..arity(id) {
      let next=child(id,j)
-     if range && lent_range(next) && overlaps(child(arg,0),child(next,0)) then {
-      if !separate_ranges(id,arg,next) {
-       report(source_span(NodeId(next)),"loan_conflict",
-        "overlapping access to a mutable argument. Slop cannot prove these ranges are disjoint (use the same split point for both ranges)",
-        "",place_root(child(arg,0)),"",0)
-      }
-     } else check_disjoint(id,j,if range then child(arg,0) else arg)
+     if range && shared_ranges(arg,next) then check_split(id,arg,next)
+     else check_disjoint(id,j,if range then child(arg,0) else arg)
     }
    } else if view_type(inferred_type(arg)) then {
-    for j in i+1..arity(id) { forbid_access(child(id,j),view_source(arg),DuringCall) }
+    for j in i+1..arity(id) {
+     let next=child(id,j)
+     if shared_ranges(arg,next) then check_split(id,arg,next) else forbid_access(next,view_source(arg),DuringCall)
+    }
    } else if !compiler_mode() && owner(inferred_type(arg)) && takes_argument(id,i) then match_move(arg)
    else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
    else if (path_parts(arg)>0 || indexed_path(arg)) && owner(inferred_type(arg)) {

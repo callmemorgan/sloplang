@@ -3,7 +3,7 @@
 // the block cannot see it.
 fn arm_owner(in self:Compiler,scope:usize,name:Bytes)->Bool = {
  let arm=parent_of(scope)
- arm!=0 && is_kind(arm,KArm) && arity(arm)==3 && spelling(arm,1)==name &&
+ arm!=0 && arm_binds(arm,name) &&
  local_owner(inferred_type(child(parent_of(arm),0)))
 }
 
@@ -36,7 +36,7 @@ fn check_match_move(mut self:Compiler,site:usize)->Unit = {
    else if n==part then { later=i==0 || (k!=KBranch && k!=KMatch) }
    else if is_binding(node_kind(n)) && spelling(n,0)==name { done=true }
   }
-  if k==KArm && arity(p)==3 && spelling(p,1)==name { done=true }
+  if arm_binds(p,name) { done=true }
   if k==KReturn { done=true }
   if !done && (k==KLoop || k==KRangeLoop) {
    report(source_span(NodeId(site)),"compile","move requires an owner from this block","",name,"",0)
@@ -62,21 +62,22 @@ fn check_match_transfers(mut self:Compiler,id:usize)->Unit = {
 // A true conjunction supplies both facts. A disjunction is enough
 // only if every alternative separates the ranges. Use no erased
 // requires or prove clause, even in an explicitly unchecked build.
-fn split_test(in self:Compiler,branch test a b:usize)->Bool = {
+fn split_test(in self:Compiler,branch call test a b:usize)->Bool = {
  let k=node_kind(test)
- if k==KBoth then split_test(branch,child(test,0),a,b) || split_test(branch,child(test,1),a,b)
- else if k==KEither then split_test(branch,child(test,0),a,b) && split_test(branch,child(test,1),a,b)
- else k==KCompare && split_comparison(branch,test,a,b)
+ if k==KBoth then split_test(branch,call,child(test,0),a,b) || split_test(branch,call,child(test,1),a,b)
+ else if k==KEither then split_test(branch,call,child(test,0),a,b) && split_test(branch,call,child(test,1),a,b)
+ else k==KCompare && split_comparison(branch,call,test,a,b)
 }
 
-fn split_comparison(in self:Compiler,branch test a b:usize)->Bool = {
+fn split_comparison(in self:Compiler,branch call test a b:usize)->Bool = {
  let op=spelling(test,1)
  let x=child(test,0)
  let y=child(test,2)
  let forward=op=="<" || op=="<=" || op=="=="
  let reverse=op==">" || op==">=" || op=="=="
  inferred_type(x)==TUsize && range_bound(x) && range_bound(y) &&
-  ((forward && separates_by(branch,x,y,a,b)) || (reverse && separates_by(branch,y,x,a,b)))
+  ((forward && (separates_by(branch,x,y,a,b) || strides_apart(call,a,b,branch,KnownOrder(x,y,op=="<")))) ||
+   (reverse && (separates_by(branch,y,x,a,b) || strides_apart(call,a,b,branch,KnownOrder(y,x,op==">")))))
 }
 
 // The bounds themselves are checked before the call. A proof that a
@@ -91,7 +92,9 @@ fn guarded_split(in self:Compiler,call a b:usize)->Bool = {
  let mut found=false
  while n!=0 && n<d && !found decreases d-n {
   let parent=parent_in(d,n)
-  found=parent!=0 && is_kind(parent,KBranch) && child(parent,1)==n && split_test(parent,child(parent,0),a,b)
+  found=if parent==0 then false
+   else if is_kind(parent,KRangeLoop) then child(parent,1)!=n && child(parent,2)!=n && loop_split(parent,call,a,b)
+   else is_kind(parent,KBranch) && child(parent,1)==n && split_test(parent,call,child(parent,0),a,b)
   n=parent
  }
  found

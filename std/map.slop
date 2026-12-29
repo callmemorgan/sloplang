@@ -111,6 +111,21 @@ pub fn put_by[K,V](mut m:Map[K,V],key:K,value:V,cmp:Compare[K])->Unit !{alloc,st
     }
   }
 
+// A hit gives the entry's slot. Read m.entries[slot].value or change it in
+// place, even if it owns storage. A later remove or clear can put another
+// entry in that slot. Never change a key this way.
+pub fn find_by[K,V](in m:Map[K,V],key:K,cmp:Compare[K])->Option[usize] !{} =
+  match locate(m,key,cmp) {
+    Found(at) => Some(at.index),
+    Missing(rank) => None
+  }
+
+pub fn contains_by[K,V](in m:Map[K,V],key:K,cmp:Compare[K])->Bool !{} =
+  match locate(m,key,cmp) {
+    Found(at) => true,
+    Missing(rank) => false
+  }
+
 pub fn lookup_by[K,V:Copy](in m:Map[K,V],key:K,cmp:Compare[K])->Option[V] !{} =
   match locate(m,key,cmp) {
     Found(at) => Some(m.entries[at.index].value),
@@ -121,11 +136,24 @@ pub fn lookup_by[K,V:Copy](in m:Map[K,V],key:K,cmp:Compare[K])->Option[V] !{} =
 pub fn lookup[V:Copy](in m:Map[Bytes,V],key:Bytes)->Option[V] !{} =
   lookup_by(m,key,by_bytes)
 
+pub fn find[V](in m:Map[Bytes,V],key:Bytes)->Option[usize] !{} =
+  find_by(m,key,by_bytes)
+
+pub fn contains[V](in m:Map[Bytes,V],key:Bytes)->Bool !{} =
+  contains_by(m,key,by_bytes)
+
 pub fn put[V](mut m:Map[Bytes,V],key:Bytes,value:V)->Unit !{alloc,state} =
   put_by(mut m,key,move(value),by_bytes)
 
 // Sorted rank is zero-based and can change after a new key is inserted.
-pub fn entry_at[K,V:Copy](in m:Map[K,V],index:usize)->Option[Entry[K,V]] !{} = {
+// The slot at a rank visits owned values in key order.
+pub fn entry_at[K,V:Copy](in m:Map[K,V],index:usize)->Option[Entry[K,V]] !{} =
+  match slot_at(m,index) {
+    Some(at) => Some(m.entries[at]),
+    None => None
+  }
+
+pub fn slot_at[K,V](in m:Map[K,V],index:usize)->Option[usize] !{} = {
   if index>=m.entries.len { return None }
   let mut i = m.root
   let mut rank = index
@@ -133,7 +161,7 @@ pub fn entry_at[K,V:Copy](in m:Map[K,V],index:usize)->Option[Entry[K,V]] !{} = {
     if i==0 { break }
     let link = m.links[i-1]
     let less = node(m.links,link.left).count
-    if rank==less { return Some(m.entries[i-1]) }
+    if rank==less { return Some(i-1) }
     if rank<less then { i = link.left }
     else {
       rank = rank-less-1

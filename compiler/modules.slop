@@ -79,7 +79,7 @@ fn resolve_value(mut self:Compiler,node:usize,k:NodeKind)->Unit = {
  }
  else if k==KArm {
   need(name!="_" || d!=0,node,"a match has no _ case. Name every case")
-  if !(d!=0 && is_kind(d,KVariant)) && !result_case(name) { unknown(node,"unknown constructor") }
+  if !(d!=0 && (is_kind(d,KVariant) || is_kind(d,KRecord))) && !result_case(name) { unknown(node,"unknown constructor") }
  }
  if d!=0 && name!="main" && (k!=KVariable || is_kind(d,KVariant)) { qualify(node,module_of(d)) }
 }

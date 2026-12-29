@@ -383,6 +383,87 @@ pub fn split(mut x:[u16],i j:usize)->Unit !{state}
 }
 """)
 
+    def test_a_call_can_read_one_range_and_write_the_next(self):
+        source = """fn add(in a:[usize],mut b:[usize])->Unit !{state}
+ requires a.len>0 && b.len>0
+ ensures b[0]==old(a[0])
+= b.set(0,a[0])
+pub fn split(mut x:[usize],i:usize)->Unit !{state}
+ requires 0<i && i<x.len
+ ensures x[i]==old(x[0]) && x[0]==old(x[0])
+= add(x[0..i],mut x[i..x.len])
+"""
+        self.verify(source)
+        for before, after in (("x[i]==old(x[0]) &&", "x[i]==old(x[i]) &&"), ("x[0]==old(x[0])", "x[0]==old(x[i])")):
+            self.verify(source.replace(before, after), "postcondition")
+        rows = """pub fn row(mut x:[usize],w i j:usize)->Unit !{state}
+ requires 0<w && w<100 && j<100 && x.len==w*100
+ ensures i<j ==> x[j*w]==old(x[i*w])
+= {
+ if i<j { add(x[i*w..(i+1)*w],mut x[j*w..(j+1)*w]) }
+}
+"""
+        self.verify(source.split("pub fn")[0] + rows)
+
+    def test_a_record_pattern_names_every_field(self):
+        source = """pub type Pair = {a:u32,b:u32}
+type Bag = {items:Vec[usize],n:usize,rest:Vec[usize]}
+pub fn sub(p:Pair)->u32 !{}
+ requires p.a>=p.b
+ ensures out==p.a-p.b
+= match p { Pair(x,y)=>x-y }
+fn last(p:Pair)->u32 !{} ensures out==p.b = match p { Pair(_,y)=>y }
+pub fn own(n:usize)->usize !{alloc,state}
+ requires n<10
+ ensures out==n+1
+= {
+ let mut v=Vec[usize]()
+ v.push(n)
+ let bag=Bag(move(v),1,Vec[usize]())
+ match move(bag) { Bag(items,k,_)=>{
+  prove items.len==1
+  items[0]+k
+ } }
+}
+"""
+        # verify proves the first public function and everything it calls.
+        pair, own = source.split("pub fn own")[0], source.replace("pub fn sub", "fn sub")
+        self.verify(pair)
+        self.verify(own)
+        self.verify(pair.replace("Pair(x,y)", "Pair(y,x)"), "out_of_range")
+        self.verify(own.replace("items[0]+k", "items[0]"), "postcondition")
+        self.verify(own.replace("prove items.len==1", "prove items.len==2"), "assertion")
+
+    def test_the_evaluator_reads_the_new_patterns(self):
+        program, _ = self.load("""pub type Pair = {a:u32,b:u32}
+type Problem = Zero
+fn check(n:u32)->Result[Unit,Problem] = if n==0 then Err(Zero) else Ok(())
+pub fn f(n:u32)->u32
+ requires n<100
+ ensures out==out
+= {
+ let p=Pair(n,n+1)
+ let seen:u32=match check(n) { Ok(_)=>1, Err(_)=>2 }
+ match p { Pair(_,y)=>y*10+seen }
+}
+""")
+        fn, = [f for f in program.functions.values() if f.name == "f"]
+        self.assertEqual([evaluate.call(program, fn, {"n": n})["out"] for n in (0, 3)], [12, 41])
+
+    def test_an_underscore_reads_as_a_unit_success(self):
+        source = (focus.ROOT / "examples/contracts/effects/staged.slop").read_text()
+        for before, after in (("Ok=>0", "Ok(_)=>0"), ("{ Ok=>1, Err(c)=>1 }", "{ Ok(_)=>1, Err(_)=>1 }")):
+            self.assertIn(before, source)
+            source = source.replace(before, after)
+        self.entry.write_text(source)
+        for issue, text in ((None, source), ("postcondition", source.replace("Ok(_)=>0", "Ok(_)=>1"))):
+            self.entry.write_text(text)
+            run = subprocess.run([focus.LAUNCHER, "check", self.entry, "--json"], cwd=self.root,
+                                 env=dict(self.env, PATH=os.environ["PATH"]), capture_output=True, timeout=60)
+            self.assertEqual(run.returncode, int(bool(issue)), run.stderr[:500])
+            if issue:
+                self.assertEqual(json.loads(run.stderr)["code"], issue)
+
     def test_both_routes_accept_every_right_program(self):
         for source in RIGHT:
             with self.subTest(source.split("pub fn ")[-1][:12]):

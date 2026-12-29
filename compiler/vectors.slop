@@ -73,7 +73,7 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  if field && compiler_mode() then check_table(receiver,true)
  else if field { check_named_path(receiver) }
  let t=if field then inferred_type(receiver) else read_type(binding_type(spelling(receiver,0)))
- let bytes=field && t==TByteVec
+ let bytes=t==TByteVec
  need(!function_field(t,name),id,"bind the stored function to a local before calling it")
  if !field && t==TBytes && name=="set" { read_only_issue(receiver) }
  if !vector(t) && !bytes && !slice {

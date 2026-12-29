@@ -1,0 +1,97 @@
+// match move(p) { P(a,b) => ... } takes a record apart. All fields leave in
+// one step, so no half-empty record ever has a name. Each owned field then
+// belongs to its new name, or is dropped at once if that name is _.
+fn record_named(in self:Compiler,name:Bytes)->usize = {
+ let plain=declaration_id(name,true)
+ let d=if plain!=0 then plain else template_type(name)
+ if d!=0 && is_kind(d,KRecord) then d else 0
+}
+
+fn record_pattern(in self:Compiler,id:usize)->usize = {
+ let label=if arity(id)>1 then child(child(id,1),0) else 0
+ if compiler_mode() || label==0 || !is_kind(label,KName) then 0 else record_named(text(label))
+}
+
+// The names of an arm sit between its pattern and its body.
+fn arm_binds(in self:Compiler,arm:usize,name:Bytes)->Bool = {
+ let mut found=false
+ if is_kind(arm,KArm) { for i in 1..arity(arm)-1 { found=found || spelling(arm,i)==name } }
+ found
+}
+
+fn unpack_hint(in self:Compiler,value:usize)->Bytes =
+ if is_kind(value,KVariable) && owner(binding_type(spelling(value,0))) then
+  sentence("a pattern takes the whole record. Write match move(",original(value),") or read one field at a time")
+ else "a pattern takes the whole record, but this one is only lent. Read one field at a time"
+
+fn check_unpack(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
+ let value=child(id,0)
+ let place=path_parts(value)>0 || indexed_path(value)
+ if place && !is_kind(value,KBorrowMut) && binding_type(place_root(value))!=TUnknown then check_named_path(value)
+ else check_init(value,false,TUnknown)
+ let subject=inferred_type(value)
+ let d=type_id(subject)
+ let arm=child(id,1)
+ let label=child(arm,0)
+ let pattern=record_pattern(id)
+ need(d!=0 && (d==pattern || template_of(d)==pattern),label,"this pattern names a different type")
+ if place && owner(subject) { error_at(value,unpack_hint(value)) }
+ need(arity(id)==2,child(id,arity(id)-1),"a record has only one pattern")
+ need(arity(arm)-1==record_end(d),arm,"name every field of the record in order, or write _ to drop one")
+ let transfer=owner(subject)
+ if local && result!=TUnknown {
+  need(value_type(result) || (transfer && owner(result)),id,"match expression requires a plain value")
+ }
+ let base=local_count()
+ for i in 1..record_end(d) {
+  let name=child(arm,i)
+  field_access(d,name,false)
+  if original(name)!="_" { bind(name,member_type(d,i),false,false) }
+ }
+ if local then {
+  check_local_arm(arm,result,transfer)
+  need(inferred_type(arm)!=TUnknown,id,"match expression needs a value on at least one path")
+  annotate(id,inferred_type(arm))
+ } else check_body(arm_body(arm),result)
+ rewind_locals(base)
+}
+
+fn emit_unpack(mut self:Compiler,id:usize,result:Type)->Unit = {
+ let t=inferred_type(child(id,0))
+ let d=type_id(t)
+ let arm=child(id,1)
+ let local=inferred_type(id)!=TUnknown
+ write("{\n")
+ write_type(t)
+ render(id," from_$i = $0;\n(void)from_$i;\n")
+ let base=local_count()
+ // Give every kept field its owner before any code of the arm can leave.
+ for i in 1..record_end(d) {
+  let field=member_type(d,i)
+  let name=spelling(arm,i)
+  let kept=original(child(arm,i))!="_"
+  if kept then {
+   write_type(field)
+   write(" v_")
+   write(name)
+   write(" = ")
+  } else if owner(field) {
+   write_drop(field)
+   write("(&")
+  }
+  if kept || owner(field) {
+   render(id,"from_$i.f_")
+   write(spelling(child(d,i),0))
+   write(if kept then ";\n(void)v_" else ");\n")
+  }
+  if kept {
+   write(name)
+   write(";\n")
+   if owner(field) { bind_local(name,field,false) }
+  }
+ }
+ if local then emit_local_arm(arm,id) else function_body(arm_body(arm),result)
+ if result==TUnit { drop_to(base,false) }
+ rewind_locals(base)
+ write("}\n")
+}

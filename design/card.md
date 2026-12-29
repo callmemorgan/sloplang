@@ -134,7 +134,7 @@ See [the permissions example](../examples/permissions.slop) and [how to prove a 
 
 ### Tagged unions and records
 
-Each variant holds one value, which may own storage, or no payload. Write a case without a payload as `Pending` or `Pending()`, both to build it and in a pattern.
+Each variant holds one value, which may own storage, or no payload. Write a case without a payload as `Pending` or `Pending()`, both to build it and in a pattern. For `Result[Unit,E]`, `Ok(_)` also works in a pattern.
 
 ```slop
 type Reply = Ok(usize) | Failed(Bytes) | Pending
@@ -295,7 +295,7 @@ Without `static`, a callback can [capture local values](#scoped-lambdas) but onl
 
 ### Growable vectors
 
-Create an owned vector with `let mut ids = Vec[NodeId]()`. The table has all its methods. There is no literal, `insert` or `sort`.
+Create an owned vector with `let mut ids = Vec[NodeId]()`. The table has all its methods. There is no literal or `insert`. To sort, use [`sort_by`](#sort-a-vector).
 
 | Operation | Meaning | Required effects |
 | --- | --- | --- |
@@ -324,6 +324,21 @@ Shared resource handles, views, scoped callbacks and `Unit` cannot be elements. 
 For copyable element types, import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
 
 `let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item of another vector in order. Both require `alloc` and `state`.
+
+### Sort a vector
+
+[`std.sort`](../std/sort.slop) sorts plain values in place using a comparison function like the ones for [ordered maps](#ordered-maps).
+
+```slop
+use std.sort.{sort_by}
+use std.map.{Order,by_usize}
+
+type Score = {points:usize,name:Bytes}
+fn lowest_first(a b:Score)->Order !{} = by_usize(a.points,b.points)
+fn rank(mut scores:[Score])->Unit !{alloc,state} = sort_by(mut scores,lowest_first)
+```
+
+Items that compare equal keep their original order. To sort just part of a vector, slice it: `sort_by(mut scores[0..n],lowest_first)`. Elements must be copyable, so you can't sort a vector of owners this way. Sorting takes `n log n` time and may allocate room for a copy of the items.
 
 ### Typed slices
 
@@ -363,7 +378,20 @@ Lend a whole vector with `first_line(line,mut row)` or a range with `first_line(
 
 Each write goes straight to the caller's storage, so nothing is copied back and an early return keeps the writes that came before it. The loan lasts until the call returns. A writable slice can't grow or shrink. You can't store, return, move or capture one, or give it to a worker.
 
-You can lend two writable ranges of the same vector or slice in one call, as in `paint(mut xs[0..mid],mut xs[mid..xs.len])`. Slop checks that one ends at or before the start of the other, or that either range is empty. Use literal bounds, a shared split point, or a guard like `if hi<=lo`. If an argument could change the split point, the compiler rejects the call even with `--no-verify`.
+One call can lend two ranges of the same vector or slice when at least one is writable, as in `paint(mut xs[0..mid],mut xs[mid..xs.len])` or `add(xs[0..mid],mut xs[mid..xs.len])`. Slop checks that one range ends at or before the other starts, or that either range is empty. Use literal bounds, a shared split point, or a guard like `if hi<=lo`. Bounds can also use multiplication, so grid rows work too:
+
+```slop
+fn add(in from:[f64],mut to:[f64])->Unit = {
+  for i in 0..to.len { to.set(i,to[i]+from[i]) }
+}
+fn below(mut cells:[f64],w h:usize)->Unit = {
+  for i in 0..h {
+    for j in i+1..h { add(cells[i*w..(i+1)*w],mut cells[j*w..(j+1)*w]) }
+  }
+}
+```
+
+Here, the inner loop establishes that `i<j`; an `if i<j` around the call works the same way. Slop does not look through a `let` binding, so write the products directly in the range. If an argument could change a bound, the compiler rejects the call even with `--no-verify`.
 
 On vectors and writable slices, `xs.set(i,xs[i]+1)` reads the old value before writing. You can also write `xs.set(xs.len-1,xs[0])` or append a copy with `xs.push(xs[0])` on a nonempty vector. Plain arguments may read the receiver but cannot change or move it. For example, `xs.push(xs.pop())` is an error.
 
@@ -443,12 +471,32 @@ Looking up, inserting, removing, and reading by rank take logarithmic time. Grow
 | `empty[Bytes,usize]()` | Create an empty map with byte keys and machine-word counts | `alloc` |
 | `put(mut m,key,value)` | Insert or replace a byte key and its value | `alloc,state` |
 | `lookup(m,key)` | Return `Some(value)` or `None` for a missing byte key | None |
+| `contains(m,key)` | Return whether a byte key is present | None |
+| `find(m,key)` | Return `Some(slot)` or `None` for a missing byte key | None |
+| `slot_at(m,i)` | Return `Some(slot)` at zero-based rank `i` in key order, or `None` out of range | None |
 | `remove(mut m,key)` | Return `Some(value)` and transfer ownership to the caller, or `None` if the key is missing | `state` |
 | `size(m)` | Count distinct keys | None |
 | `entry_at(m,i)` | Return `Some(Entry(key,value))` at zero-based rank `i` in key order, or `None` out of range | None |
 | `clear(mut m)` | Remove all entries and keep both vectors' capacity | `state` |
 
 Pass a fresh value or write `put(mut m,key,move(v))` to give the map an owner. Replacing a key drops the old value. `clear` and scope exit drop only the values still in the map. Because `lookup`, `lookup_by`, and `entry_at` copy their results, they require `V:Copy`. For other key types, use `remove_by(mut m,key,cmp)` with the same comparison function you used for `put_by`.
+
+To read or update a value that owns storage, find its slot and access `m.entries[slot].value`:
+
+```slop
+use std.map.{Map,put,contains,find}
+use std.option.{Option}
+
+fn add(mut index:Map[Bytes,Vec[usize]],word:Bytes,line:usize)->Unit = {
+  if !contains(index,word) { put(mut index,word,Vec[usize]()) }
+  match find(index,word) {
+    Some(at) => index.entries[at].value.push(line),
+    None => ()
+  }
+}
+```
+
+Use a slot right away. Removing a key or clearing the map can move a different entry into that slot, and Slop does not check for that. Never modify `m.entries[slot].key`, or the map will lose track of the entry. For other key types, use `find_by(m,key,cmp)` and `contains_by(m,key,cmp)`.
 
 The byte helpers use unsigned lexicographic order. For a different key type, pass a named pure comparison function to `put_by` and `lookup_by`. These have the same effects as `put` and `lookup`. For example, `std.map` supplies `by_usize` for numbers and `by_bytes` for names.
 
@@ -475,7 +523,15 @@ Use [`std.history`](../std/history.slop) to keep several versions of a sorted ma
 
 A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the view's last use, and a disjoint field such as `rows.data` can still change.
 
-Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out or store a view. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
+Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates. To transfer ownership, return a fresh record or use `move(rows)`. You cannot store a view or move a single field out. To take the whole record apart, match on it and name every field in order:
+
+```slop
+type Page = {lines:Vec[usize],text:ByteVec}
+fn load()->Page = Page(Vec[usize](),byte_vec())
+fn lines()->Vec[usize] = match load() { Page(lines,_) => move(lines) }
+```
+
+For a named owner, write `match move(page) { Page(lines,text) => ... }`. Writing `_` drops that field right away. You can't take apart a record that is only lent. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
 
 ### Effects and storage
 
@@ -497,7 +553,7 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 `run_copies(n,replies,ends,ctx,work)` calls `fn work(ctx:T,i:usize)->Bytes` for each `i<n` in its own copy of the program. The caller gets the replies in order. On failure, the call returns `false` and leaves both output buffers unchanged. Other changes stay in each copy unless you use [`heap_share`](../bootstrap/README.md#build-one-result-together). Allow `alloc`, `parallel`, `process` and the visitor's effects. It needs a native target and `--no-verify`. See [what a copy can do](../bootstrap/README.md#copies-of-a-program).
 
-Start with `let mut data=byte_vec()` or `let mut data=Vec[u8]()`. Both support `vec_push(mut data,65)`, `vec_extend(mut data,"BC")`, `data.len`, `vec_len(data)`, `vec_clear(mut data)` and `vec_view(data)`. Extend from another byte vector or a range of it with `vec_extend(mut data,other[lo..hi])`. A view prevents mutation and moves until its last use.
+Start with `let mut data=byte_vec()` or `let mut data=Vec[u8]()`. Both support `vec_push(mut data,65)`, `vec_extend(mut data,"BC")`, `data.len`, `vec_len(data)`, `vec_clear(mut data)` and `vec_view(data)`. Both also provide `push`, `pop`, `set`, `clear`, and `view` methods, as in `data.push(65)`. Extend from another byte vector or a range of it with `vec_extend(mut data,other[lo..hi])`. A view prevents mutation and moves until its last use.
 
 `vec_bytes(data)` copies the bytes into the current `scratch` block or, outside one, into storage that lasts for the whole program. For repeated reads, lend the vector directly. The two owner types remain distinct for `move`, returns and writable parameters. A `Buffer` is a separate, shared handle. Both vector types release their storage on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
 

@@ -28,7 +28,7 @@ fn move_on(r:R,mut q:R,mut d:[u16])->Unit !{state} = { q=R("",0) }
 fn retain(s:Bytes)->Bytes = s
 fn append(s:Bytes,mut d:Vec[u8])->Unit = vec_extend(mut d,s)
 fn peek(in self:[u16])->u16 = self[0]
-pub fn f(in x:[u16],mut y z:[u16],mut v w:Vec[u16],mut p:P,s:Bytes,in t:[u8],mut u:[u8],mut a1 a2:Vec[u8],mut bytes:ByteVec,c:Bool)->u16 !{alloc,state} = {
+pub fn f(in x:[u16],mut y z:[u16],mut v w:Vec[u16],mut p:P,s:Bytes,in t:[u8],mut u:[u8],mut a1 a2:Vec[u8],mut bytes:ByteVec,c:Bool,lo hi:usize)->u16 !{alloc,state} = {
  BODY
  0
 }
@@ -104,6 +104,18 @@ WRONG = (
     ("ranges(mut y[0..3],mut z[2..4])", [rename("z", "y")], "loan_conflict"),
     ("ranges(mut y[0..v.len],mut z[w.len..4])", [rename("z", "y")], "loan_conflict"),
     ("two(mut v,mut w)", [rename("w", "v")], "loan_conflict"),
+    # A read next to a write needs the same proof, in either order.
+    ("late(x[0..3],mut y[2..4])", [rename("x", "y")], "loan_conflict"),
+    ("ranges(mut y[2..4],mut z[0..3])", [rename("z", "y")], "loan_conflict"),
+    ("late(x[0..2],mut y)", [rename("x", "y")], "loan_conflict"),
+    ("late(x,mut y[0..2])", [rename("x", "y")], "loan_conflict"),
+    ("late(x[0..x.len][0..1],mut y[1..2])", [rename("x", "y")], "loan_conflict"),
+    ("late(x[lo*w.len..(lo+1)*w.len],mut y[hi*w.len..(hi+1)*w.len])", [rename("x", "y")], "loan_conflict"),
+    ("if lo<=hi { late(x[lo*w.len..(lo+1)*w.len],mut y[hi*w.len..(hi+1)*w.len]) }", [rename("x", "y")], "loan_conflict"),
+    ("if lo<hi { () } else { late(x[lo*3..(lo+1)*3],mut y[hi*3..(hi+1)*3]) }", [rename("x", "y")], "loan_conflict"),
+    ("for k in lo..hi { late(x[lo*3..(lo+1)*3],mut y[k*3..(k+1)*3]) }", [rename("x", "y")], "loan_conflict"),
+    ("let mut k=lo\n for m in k+1..hi { k=k+1\n late(x[k*3..(k+1)*3],mut y[m*3..(m+1)*3]) }",
+     [rename("x", "y")], "loan_conflict"),
     ("both(mut p,x)", [argument("both", 1, lambda n: ["field", *n[1:5], name("p", n), name("a", n)])], "loan_conflict"),
     ("copy(p.b,mut p.a)", [rename("b", "a")], "loan_conflict"),
     # An index writes to the elements that it selects from.
@@ -143,6 +155,12 @@ RIGHT = (
     "ranges(mut y[2..4],mut y[0..2])",
     "ranges(mut y[0..y.len/2],mut y[y.len/2..y.len])",
     "if v.len<=w.len { ranges(mut y[0..v.len],mut y[w.len..y.len]) }",
+    "late(y[0..2],mut y[2..4])\n late(y[lo..y.len],mut y[0..lo])",
+    "ranges(mut y[lo*3..(lo+1)*3],mut y[3*lo+3..y.len])",
+    "if lo<hi { late(y[lo*w.len..(lo+1)*w.len],mut y[hi*w.len..(hi+1)*w.len]) }",
+    "for k in lo+1..hi { late(y[lo*w.len..(lo+1)*w.len],mut y[k*w.len..(k+1)*w.len]) }",
+    "for k in 0..lo { late(y[lo*3..lo*3+3],mut y[k*3..k*3+3]) }",
+    "if lo<hi { late(p.a[lo*3..lo*3+3],mut p.a[hi*3..hi*3+3]) }",
     "let b=vec_bytes(u)\n let d=retain(b)\n append(a1,mut a2)\n vec_extend(mut bytes,a1)",
     'let mut b="abc"\n give(b,mut b,mut y)',
     'let mut q=R("a",1)\n move_on(q,mut q,mut y)',

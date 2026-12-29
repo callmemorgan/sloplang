@@ -282,6 +282,17 @@ def check_local_arm(functions):
         raise ValueError("review local match emission")
 
 
+def union_match(functions, name, unpack, *args):
+    """A record pattern has no tag. Its own function handles it, and every other match keeps the body returned here."""
+    node = var("id")
+    match functions[name][-1]:
+        case ("branch", test, divert, body) if (
+                test == ("compare", ("call", "record_pattern", node), "!=", ("number", "0"))
+                and divert == ("call", unpack, node, *args)):
+            return body
+    raise ValueError("review record pattern dispatch")
+
+
 def check_match_labels(functions):
     """Follow each case number from its declaration to the shared C body."""
     node, arm, pattern, label = map(var, ("id", "arm", "pattern", "label"))
@@ -344,7 +355,7 @@ def check_match_labels(functions):
     inspect = ("branch", ("both", path, named), ("call", "check_named_path", v),
                ("branch", native, ("call", "check_init", v, ("no",), var("TUnknown")),
                 ("call", "check", v, var("TUnknown"))))
-    match functions["check_match"][-1]:
+    match union_match(functions, "check_match", "check_unpack", result, local):
         case ("block", value, ("bind", "path", paths), visit, ("bind", "subject", observed), ("bind", "d", decl), _,
               ("bind", "transfer", transfer), ("bind", "lent", lent),
               ("branch", constrained, ("block", ("call", "need", allowed, _, _))),
@@ -392,7 +403,7 @@ def check_match_labels(functions):
     prefix = ("branch", local, ("block", ("call", "write", string("subject_"))))
     cleanup = ("branch", ("both", ("call", "owner", payload_type), ("negate", ("call", "borrowed_subject", v))),
                ("block", ("call", "bind_local", ("call", "spelling", arm, one), payload_type, ("no",))))
-    match functions["emit_match"][-1]:
+    match union_match(functions, "emit_match", "emit_unpack", result):
         case ("block", read, ("bind", "t", actual), _, _, _, ("bind", "local", kind), switch,
               (*head, emitted, _, _, ("branch", binds, ("block", _, member, _, drop, _, marker, temp, *_)),
                emit, _, _, _), _) if (
@@ -401,7 +412,8 @@ def check_match_labels(functions):
                 and member == ("bind", "payload", ("call", "member_type", d, ("call", "number_of", pattern)))
                 and drop == cleanup and switch == ("call", "render", node, subject)
                 and tuple(head) == loop and emitted == cases
-                and binds == ("compare", ("call", "arity", arm), "==", ("number", "3"))
+                and binds == ("both", ("compare", ("call", "arity", arm), "==", ("number", "3")),
+                              ("compare", member[2], "!=", var("TUnit")))
                 and marker == prefix and temp == ("call", "temp", node)
                 and emit == ("branch", local, ("call", "emit_local_arm", arm, node),
                              ("call", "function_body", body, result))):

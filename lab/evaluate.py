@@ -349,17 +349,23 @@ class Frame:
         return self.run.cells(cells.element, cells[lo:hi]) if end else cells[lo]
 
     def arm(self, node):
-        """Evaluate the subject of a match once. Return the arm that runs and its payload."""
+        """Evaluate the subject of a match once. Return the arm that runs and the names it gives."""
         subject, *arms = node.args
         value = self.expr(subject)
+        if isinstance(value, Product):
+            arm, = arms
+            return arm, {n.text: part for n, part in zip(arm.args[1:-1], value.values(), strict=True) if n.text != "_"}
         if not isinstance(value, Case):
             raise Unsupported("expected a tagged value")
         for arm in arms:
             pattern = arm.args[0]
             labels = pattern.args if pattern.kind == "alternatives" else (pattern,)
             if any(plain(label.text) == value.label for label in labels):
-                if len(arm.args) == (2 if value.payload is None else 3):
-                    return arm, value.payload
+                names = [n.text for n in arm.args[1:-1]]
+                if value.payload is None and names in ([], ["_"]):
+                    return arm, {}
+                if value.payload is not None and len(names) == 1:
+                    return arm, {names[0]: value.payload}
         raise Unsupported(f"no arm for {value.label}")
 
     def relate(self, op, left, right):
@@ -401,9 +407,8 @@ class Body(Frame):
         if k in ("return", "break", "continue"):
             raise Leave(k, self.step(a[0], self.scope.result != "Unit") if a else None)
         if k == "match":
-            arm, payload = self.arm(node)
-            if payload is not None:
-                self.env[arm.args[1].text] = payload
+            arm, names = self.arm(node)
+            self.env.update(names)
             return self.step(arm.args[-1], returns)
         if returns:
             return self.expr(node)
@@ -704,8 +709,10 @@ class Clause(Frame):
         if k in ("add", "sub", "binary"):
             return self.arithmetic(node)
         if k == "match":
-            arm, payload = self.arm(node)
-            local = self if payload is None else self.bind(arm.args[1].text, payload)
+            arm, names = self.arm(node)
+            local = self
+            for name, value in names.items():
+                local = local.bind(name, value)
             return local.expr(arm.args[-1], want)
         if k == "proof_call":
             return self.apply(node.text, a[1:])

@@ -1,0 +1,55 @@
+// Sort plain values in place, in a whole vector or any writable range.
+use std.map.{Order,Compare}
+
+// Items that compare equal keep their order, so every comparison function
+// gives exactly one result. An inconsistent one can only affect the order.
+pub fn sort_by[T:Copy](mut xs:[T],cmp:Compare[T])->Unit !{alloc,state} = {
+  let n = xs.len
+  let run = 8
+  let mut start = 0
+  while start<n decreases n-start {
+    let end = if n-start<run then n else start+run
+    insert(mut xs[start..end],cmp)
+    start = end
+  }
+  if n<=run { return () }
+  let mut spare = Vec[T]()
+  let mut width = run
+  while width<n decreases n-width {
+    let mut lo = 0
+    while n-lo>width decreases n-lo {
+      let mid = lo+width
+      let hi = if n-mid<width then n else mid+width
+      merge(mut xs[lo..hi],width,mut spare,cmp)
+      lo = hi
+    }
+    width = if width>n-width then n else width+width
+  }
+}
+
+fn insert[T:Copy](mut xs:[T],cmp:Compare[T])->Unit !{state} = {
+  for i in 1..xs.len {
+    let x = xs[i]
+    let mut at = i
+    while at>0 && cmp(xs[at-1],x)==Greater decreases at {
+      xs.set(at,xs[at-1])
+      at = at-1
+    }
+    xs.set(at,x)
+  }
+}
+
+// Both halves are sorted. Save only the left one, then fill from the front.
+// The gap always holds as many items as spare still has to give back.
+fn merge[T:Copy](mut xs:[T],mid:usize,mut spare:Vec[T],cmp:Compare[T])->Unit !{alloc,state} = {
+  if cmp(xs[mid-1],xs[mid])!=Greater { return () }
+  spare.clear()
+  for i in 0..mid { spare.push(xs[i]) }
+  let mut left = 0
+  let mut right = mid
+  while left<mid decreases mid-left+(xs.len-right) {
+    let take = right<xs.len && cmp(spare[left],xs[right])==Greater
+    xs.set(left+(right-mid),if take then xs[right] else spare[left])
+    if take { right = right+1 } else { left = left+1 }
+  }
+}
