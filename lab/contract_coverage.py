@@ -19,11 +19,21 @@ PROGRAMS = {
                  "verify_pair wc worker_filter workers"),
     "tools": "compiler_share outline test",
 }
+# Extra cohorts stay separate from the historical 48-program summary so a
+# coverage change in sts, a kernel, or a project cannot hide in that total.
+KERNELS = ("bit_select brackets byte_search csv_total decimal_parse escape_text even_sum grid_path "
+           "hash_count lexer log_report lower_bound minute_stats money_format order_total range_merge "
+           "stack_machine tree_lookup utf8_scan varint_sum")
+PROJECTS = {
+    "ledger": "benchmarks/kernels/projects/ledger/slop/main.slop",
+    "sched": "benchmarks/kernels/projects/sched/slop/main.slop",
+    "sheet": "benchmarks/kernels/projects/sheet/slop/main.slop",
+}
 
 
-def measure(path):
+def measure(path, root="."):
     # Use the launcher's Python selection and isolation, with fresh solver limits per program.
-    run = subprocess.run([ROOT/"slop", "check", "--partial", "--json", "--root", ".", path],
+    run = subprocess.run([ROOT/"slop", "check", "--partial", "--json", "--root", root, path],
                          cwd=ROOT, stdout=subprocess.PIPE, check=True)
     report = json.loads(run.stdout)
     functions = report["functions"]
@@ -51,9 +61,23 @@ def main():
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     paths = [f"{folder}/{name}.slop" for folder, names in PROGRAMS.items() for name in names.split()]
+    kernel_paths = [f"benchmarks/kernels/{name}/kernel.slop" for name in KERNELS.split()]
+    project_paths = list(PROJECTS.values())
     with ThreadPoolExecutor(args.jobs) as pool:
         programs = dict(zip(paths, pool.map(measure, paths), strict=True))
-    print(json.dumps({"summary": summarize(programs), "programs": programs}, indent=2))
+        kernels = dict(zip(kernel_paths, pool.map(measure, kernel_paths), strict=True))
+        projects = {}
+        for path in project_paths:
+            folder = str(Path(path).parent)
+            projects[path] = measure(path, root=folder)
+    sts = {"apps/sts.slop": programs["apps/sts.slop"]}
+    print(json.dumps({
+        "summary": summarize(programs),
+        "programs": programs,
+        "sts": summarize(sts),
+        "kernels": {"summary": summarize(kernels), "programs": kernels},
+        "projects": {"summary": summarize(projects), "programs": projects},
+    }, indent=2))
 
 
 if __name__ == "__main__":

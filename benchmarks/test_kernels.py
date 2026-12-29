@@ -653,7 +653,7 @@ class PartialNativeTests(unittest.TestCase):
     def test_saved_partial_results_match_the_sources(self):
         base = json.loads(report.RESULTS.read_text())
         saved = json.loads(partial_native.SAVED.read_text())
-        self.assertEqual(saved["base_revision"], base["base_revision"])
+        self.assertEqual(saved["base_revision"], base.get("native_revision", base["base_revision"]))
         self.assertEqual(sorted(saved["kernels"]), suite.names())
         for name, row in saved["kernels"].items():
             self.assertEqual(set(row["code_bytes"]), set(partial_native.BUILDS), name)

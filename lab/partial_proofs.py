@@ -24,16 +24,49 @@ import re
 
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
-from lab import (bit_logic, byte_logic, certificates, data_types, definitions, module_proofs,
-                 promises, proof_calls, prove_vector, proven_arithmetic, static_calls, storage, versions)
+from lab import (bit_logic, byte_logic, certificates, contract_flow, contracts, data_types,
+                 definitions, module_proofs, promises, proof_calls, prove_vector, proven_arithmetic,
+                 static_calls, storage, versions)
 from lab.contracts import (ARITHMETIC, COMPARE, EXPLICIT, SLICE_ELEMENTS, WRITABLE,
-                           Call, Check, Marker, Option, Outcome, Program, Rejected, Slice, Union,
-                           checked_arithmetic, literal, merge, settings, solver_problem, update)
+                           Call, Check, Marker, Option, Outcome, Program, Rejected, Replay, Slice, Union,
+                           checked_arithmetic, literal, settings, solver_problem, update)
 from lab.focus_proof import Failure, count, explain
 from lab.induction import PROOF_ONLY, loop_parts, preorder, proof_order
 from lab.proven_arithmetic import (ALL_SITE_KINDS, PROVEN_SITES, SITE_ARITH, SITE_DIVREM, SITE_INDEX,
                                    SITE_LOOP_AFTER, SITE_LOOP_BEFORE, SITE_POP, SITE_SET, SITE_SLICE)
 from lab.versions import walk
+
+_CONTRACT_MERGE = contracts.merge
+
+
+def merge(ops, test, yes, no):
+    """Join two symbolic values. Arena handles have no state, so they stay opaque."""
+    if isinstance(yes, storage.Handle) or isinstance(no, storage.Handle):
+        if not (isinstance(yes, storage.Handle) and isinstance(no, storage.Handle) and yes.ty == no.ty):
+            raise ValueError("incompatible handles")
+        return yes
+    return _CONTRACT_MERGE(ops, test, yes, no)
+
+
+# Check bodies merge through the contracts and control-flow bindings. Handles
+# appear in records such as the TypeScript parser state, so both sites must
+# keep those fields opaque instead of handing them to Z3.
+contracts.merge = merge
+contract_flow.merge = merge
+
+_REPLAY_BIND = Replay.bind
+
+
+def _replay_bind(self, dest, formals, src, actuals):
+    """Skip opaque handles when a counterexample is replayed. They have no Z3 term."""
+    if isinstance(formals, dict) and isinstance(actuals, dict):
+        formals = {key: formal for key, formal in formals.items()
+                   if not isinstance(formal, storage.Handle) and not isinstance(actuals.get(key), storage.Handle)}
+        actuals = {key: actuals[key] for key in formals}
+    return _REPLAY_BIND(self, dest, formals, src, actuals)
+
+
+Replay.bind = _replay_bind
 
 
 CLAUSES = ("requires", "ensures", "decreases")
@@ -119,7 +152,8 @@ class Tree:
         # Whoever calls one of these functions or builds one of these records has a condition to show.
         self.strict = {name for name, item in self.items.items()
                        if any(part[0] in ("requires", "where") for part in item["node"][5:])}
-        # Writable slices need whole-program proofs for now.
+        # Writable slices are modeled as fixed-length views. Overlap checks stay
+        # unless a call proves the loans disjoint.
         self.exclusive_slices = {name for name, node in self.functions.items()
                                  if any(group[0] == "exclusive_slice" for group in node[6][5:])}
         self.whiles = {name for name, node in self.functions.items()
@@ -169,8 +203,7 @@ class Tree:
         return self.contract(symbol) or any(part[0] == "prove" for part in walk(self.functions[symbol][-1]))
 
     def supports_effects(self, symbol):
-        return (symbol not in self.exclusive_slices
-                and not (set(self.items[symbol]["effects"]) - {"state", "alloc"}))
+        return not (set(self.items[symbol]["effects"]) - {"state", "alloc"})
 
     def too_long(self, symbol):
         return sum(1 for _ in walk(self.functions[symbol])) > LONGEST
@@ -502,7 +535,7 @@ class SafetyCheck(Check):
             return True
         if ty.startswith("0V"):
             return self._is_known_type(ty[2:])
-        return False
+        return ty in storage.HANDLES
 
     def _is_abstract_element(self, ty):
         if ty in SLICE_ELEMENTS or ty in self.program.static.types:
@@ -952,26 +985,41 @@ class SafetyCheck(Check):
         if target is None:
             self.unsupported(name, f"call to {symbol}")
         call_args = [None, *args] if node.kind == "implicit_call" else list(args)
-        actual, writes = {}, {}
+        actual, writes, loans = {}, {}, []
         evals = []
         param_meta = list(zip(target.params, call_args, strict=True))
         for (param, ty, mode), arg in param_meta:
             if mode in WRITABLE:
-                place = ["self"] if arg is None else self.path(arg.args[0] if self.lends_range(arg, mode) else arg)
-                value = self.place(env, place)
-                if mode == "exclusive_slice":
-                    self.unsupported(arg or node, "a writable slice argument")
-                if isinstance(value, Slice) and value.fixed:
-                    self.unsupported(arg or node, "a writable slice in place of a vector")
-                actual[param] = value
-                writes[param] = place, value
-                evals.append(lambda v=value: v)
+                def take_write(param=param, ty=ty, mode=mode, arg=arg):
+                    place = ["self"] if arg is None else self.path(
+                        arg.args[0] if self.lends_range(arg, mode) else arg)
+                    value = self.place(env, place)
+                    if mode == "exclusive_slice":
+                        lent = self.lend(arg, ty, value, env, path)
+                        return param, place, value, lent, True
+                    if isinstance(value, Slice) and value.fixed:
+                        self.unsupported(arg or node, "a writable slice in place of a vector")
+                    return param, place, value, value, False
+                evals.append(take_write)
             else:
                 evals.append(lambda a=arg: env["self"] if a is None else self.expr(a, env, path))
         evaluated = self._eval_unsequenced(evals)
-        for ((param, _, mode), _), val in zip(param_meta, evaluated, strict=True):
-            if mode not in WRITABLE:
-                actual[param] = val
+        for ((param, _, mode), arg), item in zip(param_meta, evaluated, strict=True):
+            if mode in WRITABLE:
+                _, place, before, value, lent = item
+                if lent:
+                    for other_place, prior in loans:
+                        if other_place == place:
+                            apart = self.ops.Or(prior.length == 0, value.length == 0,
+                                                prior.start + prior.length <= value.start,
+                                                value.start + value.length <= prior.start)
+                            self.prove(self.ops.Implies(self.active(path), apart), arg or node,
+                                       "loan_conflict", "writable slice arguments may overlap")
+                    loans.append((place, value))
+                actual[param] = value
+                writes[param] = place, before
+            else:
+                actual[param] = item
         for param, (place, value) in writes.items():
             if isinstance(value, Slice) and self.place(env, place) is not value:
                 self.unsupported(node, "a write to an argument that is already lent")
@@ -1000,7 +1048,10 @@ class SafetyCheck(Check):
                               callee=target.name, contract_file=self.program.paths[target.file],
                               goal=self.program.source(target, clause)):
                 pre_ok = False
-        self.induction_call(node, target, actual, path)
+        # Per-check safety never assumes a recursive call terminates, decreases,
+        # or satisfies an unproved contract. Recursion stack guards stay in C.
+        if target.symbol not in self.program.recursive:
+            self.induction_call(node, target, actual, path)
         if target.symbol in self.program.static.expressions:
             return static_calls.substitute(self, target, actual)
         after = actual.copy()
@@ -1020,7 +1071,7 @@ class SafetyCheck(Check):
                 value = self.tables.value(d, actual, unfold=proved)
                 limits = () if proved else definitions.bound(self, d, actual, after["out"])
                 self.pending.append(self.ops.Implies(path, self.ops.And(after["out"] == value, *limits)))
-        if summary := self.summaries.get(target.symbol):
+        if (summary := self.summaries.get(target.symbol)) and target.symbol not in self.program.recursive:
             if not self._probing:
                 self.used_summaries.add(target.symbol)
             for fact in instantiate_summary(self.ops, summary, actual, after):
@@ -1602,9 +1653,9 @@ def attempt_safety(unit, symbol, model, summaries, *, harvest=False, entry_facts
     fn = program.functions[symbol]
     program.static.check(program)
     program.check_setting(model)
-    _, recursive, _ = program.equations.plan(program, program.runtime_calls)
-    if recursive:
-        raise Unproved("recursive_call", "a recursive function needs a proof of the whole program")
+    # Closed recursive helpers can still take a per-check safety pass. Full
+    # function proofs continue to reject recursion in verify_function.
+    _, program.recursive, _ = program.equations.plan(program, program.runtime_calls)
     program.equations.checked.update(program.functions.keys() - {symbol})
     vectors = bool(program.typed_slices or program.storage)
     if vectors and prove_vector.source_digest() != prove_vector.HELPERS:
@@ -1640,12 +1691,13 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
         """Share what this proof says. A function that is proved as a whole needs no single checks."""
         if symbol not in tree.strict:
             caller_safety[symbol] = sp
-        if sp.summary:
+        # A recursive summary would be circular if the same SCC later used it.
+        if sp.summary and symbol not in cycles:
             summaries[symbol] = sp.summary
-        if sp.summary or sp.proved and not proved:
+        if (sp.summary and symbol not in cycles) or sp.proved and not proved:
             safety_map[symbol] = sp
 
-    eligible_callees = set()
+    eligible_callees, recursive_callees = set(), set()
     if not no_z3:
         eligible_callees = {
             sym for sym in order
@@ -1655,12 +1707,21 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
                 and not tree.too_long(sym)
                 and bool(tree.callers[sym] - {sym}))
         }
+        recursive_callees = {
+            sym for sym in cycles
+            if (sym != "main" and sym not in tree.passed
+                and sym not in tree.strict and not tree.claims(sym)
+                and tree.supports_effects(sym)
+                and not tree.too_long(sym)
+                and bool(tree.callers[sym]))
+        }
     # Bounds, pop, set and division checks are useful proof targets in
     # their own right even when there isn't a single overflow check.
     candidates = set(checked).union(elidable)
     for symbol in order:
         has_callers = bool(tree.callers[symbol] - {symbol})
-        tracks = eligible_callees & set(tree.mentions[symbol]) if not no_z3 else ()
+        tracks = ((eligible_callees | recursive_callees) & set(tree.mentions[symbol])
+                  if not no_z3 else ())
         try:
             tree.screen(symbol, cycles, candidates)
             proofs[symbol] = attempt(tree.unit(symbol, proofs), symbol, no_z3, model)
@@ -1675,6 +1736,22 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
                 sp = safe(symbol, harvest=has_callers, track_callees=tracks)
                 if sp is not None:
                     remember(symbol, sp)
+            elif (exc.reason["code"] == "recursive_call" and not no_z3
+                    and not tree.claims(symbol) and tree.supports_effects(symbol)
+                    and not tree.too_long(symbol)
+                    and (symbol in checked or symbol in tree.whiles or symbol in elidable
+                         or has_callers or tracks)):
+                sp = safe(symbol, harvest=False, track_callees=tracks)
+                if sp is not None:
+                    complete = not sp.kept_obligations and symbol not in tree.strict
+                    remember(symbol, sp, proved=complete)
+                    if complete:
+                        report = {"guarantee": "safety_only", "obligations": sp.obligations}
+                        proofs[symbol] = Proof(
+                            report, contracts=set(sp.contracts), rules=set(sp.rules),
+                            checks=sp.checks, vectors=sp.vectors, test=None, summaries=set(),
+                        )
+                        del reasons[symbol]
             continue
         except Rejected as exc:
             reasons[symbol] = exc.diagnostic
@@ -1752,6 +1829,47 @@ def prove(tree, checked, *, no_z3=False, safety=None, elidable=()):
                 sp2.entry_callers = set(callers)
                 for c in callers:
                     safety_map.setdefault(c, caller_safety[c])
+                safety_map[callee] = sp2
+        # Closed recursive SCCs: every caller, including members of the same
+        # SCC, must prove the shared entry facts. If any member that needs a
+        # recheck fails, keep the Pass-1 results for the whole SCC.
+        pending, failed_scc = {}, set()
+        for callee in order:
+            if callee not in recursive_callees or callee in proofs or callee in failed_scc:
+                continue
+            callers = set(tree.callers[callee])
+            if not callers or not all(
+                    c in caller_safety and callee in caller_safety[c].call_site_facts
+                    and caller_safety[c].call_site_facts[callee]
+                    for c in callers):
+                continue
+            ordered_callers = sorted(callers)
+            common = [clause for clause in caller_safety[ordered_callers[0]].call_site_facts[callee]
+                      if all(clause in caller_safety[c].call_site_facts[callee] for c in ordered_callers[1:])]
+            if not common:
+                continue
+            sp2 = safe(callee, entry_facts=common, track_callees=recursive_callees & set(tree.mentions[callee]))
+            if sp2 is None:
+                failed_scc.update(cycles[callee])
+                continue
+            pending[callee] = (sp2, callers)
+        for callee, (sp2, callers) in pending.items():
+            if callee in failed_scc:
+                continue
+            prev_map = safety_map.get(callee)
+            prev_any = prev_map or caller_safety.get(callee)
+            if prev_map is None or sp2.elision_count() > prev_map.elision_count():
+                if prev_any is not None:
+                    sp2.contracts |= prev_any.contracts
+                    sp2.rules |= prev_any.rules
+                    sp2.vectors = sp2.vectors or prev_any.vectors
+                    if prev_any.checks:
+                        sp2.checks = "".join(dict.fromkeys(
+                            sp2.checks.splitlines(keepends=True) + prev_any.checks.splitlines(keepends=True)))
+                sp2.entry_callers = set(callers)
+                for c in callers:
+                    if c in caller_safety:
+                        safety_map.setdefault(c, caller_safety[c])
                 safety_map[callee] = sp2
     return proofs, reasons
 
@@ -1894,6 +2012,43 @@ def check_counts(grouped, allowed, second, arithmetic, keep):
     return counts
 
 
+SLICE_SET_PROVEN_MACROS = b"""
+#ifdef SLOP_KEEP_CHECKS
+#define SL_SLICE_SET_PROVEN(T, slice, index, value) SL_SLICE_SET(T, slice, index, value)
+#else
+#define SL_SLICE_SET_PROVEN(T, slice, index, value) \\
+    memcpy((unsigned char *)(slice).data + (size_t)(index) * sizeof(T), (T[]){(value)}, sizeof(T))
+#endif
+"""
+
+
+def drop_proved_slice_sets(code, parts, allowed, keep):
+    """Drop proved writable-slice stores. The runtime header has no proven macro yet."""
+    if keep:
+        return code, 0
+    edits, dropped = [], 0
+    for key, first, last in proven_arithmetic.bodies(code, parts):
+        proved_sets = allowed.get(key, {}).get(SITE_SET)
+        if not proved_sets:
+            continue
+        body = code[first:last]
+        count = body.count(b"SL_SLICE_SET(")
+        if not count or (proved_sets is not True and len(proved_sets) < count):
+            continue
+        start = 0
+        while (at := body.find(b"SL_SLICE_SET(", start)) >= 0:
+            edits.append((first + at, first + at + len(b"SL_SLICE_SET"), b"SL_SLICE_SET_PROVEN"))
+            dropped += 1
+            start = at + 1
+    if not edits:
+        return code, 0
+    edited = proven_arithmetic.apply_edits(code, edits)
+    needle = b'#include "system.h"\n'
+    at = edited.find(needle)
+    insert = at + len(needle) if at >= 0 else 0
+    return edited[:insert] + SLICE_SET_PROVEN_MACROS + edited[insert:], dropped
+
+
 def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
     app = module_proofs.application(compiler, file, root, std_root, tree=True)
     code = app["candidate_c"].encode()
@@ -1915,6 +2070,9 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
     grouped_sites = proven_arithmetic.group_sites(code, found_bodies, site_map)
     elidable = {slots[key] for key, ksites in grouped_sites.items()
                 if any(kind in PROVEN_SITES for kind, *_ in ksites)}
+    # Writable-slice stores use SL_SLICE_SET, which the compiler site map does
+    # not yet list. Treat those bodies as elidable so a safety proof can run.
+    elidable |= {slots[name] for name, body in bodies if b"SL_SLICE_SET(" in body}
     safety = {}
     proofs, reasons = prove(tree, {symbol for symbol in sites if sites[symbol]},
                             no_z3=no_z3, safety=safety, elidable=elidable)
@@ -1944,6 +2102,13 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
             {names_by_symbol[symbol]: test for symbol, test in tests.items()},
             versions.loops(app["definitions"]), site_map=site_map, allowed=allowed)
         partial_removed = {slots[key]: n for key, n in removed.items() if n and slots[key] not in released}
+        code, slice_sets = drop_proved_slice_sets(code, parts, allowed, keep)
+        if slice_sets:
+            report_slice_sets = slice_sets
+        else:
+            report_slice_sets = 0
+    else:
+        report_slice_sets = 0
 
     active_safety = {sym for sym in valid_safety - holding if sym in partial_removed
                      or any(kind != SITE_ARITH for kind in allowed.get(names_by_symbol[sym], ()))}
@@ -2022,6 +2187,9 @@ def prepare(compiler, file, root, std_root, *, no_z3=False, keep=False):
                   application_sha256=module_proofs.fingerprint(app), c_sha256=sha256(code).hexdigest())
     report["checks"] = check_counts(grouped_sites, allowed, {names_by_symbol[s] for s in second},
                                     report["arithmetic"], keep)
+    if report_slice_sets:
+        report["checks"]["set"]["total"] += report_slice_sets
+        report["checks"]["set"]["removed"] += report_slice_sets
     if not no_z3:
         import z3
         report["solver"] = settings(z3)

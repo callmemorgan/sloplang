@@ -61,8 +61,10 @@ class PartialProofs(unittest.TestCase):
         return result
 
     def test_a_function_with_a_writable_slice_keeps_its_checks(self):
-        # It has the effect state, even if it never writes.
-        self.assertEqual(self.states("""fn size(mut xs:[u8],k:usize)->usize requires k<=9 ensures out==k*9 = k*9
+        # Writable slices are modeled as fixed-length views. A proved or
+        # safety-checked fill can drop the in-range set; a requires clause
+        # still keeps the existing caller-proof rules.
+        rows = self.prove("""fn size(mut xs:[u8],k:usize)->usize requires k<=9 ensures out==k*9 = k*9
 fn fill(mut xs:[u8],x:u8)->Unit ensures all(0,xs.len,|i| xs[i]==x)
 = { for i in 0..xs.len invariant all(0,i,|j| xs[j]==x) { xs.set(i,x) } }
 fn main()->Unit = {
@@ -71,7 +73,19 @@ fn main()->Unit = {
  fill(mut v,4)
  print_num(size(mut v,7))
 }
-"""), {"size": "unsupported_effect", "fill": "unsupported_effect"})
+""")
+        self.assertNotEqual(rows["fill"]["verification"], "disabled")
+        self.assertEqual(rows["size"]["reason"]["code"], "unproved_call")
+        self.assertEqual(self.compare("""fn fill(mut xs:[u8],x:u8)->Unit = {
+  for i in 0..xs.len { xs.set(i,x) }
+}
+fn main()->Unit = {
+  let mut v=Vec[u8]()
+  v.push(3)
+  fill(mut v,4)
+  print_num(usize(v[0]))
+}
+"""), (0, b"4\n", b""))
 
     def report(self, text):
         self.source.write_text(text)
@@ -1176,6 +1190,10 @@ sys.exit(verified.main())
                  for folder, names in contract_coverage.PROGRAMS.items() for name in names.split()]
         self.assertEqual(len(set(paths)), 48)
         self.assertTrue(all(path.is_file() for path in paths))
+        kernels = [builds.ROOT / f"benchmarks/kernels/{name}/kernel.slop" for name in contract_coverage.KERNELS.split()]
+        projects = [builds.ROOT / path for path in contract_coverage.PROJECTS.values()]
+        self.assertEqual(len(kernels), 20)
+        self.assertTrue(all(path.is_file() for path in kernels + projects))
         one = {"functions": 2, "proved": 1, "safety_only": 1, "checks": {"index": {"total": 3, "removed": 2}}}
         two = {"functions": 1, "proved": 0, "safety_only": 0, "checks": {"index": {"total": 4, "removed": 1}}}
         self.assertEqual(contract_coverage.summarize({"a": one, "b": two}),
@@ -1664,6 +1682,102 @@ fn main()->Unit = {
         self.assertNotIn(b"SL_VEC_SET_PLAIN", code)
         self.assertNotIn(b"slop_vec_reset_plain", code)
         self.assertEqual(self.compare(owning), (0, b"24\n", b""))
+
+    def test_handle_reads_stay_fresh_and_keep_helper_checks(self):
+        text = """fn bump(xs:Words)->usize = {
+  let n=word_len(xs)
+  if n<10 then n+1 else 0
+}
+fn clash(xs:Words)->usize = {
+  let a=word_get(xs,0)
+  let b=word_get(xs,0)
+  a+b
+}
+fn main()->Unit = {
+  let xs=words(1)
+  word_set(xs,0,usize_max())
+  print_num(bump(xs))
+  print_num(clash(xs))
+}
+"""
+        code, report = self.prepare(text)
+        self.assertIn(b"sl_word_get(", code)
+        self.assertIn(b"word_len", code)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        self.assertEqual(rows["bump"]["arithmetic"]["overflow_checks"], "removed")
+        self.assertEqual(rows["clash"]["arithmetic"]["overflow_checks"], "kept")
+        status, out, err = self.compare(text)
+        self.assertEqual((status, out), (2, b"2\n"))
+        self.assertIn(b"addition overflow", err)
+
+    def test_writable_slice_bounds_and_disjoint_loans(self):
+        good = """fn fill(mut xs:[u8],x:u8)->Unit = {
+  for i in 0..xs.len { xs.set(i,x) }
+}
+fn paint(mut v:Vec[u8])->Unit = {
+  let mid=v.len/2
+  fill(mut v[0..mid],1)
+  fill(mut v[mid..v.len],2)
+}
+fn main()->Unit = {
+  let mut v=Vec[u8]()
+  v.push(0)
+  v.push(0)
+  v.push(0)
+  v.push(0)
+  paint(mut v)
+  print_num(usize(v[0])+usize(v[3]))
+}
+"""
+        code, report = self.prepare(good)
+        self.assertIn(b"SL_SLICE_SET_PROVEN(", code)
+        self.assertEqual(self.compare(good), (0, b"3\n", b""))
+        kept, _ = self.prepare(good, keep=True)
+        self.assertNotIn(b"SL_SLICE_SET_PROVEN(", kept)
+
+        bad = """fn put(mut xs:[u8],i:usize)->Unit = { xs.set(i,1) }
+fn main()->Unit = {
+  let mut v=Vec[u8]()
+  v.push(0)
+  put(mut v,1)
+}
+"""
+        status, _, err = self.compare(bad)
+        self.assertEqual(status, 2)
+        self.assertIn(b"index out of range", err)
+
+        requires = """fn grow(mut xs:[u8],n:u8)->u8 requires n<200 ensures out==n+1 = n+1
+fn main()->Unit = {
+  let mut v=Vec[u8]()
+  v.push(1)
+  print_num(widen(grow(mut v,255)))
+}
+"""
+        self.assertEqual(self.states(requires)["grow"], "unproved_call")
+        status, _, err = self.compare(requires)
+        self.assertEqual(status, 2)
+        self.assertIn(b"addition overflow", err)
+
+    def test_closed_recursive_scc_keeps_unproved_checks(self):
+        good = """fn down(n:usize)->usize = if n==0 then 0 else down(n-1)
+""" + SHOW.format("down(3)")
+        code, report = self.prepare(good)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        self.assertEqual(rows["down"]["arithmetic"]["overflow_checks"], "removed")
+        self.assertEqual(self.compare(good), (0, b"0\n", b""))
+        kept, kept_report = self.prepare(good, keep=True)
+        self.assertFalse(any(counts["removed"] for counts in kept_report["checks"].values()))
+
+        boom = """fn boom(n:u8)->u8 = boom(n+1)
+""" + SHOW.format("widen(boom(255))")
+        code, report = self.prepare(boom)
+        rows = {row["name"]: row for row in report["functions"] if row["file"] == str(self.source)}
+        self.assertEqual(rows["boom"]["arithmetic"]["overflow_checks"], "kept")
+        self.assertEqual(self.compare(boom)[0], 2)
+        self.assertIn(b"addition overflow", self.compare(boom)[2])
+
+        # Recursion stack guards stay. --keep-checks restores every dropped check.
+        self.assertNotIn(b"SL_AT_PROVEN", self.prepare(boom, keep=True)[0])
 
 
 if __name__ == "__main__":

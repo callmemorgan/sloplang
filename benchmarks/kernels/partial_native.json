@@ -1,5 +1,5 @@
 {
- "base_revision": "57902d6b6b475dc2df84915584c08196d70e9db2",
+ "base_revision": "a3eb1bfe720f713b45f1a592ee7feb5ca03c8966",
  "kernels": {
   "bit_select": {
    "checks": {
@@ -36,7 +36,7 @@
    },
    "code_bytes": {
     "slop-partial": 335,
-    "slop-partial-gcc": 556
+    "slop-partial-gcc": 553
    },
    "failing_workload": {
     "builds": {
@@ -45,7 +45,7 @@
       "branches": 180070,
       "instructions": 1560400,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 187236,
+      "peak_rss_kib": 215432,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -53,7 +53,7 @@
       "branches": 180070,
       "instructions": 1620395,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 187236,
+      "peak_rss_kib": 215432,
       "releases": 0
      }
     },
@@ -66,7 +66,7 @@
       "branches": 180107,
       "instructions": 1560444,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 185316,
+      "peak_rss_kib": 212668,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -74,7 +74,7 @@
       "branches": 180109,
       "instructions": 1620487,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 185316,
+      "peak_rss_kib": 212668,
       "releases": 0
      }
     },
@@ -125,7 +125,7 @@
       "branches": 4004545,
       "instructions": 11073127,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217264,
+      "peak_rss_kib": 227176,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -133,7 +133,7 @@
       "branches": 2476901,
       "instructions": 12304994,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217264,
+      "peak_rss_kib": 227176,
       "releases": 0
      }
     },
@@ -143,10 +143,10 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 3863535,
-      "instructions": 10683530,
+      "branches": 3863536,
+      "instructions": 10683531,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217264,
+      "peak_rss_kib": 227176,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -154,7 +154,7 @@
       "branches": 2394873,
       "instructions": 11901872,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217264,
+      "peak_rss_kib": 227176,
       "releases": 0
      }
     },
@@ -202,18 +202,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 1723200,
-      "instructions": 7367746,
+      "branches": 1723201,
+      "instructions": 7367747,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 1723200,
-      "instructions": 7308019,
+      "branches": 1723198,
+      "instructions": 7308017,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      }
     },
@@ -226,7 +226,7 @@
       "branches": 1714021,
       "instructions": 7327623,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -234,7 +234,7 @@
       "branches": 1713705,
       "instructions": 7266871,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      }
     },
@@ -285,7 +285,7 @@
       "branches": 4333138,
       "instructions": 13876140,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -293,7 +293,7 @@
       "branches": 3042879,
       "instructions": 9030677,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      }
     },
@@ -306,15 +306,15 @@
       "branches": 4329706,
       "instructions": 13864690,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 3040057,
-      "instructions": 9022686,
+      "branches": 3040056,
+      "instructions": 9022685,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217456,
+      "peak_rss_kib": 252244,
       "releases": 0
      }
     },
@@ -362,10 +362,10 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 2590475,
-      "instructions": 7948660,
+      "branches": 2590476,
+      "instructions": 7948661,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -373,7 +373,7 @@
       "branches": 2653435,
       "instructions": 7322948,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      }
     },
@@ -383,18 +383,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 2595790,
-      "instructions": 7963897,
+      "branches": 2595791,
+      "instructions": 7963898,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 2659442,
-      "instructions": 7339502,
+      "branches": 2659441,
+      "instructions": 7339501,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      }
     },
@@ -435,25 +435,25 @@
     "total_functions": 4
    },
    "code_bytes": {
-    "slop-partial": 1420,
+    "slop-partial": 1346,
     "slop-partial-gcc": 1383
    },
    "failing_workload": {
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 2479711,
-      "instructions": 7979458,
+      "branches": 2479855,
+      "instructions": 7247685,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 3156806,
-      "instructions": 8140634,
+      "branches": 3156808,
+      "instructions": 8140631,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      }
     },
@@ -463,18 +463,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 2500297,
-      "instructions": 8044682,
+      "branches": 2500447,
+      "instructions": 7307003,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
       "branches": 3183252,
-      "instructions": 8208256,
+      "instructions": 8208251,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 217648,
+      "peak_rss_kib": 252948,
       "releases": 0
      }
     },
@@ -525,15 +525,15 @@
       "branches": 500075,
       "instructions": 1400390,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 259280,
+      "peak_rss_kib": 280908,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 500074,
-      "instructions": 1700389,
+      "branches": 500075,
+      "instructions": 1700390,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 259280,
+      "peak_rss_kib": 280908,
       "releases": 0
      }
     },
@@ -543,10 +543,10 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 499783,
-      "instructions": 1399804,
+      "branches": 499782,
+      "instructions": 1399803,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 259280,
+      "peak_rss_kib": 280904,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -554,7 +554,7 @@
       "branches": 499783,
       "instructions": 1698939,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 259280,
+      "peak_rss_kib": 280904,
       "releases": 0
      }
     },
@@ -595,25 +595,25 @@
     "total_functions": 4
    },
    "code_bytes": {
-    "slop-partial": 1773,
-    "slop-partial-gcc": 1755
+    "slop-partial": 1754,
+    "slop-partial-gcc": 1681
    },
    "failing_workload": {
     "builds": {
      "slop-partial": {
       "allocator_calls": 30,
-      "branches": 4083505,
-      "instructions": 13485867,
+      "branches": 3725585,
+      "instructions": 11125298,
       "peak_heap_bytes": 3145744,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 2
      },
      "slop-partial-gcc": {
       "allocator_calls": 30,
-      "branches": 4083540,
-      "instructions": 13392244,
+      "branches": 4083532,
+      "instructions": 13392216,
       "peak_heap_bytes": 3145744,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 2
      }
     },
@@ -623,18 +623,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 30,
-      "branches": 4230181,
-      "instructions": 13947417,
+      "branches": 3857420,
+      "instructions": 11520055,
       "peak_heap_bytes": 3145744,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 2
      },
      "slop-partial-gcc": {
       "allocator_calls": 30,
-      "branches": 4230221,
-      "instructions": 13870574,
+      "branches": 4230209,
+      "instructions": 13870542,
       "peak_heap_bytes": 3145744,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 2
      }
     },
@@ -676,7 +676,7 @@
    },
    "code_bytes": {
     "slop-partial": 546,
-    "slop-partial-gcc": 585
+    "slop-partial-gcc": 582
    },
    "failing_workload": {
     "builds": {
@@ -685,15 +685,15 @@
       "branches": 799218,
       "instructions": 4705352,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 950378,
-      "instructions": 5311221,
+      "branches": 950377,
+      "instructions": 5311220,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      }
     },
@@ -706,15 +706,15 @@
       "branches": 756116,
       "instructions": 4528731,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 906630,
-      "instructions": 5131036,
+      "branches": 906629,
+      "instructions": 5131035,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      }
     },
@@ -765,7 +765,7 @@
       "branches": 1968442,
       "instructions": 6498560,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -773,7 +773,7 @@
       "branches": 2171833,
       "instructions": 5739297,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      }
     },
@@ -786,7 +786,7 @@
       "branches": 1980784,
       "instructions": 6528056,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -794,7 +794,7 @@
       "branches": 2186305,
       "instructions": 5770249,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 289724,
       "releases": 0
      }
     },
@@ -842,10 +842,10 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 1183391,
-      "instructions": 4994807,
+      "branches": 1183389,
+      "instructions": 4994805,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 305612,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -853,7 +853,7 @@
       "branches": 1285667,
       "instructions": 4101115,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 305612,
       "releases": 0
      }
     },
@@ -866,15 +866,15 @@
       "branches": 1182130,
       "instructions": 4991455,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 305612,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 1284566,
-      "instructions": 4097938,
+      "branches": 1284565,
+      "instructions": 4097937,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 305612,
       "releases": 0
      }
     },
@@ -916,16 +916,16 @@
    },
    "code_bytes": {
     "slop-partial": 235,
-    "slop-partial-gcc": 276
+    "slop-partial-gcc": 273
    },
    "failing_workload": {
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 1472598,
-      "instructions": 6559588,
+      "branches": 1472599,
+      "instructions": 6559589,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -933,7 +933,7 @@
       "branches": 1825438,
       "instructions": 6639582,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -946,15 +946,15 @@
       "branches": 1472753,
       "instructions": 6559420,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 1824727,
-      "instructions": 6639413,
+      "branches": 1824726,
+      "instructions": 6639412,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -995,25 +995,25 @@
     "total_functions": 12
    },
    "code_bytes": {
-    "slop-partial": 977,
-    "slop-partial-gcc": 1126
+    "slop-partial": 922,
+    "slop-partial-gcc": 1074
    },
    "failing_workload": {
     "builds": {
      "slop-partial": {
       "allocator_calls": 10,
-      "branches": 250718,
-      "instructions": 1473342,
+      "branches": 255741,
+      "instructions": 1538350,
       "peak_heap_bytes": 196616,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 1
      },
      "slop-partial-gcc": {
       "allocator_calls": 10,
       "branches": 350636,
-      "instructions": 1867859,
+      "instructions": 1867856,
       "peak_heap_bytes": 196616,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 1
      }
     },
@@ -1023,18 +1023,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 10,
-      "branches": 250766,
-      "instructions": 1473740,
+      "branches": 255811,
+      "instructions": 1538772,
       "peak_heap_bytes": 196616,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 1
      },
      "slop-partial-gcc": {
       "allocator_calls": 10,
-      "branches": 350598,
-      "instructions": 1867895,
+      "branches": 350597,
+      "instructions": 1867891,
       "peak_heap_bytes": 196616,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 1
      }
     },
@@ -1075,25 +1075,25 @@
     "total_functions": 11
    },
    "code_bytes": {
-    "slop-partial": 2704,
-    "slop-partial-gcc": 2965
+    "slop-partial": 2804,
+    "slop-partial-gcc": 2816
    },
    "failing_workload": {
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 3282669,
-      "instructions": 17379618,
+      "branches": 3456384,
+      "instructions": 17172069,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 3158174,
-      "instructions": 14081531,
+      "branches": 3142936,
+      "instructions": 13506293,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1103,18 +1103,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 3280251,
-      "instructions": 17363871,
+      "branches": 3453740,
+      "instructions": 17156731,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 3155270,
-      "instructions": 14066517,
+      "branches": 3140036,
+      "instructions": 13491279,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 275676,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1165,7 +1165,7 @@
       "branches": 300072,
       "instructions": 900391,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -1173,7 +1173,7 @@
       "branches": 360075,
       "instructions": 1140416,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1186,7 +1186,7 @@
       "branches": 300069,
       "instructions": 900381,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -1194,7 +1194,7 @@
       "branches": 360069,
       "instructions": 1140385,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1235,25 +1235,25 @@
     "total_functions": 11
    },
    "code_bytes": {
-    "slop-partial": 908,
-    "slop-partial-gcc": 631
+    "slop-partial": 760,
+    "slop-partial-gcc": 680
    },
    "failing_workload": {
     "builds": {
      "slop-partial": {
       "allocator_calls": 12,
-      "branches": 252003,
-      "instructions": 814321,
+      "branches": 212003,
+      "instructions": 688334,
       "peak_heap_bytes": 262152,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 1
      },
      "slop-partial-gcc": {
       "allocator_calls": 12,
-      "branches": 223778,
-      "instructions": 792040,
+      "branches": 240785,
+      "instructions": 889053,
       "peak_heap_bytes": 262152,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 1
      }
     },
@@ -1263,18 +1263,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 12,
-      "branches": 252000,
-      "instructions": 814306,
+      "branches": 212001,
+      "instructions": 688315,
       "peak_heap_bytes": 262152,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 1
      },
      "slop-partial-gcc": {
       "allocator_calls": 12,
-      "branches": 223783,
-      "instructions": 792031,
+      "branches": 240787,
+      "instructions": 889039,
       "peak_heap_bytes": 262152,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 1
      }
     },
@@ -1315,25 +1315,25 @@
     "total_functions": 7
    },
    "code_bytes": {
-    "slop-partial": 914,
-    "slop-partial-gcc": 1150
+    "slop-partial": 891,
+    "slop-partial-gcc": 1193
    },
    "failing_workload": {
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 660296,
-      "instructions": 2258355,
+      "branches": 615496,
+      "instructions": 2029497,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 640566,
-      "instructions": 2038498,
+      "branches": 594545,
+      "instructions": 1954439,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1343,18 +1343,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 659889,
-      "instructions": 2256461,
+      "branches": 615093,
+      "instructions": 2027875,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 640496,
-      "instructions": 2036950,
+      "branches": 594556,
+      "instructions": 1953159,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1396,7 +1396,7 @@
    },
    "code_bytes": {
     "slop-partial": 295,
-    "slop-partial-gcc": 452
+    "slop-partial-gcc": 449
    },
    "failing_workload": {
     "builds": {
@@ -1405,7 +1405,7 @@
       "branches": 2223932,
       "instructions": 9451797,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -1413,7 +1413,7 @@
       "branches": 2193929,
       "instructions": 7753905,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1426,15 +1426,15 @@
       "branches": 2220113,
       "instructions": 9435557,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 2190112,
-      "instructions": 7740525,
+      "branches": 2190110,
+      "instructions": 7740523,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1482,18 +1482,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 1238017,
-      "instructions": 5097985,
+      "branches": 1238015,
+      "instructions": 5097983,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 1179608,
-      "instructions": 3943464,
+      "branches": 1179610,
+      "instructions": 3943466,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1503,18 +1503,18 @@
     "builds": {
      "slop-partial": {
       "allocator_calls": 0,
-      "branches": 1246881,
-      "instructions": 5144344,
+      "branches": 1246882,
+      "instructions": 5144345,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
       "allocator_calls": 0,
-      "branches": 1187319,
-      "instructions": 3966308,
+      "branches": 1187318,
+      "instructions": 3966307,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1565,7 +1565,7 @@
       "branches": 666552,
       "instructions": 3317601,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -1573,7 +1573,7 @@
       "branches": 810474,
       "instructions": 3455434,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
@@ -1586,7 +1586,7 @@
       "branches": 666032,
       "instructions": 3315320,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      },
      "slop-partial-gcc": {
@@ -1594,7 +1594,7 @@
       "branches": 810083,
       "instructions": 3453414,
       "peak_heap_bytes": 0,
-      "peak_rss_kib": 280440,
+      "peak_rss_kib": 359324,
       "releases": 0
      }
     },
