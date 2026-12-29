@@ -802,7 +802,7 @@ if [ "$mode" = check ]; then
     exit 0
 fi
 
-work='' child='' canary='' answer='' stop=TERM starting=''
+work='' child='' canary='' answer='' stop=TERM starting='' previous_pid=''
 # Ctrl-C reaches every process in the group, so the program already has it. A
 # plain kill can reach this shell alone. The canary waits in the same group and
 # tells the two apart, because a signal to the whole group ends it. If something
@@ -815,15 +815,21 @@ canary_lives() {
 }
 has_signal() { [ -n "$answer" ] && ! canary_lives; }
 record_pid() {
-    if [ "$starting" = canary ]; then canary=$!; else child=$!; fi
+    if [ "$starting" = canary ]; then canary=$1; else child=$1; fi
     starting=''
 }
 cleanup() {
     trap '' HUP INT QUIT TERM
     # A signal can arrive after the fork but before the parent records $!.
     # Before the fork, $! still names the previous job, even after a wait.
-    if [ -n "$starting" ] && [ -n "${!-}" ] && [ "$!" != "$previous_pid" ]; then
-        record_pid
+    # macOS /bin/sh (Bash 3.2) rejects ${!-} under set -u before any job starts.
+    if [ -n "$starting" ]; then
+        set +u
+        current_pid=$!
+        set -u
+        if [ -n "$current_pid" ] && [ "$current_pid" != "$previous_pid" ]; then
+            record_pid "$current_pid"
+        fi
     fi
     if [ -n "$child" ]; then
         has_signal 2>/dev/null || kill -s "$stop" "$child" 2>/dev/null || :
@@ -869,7 +875,9 @@ elif [ -z "${BASH_VERSION-}" ]; then
     trap 'exit 131' QUIT
 fi
 start_child() {
-    previous_pid=${!-}
+    set +u
+    previous_pid=$!
+    set -u
     starting=$1
     shift
     (
@@ -888,7 +896,7 @@ start_child() {
         fi
         exec "$@"
     ) <&3 3<&- 8<&- 9>&- &
-    record_pid
+    record_pid "$!"
 }
 run_child() {
     start_child child "$@"

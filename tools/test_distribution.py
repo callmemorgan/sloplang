@@ -73,7 +73,7 @@ class Distribution(unittest.TestCase):
         self.assertEqual((self.project/"main.slop").read_text(), PROGRAM)
         self.assertIn(b'#include "runtime.h"', self.command(moved, "slopc", "--no-verify", "--file", "main.slop"))
         self.assertIn(b"fits_range", self.command(moved, "slop", "focus", "main", "--file", "main.slop"))
-        self.command(moved, "slop", "run", "--no-verify", "main.slop")
+        self.assertEqual(self.command(moved, "slop", "run", "--no-verify", "main.slop"), b"")
         report = json.loads(self.command(moved, "slop", "build", "main.slop", "--json", "--no-z3", "-o", "program"))
         self.assertTrue(report["certificate"]["replayed"])
         self.assertEqual(self.command(moved, "./program"), b"")
