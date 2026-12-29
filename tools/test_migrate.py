@@ -299,13 +299,44 @@ fn save()->Result[Unit,FileError] = {
         self.source.write_text("use other.{create_new,write_chunk}\nfn main()->usize = write_chunk(create_new())\n")
         self.assertEqual(self.tool("--check", shipped=True), "")
 
+    def test_shipped_040_notes_flag_contracts_and_map_copy_reads_and_chain_from_020(self):
+        before = """use std.map.{Map,empty,lookup,lookup_by,entry_at}
+fn cmp(a:usize,b:usize)->usize = if a<b then 0 else if a>b then 2 else 1
+fn check_map(in m:Map[Bytes,usize],in nums:Map[usize,usize])->usize
+  ensures out==0
+= {
+  let _a=lookup(m,"k")
+  let _b=lookup_by(nums,1,cmp)
+  let _c=entry_at(m,0)
+  0
+}
+"""
+        self.source.write_text(before)
+        data = json.loads(self.tool("--from", "0.3.0", "--to", "0.4.0", "--json", "--check", shipped=True, status=1))
+        symbols = [n["symbol"] for n in data["notes"]]
+        self.assertIn("@contract", symbols)
+        self.assertIn("std.map.lookup", symbols)
+        self.assertIn("std.map.lookup_by", symbols)
+        self.assertIn("std.map.entry_at", symbols)
+        self.assertEqual(data["edits"], [])
+        self.tool("--from", "0.3.0", "--to", "0.4.0", "--apply", shipped=True)
+        self.assertEqual(self.source.read_text(), before)
+        chained = json.loads(self.tool("--from", "0.2.0", "--to", "0.4.0", "--json", "--check", shipped=True, status=1))
+        messages = [n["message"] for n in chained["notes"] if n["symbol"] == "@contract"]
+        self.assertTrue(any("slop receipt" in m for m in messages))
+        self.assertTrue(any("build/slop-verify" in m for m in messages))
+
     def test_upgrade_example_passes_the_compiler_ownership_checks(self):
-        example = (ROOT/"UPGRADE.md").read_text().partition("```slop\n")[2].partition("```")[0]
-        self.assertIn("write_chunk(", example)
-        self.source.write_text(example)
-        result = subprocess.run([COMPILER, "--no-verify", "--file", self.source], cwd=self.work, env=self.env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        parts = (ROOT/"UPGRADE.md").read_text().split("```slop\n")[1:]
+        examples = [part.partition("```")[0] for part in parts]
+        self.assertGreaterEqual(len(examples), 2)
+        self.assertTrue(any("remove(" in ex for ex in examples))
+        self.assertTrue(any("write_chunk(" in ex for ex in examples))
+        for example in examples:
+            self.source.write_text(example)
+            result = subprocess.run([COMPILER, "--no-verify", "--file", self.source], cwd=self.work, env=self.env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_git_guard_for_index_and_worktree_and_only_changed_targets(self):
         self.git("init", "-q")

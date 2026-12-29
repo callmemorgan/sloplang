@@ -1,4 +1,47 @@
-# Upgrade from Slop 0.2.0 to 0.3.0
+# Upgrade from Slop 0.3.0 to 0.4.0
+
+In a fresh Slop checkout, run `make ready` to build both `build/slopc` and `build/slop-verify`, then scan your project (replacing `path/to/project` with your directory):
+
+```sh
+./slop migrate --from 0.3.0 --to 0.4.0 path/to/project
+```
+
+With an installed toolchain, run `slop migrate --from 0.3.0 --to 0.4.0` inside your project directory. If you are upgrading from `0.2.0`, pass `--from 0.2.0 --to 0.4.0` to run both rule sets in order. These rules only flag places to review—even `--apply` leaves your files untouched. Pass `--json` for byte ranges, or `--check` to exit with status 1 if any notes remain.
+
+## Python 3.12+ and the native proof kernel
+
+- Verification and developer tools now require **Python 3.12 or later** (up from 3.11+). Run `slop doctor` to check your Python, Z3, C compiler, `slopc`, `slop-verify`, and pass-cache setup.
+- `slop check`, `slop build`, and `slop verify` now check proof certificates with `build/slop-verify` by default instead of trusting Z3 alone. The shared proof cache version moved to `sloplang/v2`, so older Z3-only cache entries are skipped automatically. If a contract that used to rely on Z3 alone hits bounded certificate search limits, simplify the step or add a lemma.
+
+## Update `std.map` calls for owned values
+
+`std.map.Map[K:Copy, V]` can now hold owned values (`Vec`, `ByteVec`, and owning records or unions), while keys stay `K:Copy`. Because `lookup`, `lookup_by`, and `entry_at` return a copy of the stored value, they now require `V:Copy`. To take an owned value out of a map, call `remove` or `remove_by`.
+
+```slop
+use std.map.{empty,put,remove}
+use std.option.{Option}
+
+fn main()->usize = {
+  let mut m=empty[Bytes,Vec[usize]]()
+  let mut ids=Vec[usize]()
+  ids.push(17)
+  put(mut m,"ids",move(ids))
+  match remove(mut m,"ids") {
+    Some(got) => got.len,
+    None => 0
+  }
+}
+```
+
+## Reproduce the API diff
+
+In a Git checkout with the `v0.3.0` tag and a built compiler, you can compare public standard library signatures and CLI options with:
+
+```sh
+python3 -I -S tools/api_diff.py git-diff --from v0.3.0 --to HEAD
+```
+
+## Earlier: upgrade from Slop 0.2.0 to 0.3.0
 
 In a fresh Slop checkout, run `make ready`. Replace `path/to/project` with the directory you want to check.
 
@@ -8,7 +51,7 @@ In a fresh Slop checkout, run `make ready`. Replace `path/to/project` with the d
 
 With an installed toolchain, run `slop migrate --from 0.2.0 --to 0.3.0` inside your project directory. This release only flags places to review. Even `--apply` leaves your files untouched. Add `--json` for byte ranges. With `--check`, the command exits with status 1 if it finds any notes, even after you have reviewed them.
 
-## Give each staged file one owner
+### Give each staged file one owner
 
 Handle the `Result` from `std.fs.create_new`. If it succeeds, every path must call `finish_new` to publish the file, call `cancel_new` to discard it, or transfer ownership. Once the file is closed or transferred, stop using the old name.
 
@@ -30,15 +73,7 @@ fn main()->usize = match create_new("report.txt") {
 
 If `finish_new` returns `Err(CreationUnknown(e))`, check the destination before retrying. Then re-run your project's checks and tests.
 
-## Review recursion and proof results
+### Review recursion and proof results
 
 - `@decreases` flags functions with a termination measure. Keep the measure. Linux and macOS now check the thread's remaining stack space on recursive calls. Native proofs assume enough stack space, and WASI still limits active calls to 128.
 - `@contract` flags functions with `requires` or `ensures`. If a generated input contradicts a proof, `slop receipt` marks the proof check as failed and gives the function a `contradiction` verdict. Investigate that input before relying on the proof.
-
-## Reproduce the API diff
-
-Compare public standard library signatures and CLI options in a Git checkout with the `v0.2.0` tag and a built compiler.
-
-```sh
-python3 -I -S tools/api_diff.py git-diff --from v0.2.0 --to HEAD
-```

@@ -66,6 +66,10 @@ class Distribution(unittest.TestCase):
                                             "--json", "main.slop"))
         self.assertEqual([(note["path"], note["symbol"]) for note in migration["notes"]], [("main.slop", "@contract")])
         self.assertEqual(migration["edits"], [])
+        migration_04 = json.loads(self.command(moved, "slop", "migrate", "--from", "0.3.0", "--to", "0.4.0",
+                                               "--json", "main.slop"))
+        self.assertEqual([(note["path"], note["symbol"]) for note in migration_04["notes"]], [("main.slop", "@contract")])
+        self.assertEqual(migration_04["edits"], [])
         self.assertEqual((self.project/"main.slop").read_text(), PROGRAM)
         self.assertIn(b'#include "runtime.h"', self.command(moved, "slopc", "--no-verify", "--file", "main.slop"))
         self.assertIn(b"fits_range", self.command(moved, "slop", "focus", "main", "--file", "main.slop"))
@@ -134,6 +138,7 @@ class Distribution(unittest.TestCase):
             prefix = "" if name == source else "lib/slop/"
             self.assertIn(prefix+"UPGRADE.md", files)
             self.assertIn(prefix+"releases/migrations/to-0.3.0.json", files)
+            self.assertIn(prefix+"releases/migrations/to-0.4.0.json", files)
             if name == source:
                 self.assertFalse(any(s.startswith("build/") for s in files))
                 self.assertTrue({"slop", "Makefile", "bootstrap/snapshot/slopc.c",

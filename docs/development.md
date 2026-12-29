@@ -31,6 +31,12 @@ To rehearse a release, trigger the **Release** workflow manually. Leave `tag` bl
 
 To create a draft release, push a signed annotated `v*` tag that GitHub can verify. The workflow runs the Linux and Apple Silicon checks, compares the source archive byte for byte across all three runners, and tests the extracted toolchains on Linux x86-64, Linux ARM64, and macOS ARM64. Review the five archives, `api-diff.txt`, and `SHA256SUMS` before clicking **Publish release**. Release candidates are marked as prereleases.
 
+### Version numbers
+
+- **`0.y.0` (minor):** Planned milestone waves (`0.4-M1` to `0.4-M10`, `0.5-M…`), new language, verifier, or standard-library features, proof-cache format bumps, and changes that need upgrade notes or migration rules.
+- **`0.y.z` (patch):** Backwards-compatible fixes shipped after `v0.y.0` for soundness, safety, platform, or packaging regressions—no new language features, no breaking API changes, and no migration required. Cut from `main` if `0.(y+1)` work has not landed yet, or from a `release/0.y` branch once `main` has moved on.
+- **`0.y.0-rc1` (prerelease):** Optional dry-run tag before `v0.y.0` to test the multi-platform archives and draft release pipeline end to end.
+
 ## Development setup
 
 Install Python 3.12 or later and the development dependencies for the lab, reference compilers, and benchmarks. This also installs the solver used for normal builds.

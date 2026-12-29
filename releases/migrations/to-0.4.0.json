@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "from": "0.3.0",
+  "to": "0.4.0",
+  "rules": [
+    {
+      "kind": "note",
+      "symbol": "@contract",
+      "message": "Default verification now checks proof certificates with build/slop-verify instead of trusting Z3 alone.",
+      "hint": "Run make ready so build/slop-verify is built, then re-run slop check. If bounded certificate search stops, simplify the step or add a lemma."
+    },
+    {
+      "kind": "note",
+      "symbol": "std.map.lookup",
+      "message": "std.map.lookup now requires V:Copy because Map values can own storage.",
+      "hint": "Keep lookup for copyable values, or call std.map.remove(mut m,key) to move an owned value out."
+    },
+    {
+      "kind": "note",
+      "symbol": "std.map.lookup_by",
+      "message": "std.map.lookup_by now requires V:Copy because Map values can own storage.",
+      "hint": "Keep lookup_by for copyable values, or call std.map.remove_by(mut m,key,cmp) to move an owned value out."
+    },
+    {
+      "kind": "note",
+      "symbol": "std.map.entry_at",
+      "message": "std.map.entry_at now requires V:Copy because Map values can own storage.",
+      "hint": "Keep entry_at for copyable values, or call std.map.remove or std.map.remove_by to move an owned value out."
+    }
+  ]
+}
