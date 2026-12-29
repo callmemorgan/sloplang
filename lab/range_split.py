@@ -165,20 +165,19 @@ BINDERS = "forall", "lambda"
 
 
 def together(ops, facts, condition):
-    """Separate nested ranges so their counterexamples do not feed each other."""
+    """Keep independent ranges from feeding counterexamples into each other."""
     from .machine_words import conjuncts
     from .address_ranges import visit
 
-    def ranges(term):
+    def has_range(term):
         if ops is replay_terms:
-            return [part.args[1] for part in inside(term) if part.op == "forall"]
-        return [part.body() for part in visit(ops, term) if ops.is_quantifier(part) and part.is_forall()]
+            return any(part.op == "forall" for part in inside(term))
+        return any(ops.is_quantifier(part) and part.is_forall() for part in visit(ops, term))
 
     def separate(parts):
         if not 2 <= len(parts) <= 12:
             return False
-        groups = [ranges(part) for part in parts]
-        return sum(map(bool, groups)) >= 2 and any(ranges(body) for group in groups for body in group)
+        return sum(map(has_range, parts)) >= 2
 
     def arrays(term):
         if ops is replay_terms:
@@ -206,7 +205,7 @@ def together(ops, facts, condition):
             continue
         premise, result = args
         parts = conjuncts(ops, premise)
-        if separate(parts) and ranges(result):
+        if separate(parts) and has_range(result):
             rest = [ops.Implies(guard, result), *facts[i+1:], ops.Not(goal)]
             needed = arrays(ops.And(*rest))
             keep = [fact for fact in facts[:i] if arrays(fact) <= needed]

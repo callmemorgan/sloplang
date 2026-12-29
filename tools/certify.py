@@ -13,7 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from lab import certificates, verified
+from lab import certificates, native_kernel, verified
+
+
+def checked_source(command, *, library, proof, no_z3):
+    """Use the same source proof policy for shared libraries and WebAssembly as for native commands."""
+    if proof is not None or no_z3:
+        return verified.build_unit(command, library=library, proof=proof, no_z3=no_z3)
+    with verified.ProofCache(verified.cache_directory(), command[0]) as cache:
+        return verified.checked_unit(command, cache, library=library, reader=None, lazy=False)
 
 
 def protect(report, output):
@@ -30,7 +38,7 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
         raise ValueError("use --library with a named function other than main")
     command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, target, subject=library or "main")
     data = certificates.read(recheck) if recheck is not None else None
-    evidence = certificates.Evidence(data, no_z3=no_z3)
+    evidence = native_kernel.Evidence(data) if data is not None else certificates.Evidence(no_z3=no_z3)
     _, report, _ = verified.prove_unit(command, library=library is not None, evidence=evidence)
     if recheck is not None:
         if certificates.read(recheck) != data:

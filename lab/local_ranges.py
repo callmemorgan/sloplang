@@ -211,10 +211,10 @@ def collisions(ground, terms):
                 yield other, i
 
 
-def same_places(ground):
+def same_places(ground, sums, first):
     """Pairs of reads at one index, written as i and 0+i or as a+(i-a). No search is needed to see that these agree."""
-    sums, first = [], {}
-    for i, (op, *args) in enumerate(ground.nodes):
+    for i in range(len(sums), len(ground.nodes)):
+        op, *args = ground.nodes[i]
         total = {i: 1}
         if op == "int":
             total = {None: args[0]} if args[0] else {}
@@ -229,17 +229,9 @@ def same_places(ground):
             yield j, i
 
 
-def at_reads(ground, value, test):
+def at_reads(ground, value, test, by_array):
     """Try the index of an existing read before extending a recurrence to the next cell."""
-    # First settle element bounds at the actual (absolute) addresses.
-    # A negative cell can otherwise send the search down an unrelated
-    # chain of i, i+1, i+2, ... in a loop invariant.
-    for q, pos, cell in cell_bounds(ground):
-        if value(q) is True and value(cell) and test([q, pos]):
-            return [q, pos]
-    # Slop reads a slice at start+i. Only use i with a plain base.
-    # In (start+offset)+i, a window can quantify the full address.
-    tried = set()
+    reads = []
     for node in reversed(ground.nodes[:ground.root]):
         if node[0] != "read":
             continue
@@ -247,9 +239,19 @@ def at_reads(ground, value, test):
         if address[0] != "+" or ground.nodes[address[1]][0] != "Int":
             continue
         pos = address[2]
-        if pos in tried:
-            continue
-        tried.add(pos)
+        reads.append(pos)
+        for q in reversed(by_array.get(node[1], ())):
+            if value(q) is True and (q, pos) not in ground.seen and test([q, pos]):
+                return [q, pos]
+    # Settle element bounds before looking at unrelated ranges.
+    # A negative cell can otherwise send the search down an unrelated
+    # chain of i, i+1, i+2, ... in a loop invariant.
+    for q, pos, cell in cell_bounds(ground):
+        if value(q) is True and value(cell) and test([q, pos]):
+            return [q, pos]
+    # Slop reads a slice at start+i. Only use i with a plain base.
+    # In (start+offset)+i, a window can quantify the full address.
+    for pos in dict.fromkeys(reads):
         for q in reversed(ground.claims):
             if (value(q) is True and (q, pos) not in ground.seen
                     and ground.source[ground.claims[q][0]][0] == "=>"):
@@ -320,42 +322,29 @@ def matches_at(ground, index, before, value):
                 arrays.add(node[1])
     if not arrays:
         return
-    nodes = ground.source
     for q in before:
-        if value(q) is not True:
-            continue
-        todo = [ground.claims[q][0]]
-        seen = set()
-        while todo:
-            i = todo.pop()
-            if i in seen:
-                continue
-            seen.add(i)
-            ground.budget.use()
-            op, *args = nodes[i]
-            if op == "read":
-                place = nodes[args[1]]
-                if args[0] in arrays and place[0] == "+" and nodes[place[2]] == ("bound", 0):
-                    ground.instance([q, index])
-                    break
-                todo.append(args[1])
-            elif op not in ("int", "bool", "Int", "Bool", "array", "bound", "forall", "lambda"):
-                todo.extend(args)
+        if value(q) is True and any(array in arrays and pos == ("bound", 0)
+                                    for array, _, pos in range_instances.relative_reads(ground, ground.claims[q][0])):
+            ground.instance([q, index])
 
 
 def refine(ground, hints=(), *, eager=False, focused=False):
     values, nodes = ground.fixed, ground.source
-    # Ground terms are append-only. Retain just the pairs needed to
-    # exclude inconsistent assignments as new instances introduce reads.
-    required = set()
-    # When comparing slices, line up their relative positions. For a
-    # single array prefer the usual search at counterexample indices.
+    # Ground terms are append-only. Normalize each address just once and
+    # retain the pairs needed to exclude inconsistent assignments.
+    required, sums, first = set(), [], {}
     across = len({n[1] for n in nodes if n[0] in ("read", "array")}) > 1
-    # Only prioritize existing reads. A read introduced by an instance
-    # should not spawn more instances before the next failing range.
     reads_at_entry = any(n[0] == "read" for n in ground.nodes)
-    prefer_reads = values is None and reads_at_entry and (across or any(n[0] == "*" for n in nodes))
-    match_fresh = across and values is None and not eager and not reads_at_entry
+    # When an inner range depends on an outer index, prefer choose()'s
+    # model-based deduplication. Reusing an offset in another scope can
+    # otherwise start the same counterexample search over and over.
+    align = values is None and not any(n[0] == "bound" and n[1] for n in nodes)
+    prefer_reads = values is None and reads_at_entry and (align or across or any(n[0] == "*" for n in nodes))
+    by_array = range_instances.read_index(ground) if align and reads_at_entry else {}
+    # A comparison of two windows can read one at i and the other at
+    # i-start. Follow these offsets only from a fresh counterexample.
+    shifted = any(n[0] == "-" and nodes[n[1]] == ("bound", 0) and nodes[n[2]][0] == "Int" for n in nodes)
+    offsets = []
     failures = {}
     while True:
         reads = sum(n[0] == "read" for n in ground.nodes)
@@ -365,8 +354,8 @@ def refine(ground, hints=(), *, eager=False, focused=False):
         sparse = values is None and reads >= 2 and not keep_pairs
         pairs = None
         if sparse:
-            if focused:
-                required.update(same_places(ground))
+            if focused or align:
+                required.update(same_places(ground, sums, first))
             pairs = [list(pair) for pair in sorted(required)]
         try:
             proof, candidate = values_for(ground, pairs, focused=focused)
@@ -404,7 +393,9 @@ def refine(ground, hints=(), *, eager=False, focused=False):
             return None if i in inactive else terms[i]
 
         test = range_instances.trials(ground, useful)
-        action = at_reads(ground, value, test) if prefer_reads else None
+        action = range_instances.at_failure(ground, value, test, shifted, offsets) if align else None
+        if action is None and prefer_reads:
+            action = at_reads(ground, value, test, by_array)
         if action is None:
             action = range_instances.choose(ground, value, test, hints, retry=values is not None)
         if action is None:
@@ -428,8 +419,14 @@ def refine(ground, hints=(), *, eager=False, focused=False):
                 if failures[body] > MAX_COUNTEREXAMPLES:
                     raise kernel.Unsupported("search limit reached for repeated nested range counterexamples")
         ground.instance(action)
-        if len(action) == 1 and match_fresh:
-            matches_at(ground, ground.fresh[action[0]], before, value)
+        if len(action) == 1 and values is None and not eager:
+            index = ground.fresh[action[0]]
+            if align:
+                offsets.extend(reversed([pos for _, pos in range_instances.positions(ground, index+1)]))
+            if align and shifted and reads_at_entry and across:
+                range_instances.copies(ground, index, before, value)
+            elif across and not reads_at_entry:
+                matches_at(ground, index, before, value)
         if eager:
             if len(action) > 1:
                 return None, None  # The first instances were not enough.

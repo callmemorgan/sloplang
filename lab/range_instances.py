@@ -37,6 +37,102 @@ def trials(ground, useful):
     return test
 
 
+def relative_reads(ground, body):
+    """Visit reads of base+i without entering the scope of another index."""
+    source, todo, seen = ground.source, [body], set()
+    while todo:
+        i = todo.pop()
+        if i in seen:
+            continue
+        ground.budget.use()
+        seen.add(i)
+        op, *args = source[i]
+        if op == "read":
+            array, at = args
+            address = source[at]
+            if address[0] == "+":
+                yield array, source[address[1]], source[address[2]]
+            todo.append(at)
+        elif op not in ("int", "bool", "Int", "Bool", "array", "bound", "forall", "lambda"):
+            todo.extend(args)
+
+
+def read_index(ground):
+    """Index range facts by the arrays they read at the quantified position."""
+    source, by_array = ground.source, {}
+    for q, (body, scope) in ground.claims.items():
+        if scope or source[body][0] != "=>":
+            continue
+        for array, base, pos in relative_reads(ground, body):
+            if pos[0] == "-" and source[pos[2]] == ("int", 0):
+                pos = source[pos[1]]
+            if base[0] == "Int" and pos == ("bound", 0):
+                by_array.setdefault(array, []).append(q)
+    return by_array
+
+
+def positions(ground, start):
+    """The index of a read at base+i, or its address when the base itself includes an offset."""
+    nodes = ground.nodes
+    ground.budget.use(len(nodes)-start)
+    for i in range(start, len(nodes)):
+        node = nodes[i]
+        if node[0] == "read" and node[2] >= start:
+            address = nodes[node[2]]
+            if address[0] == "+":
+                yield node[1], address[2] if nodes[address[1]][0] == "Int" else node[2]
+
+
+def at_failure(ground, value, test, shifted, offsets):
+    """Try the failing index and its offsets before unrelated positions in other loops."""
+    if shifted or not ground.fresh:
+        for q in reversed(ground.claims):
+            if q not in ground.fresh and value(q) is False:
+                return [q]
+            if not shifted:
+                break  # Only the last claim, usually the goal itself.
+    for pos in dict.fromkeys([*reversed(ground.fresh.values()), *offsets]):
+        for q in reversed(ground.claims):
+            ground.budget.use()
+            if value(q) is True and (q, pos) not in ground.seen and test([q, pos]):
+                return [q, pos]
+
+
+def copies(ground, index, before, value):
+    """Follow a bounded chain of copies at a fresh index, including shifted slice reads."""
+    nodes, source, links = ground.nodes, ground.source, {}
+    for q in before:
+        ground.budget.use()
+        body, scope = ground.claims[q]
+        if scope or source[body][0] != "=>" or value(q) is not True:
+            continue
+        i = source[body][2]
+        while source[i][0] == "and" and len(source[i]) == 2:
+            i = source[i][1]
+        if source[i][0] != "=":
+            continue
+        for side in source[i][1:]:
+            if source[side][0] == "read":
+                _, array, at = source[side]
+                if source[at][0] == "+" and source[source[at][2]] == ("bound", 0):
+                    links.setdefault(array, []).append(q)
+    # Each instance may introduce another read. Only use positions
+    # already constructed by the kernel, never synthesize an offset.
+    limit = len(ground.actions)+12
+    start = index
+    while start < len(nodes):
+        end = len(nodes)
+        for array, pos in positions(ground, start):
+            if nodes[pos][0] == "-" and nodes[nodes[pos][2]] == ("int", 0):
+                pos = nodes[pos][1]
+            for q in links.get(array, ()):
+                if pos >= index and (q, pos) not in ground.seen:
+                    ground.instance([q, pos])
+                    if len(ground.actions) == limit:
+                        return
+        start = end
+
+
 def candidates(ground):
     # A counterexample or an actual read usually identifies the desired
     # index. Try those before other arithmetic expressions in the program.

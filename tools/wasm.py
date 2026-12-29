@@ -23,6 +23,7 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from lab import certificates, verified
+from tools.certify import checked_source
 
 
 def standalone(code, spec):
@@ -246,8 +247,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         elif certified and proof is None and not no_z3:
             code, report, program, certificate = recorded(command)
         else:
-            code, report, program = verified.build_unit(command, library=library is not None, proof=proof,
-                                                        no_z3=no_z3, reuse=True)
+            code, report, program = checked_source(command, library=library is not None, proof=proof, no_z3=no_z3)
             certificate = certificates.packed(program.evidence.document) if certified else None
         if library is not None:
             spec = codeproof.library_profile(program, (library, *exports), wasm=True)

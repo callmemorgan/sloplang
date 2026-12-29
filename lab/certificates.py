@@ -145,6 +145,11 @@ class Evidence:
         self.format = profile(program)
         self.local_first = program.writable_slices
         self.local_work = program.second_look
+        if self.transient and program.storage:
+            # A vector proof can compare several generations of the same
+            # data. Try the local read indices before asking for a model
+            # of all the arrays. The proposed answer still has to match.
+            self.local_work = max(self.local_work, 3_000_000)
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],

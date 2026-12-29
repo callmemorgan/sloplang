@@ -20,7 +20,7 @@
       {
         "file": "easy/refused_sum.slop",
         "expect": "fail",
-        "message": "a proof call would be circular"
+        "message": "total cannot use itself in its own contract"
       }
     ]
   },

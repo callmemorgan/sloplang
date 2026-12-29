@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 import z3
 
-from lab import certificates as cert, integer_search, test_policy as policy, test_verified as builds, verified
-from tools import certify
+from lab import certificates as cert, integer_search, native_kernel, test_policy as policy, test_verified as builds, verified
+from tools import certify, library, wasm
 
 
 class Certificates(unittest.TestCase):
@@ -32,6 +32,45 @@ class Certificates(unittest.TestCase):
         with self.assertRaises(verified.Failure) as issue:
             call()
         self.assertEqual(issue.exception.fields["code"], code, issue.exception.fields)
+
+    def test_native_kernel_can_refuse_every_build_and_recheck_before_linking(self):
+        # Change the inputs after Python has checked them. Only the native
+        # verifier can notice this damage, even on a saved proof's replay.
+        module = self.work/"library.slop"
+        module.write_text("pub fn same(x:u8)->u8 ensures out==x = x\n")
+        saved = self.work/"source.proof"
+        certify.certify(self.source, compiler=builds.COMPILER, output=saved, no_z3=True)
+        original = saved.read_bytes()
+        self.output.write_bytes(b"previous")
+        check = native_kernel.check
+
+        def forged(data, unit, asked):
+            document = cert.parse(data)
+            next(row for row in document["questions"] if "witness" in row)["witness"] = [True]
+            check(cert.packed(document), unit, asked)
+
+        def missing(data, unit, asked):
+            check(data, unit, asked[:-1])
+
+        def changed(data, unit, asked):
+            asked[0]["question"] = "0"*64
+            check(data, unit, asked)
+
+        def refuse(driver, *args, **kwargs):
+            with self.subTest(driver=driver.__module__, recheck=bool(kwargs.get("recheck")), edit=edit.__name__), \
+                    patch.object(verified, "cache_directory", return_value=None), \
+                    patch.object(native_kernel, "check", side_effect=edit) as kernel:
+                self.denied(lambda: driver(*args, compiler=builds.COMPILER, **kwargs))
+                kernel.assert_called_once()
+                self.assertEqual(self.output.read_bytes(), b"previous")
+                self.assertEqual(saved.read_bytes(), original)
+
+        for edit in (forged, missing, changed):
+            refuse(certify.certify, self.source, recheck=saved)
+            for recheck in (None, self.output):
+                refuse(library.build, module, ["same"], output=None if recheck else self.output, recheck=recheck)
+                refuse(wasm.build, self.source, self.output, root=None, zig="unused", recheck=recheck)
+                refuse(wasm.build, module, self.output, root=None, zig="unused", library="same", recheck=recheck)
 
     def test_replay_uses_no_solver_search_or_cache_and_checks_all_loaded_functions(self):
         for name in ("increment", "service", "parity", "batches", "swap", "readings", "midpoint", "balance", "pages",

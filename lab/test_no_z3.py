@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from bootstrap.sources import compiler_path
-from lab import certificates, verified
+from lab import certificates, native_kernel, verified
 from tools import replay_proofs
 from tools.test_native_kernel import shared_native_binary
 
@@ -43,12 +44,43 @@ class LocalSearch(unittest.TestCase):
                 with self.assertRaises(verified.Failure):
                     evidence.serialize()
 
+    def test_circular_contract_fails_before_native_replay(self):
+        file = BEND/"homework/easy/refused_sum.slop"
+        command = verified.command_for(COMPILER, ROOT, file, root=file.parent, subject=file.stem)
+        for local in (False, True):
+            with self.subTest(local=local), patch.object(native_kernel, "check") as check:
+                with self.assertRaises(verified.Failure) as error:
+                    if local:
+                        verified.build_unit(command, library=True, no_z3=True)
+                    else:
+                        verified.checked_unit(command, None, library=True, reader=None, lazy=False)
+                self.assertEqual(error.exception.fields["code"], "unsupported_proof")
+                self.assertIn("total cannot use itself in its own contract", str(error.exception))
+                check.assert_not_called()
+
+    def test_copy_chain_needs_the_right_offset(self):
+        from lab import integer_kernel, local_ranges, range_kernel, replay_terms as rt
+
+        base, i, shift = rt.Ints("base i shift")
+        a, b, c = (rt.Array(name, "Int", "Int") for name in "abc")
+
+        def window(start, body):
+            return rt.ForAll(i, rt.Implies(rt.And(i >= start, i < start+2), body))
+
+        facts = [base == 0, shift == 1, c[base] == 1, c[base+1] == 0,
+                 window(shift, a[base+i] == b[base+(i-shift)]), window(base, b[base+i] == c[base+i])]
+        for index, kind in ((i-shift, "refutation"), (i, "witness")):
+            goal = window(shift, a[base+i] == c[base+index])
+            nodes = rt.encode([*facts, rt.Not(goal)])
+            proof = local_ranges.evidence(nodes, integer_kernel.Budget())[kind]
+            range_kernel.check(nodes, proof, integer_kernel.Budget(), witness=kind == "witness")
+
     def test_homework_proofs_replay_with_both_checkers(self):
         verifier = shared_native_binary()
-        # The original set has ten easy and seven hard tasks. A pass here
-        # requires a complete proof of every function in the source.
+        # A pass requires a complete proof of every function in the source.
         examples = {"easy": ("arena_carve", "journey_count", "queue_prefix", "theme_mirror",
-                             "cursor_pages_full", "stack_split_merge", "conservation_timeline"),
+                             "cursor_pages_full", "stack_split_merge", "conservation_timeline",
+                             "inventory_pruning", "postfix_bijection", "looper_cancellation"),
                     "hard": ("pomodoro_tally", "tictactoe_undo", "audit_undo")}
         for tier, names in examples.items():
             for name in names:
