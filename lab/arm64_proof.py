@@ -1,10 +1,10 @@
-"""Check AArch64 functions under the macOS calling convention."""
+"""Check AArch64 functions and define the shared native slice ABI."""
 
 from copy import copy
 import itertools
 import struct
 
-from . import arm64_flow as flow, codeproof, machine_words, macho_library, wasm_loops
+from . import arm64_flow as flow, codeproof, elf_library, machine_words, macho_library, wasm_loops
 from .contracts import Rejected, solver_problem, truncating_division
 from .focus_proof import Failure
 from .wasm_binary import Invalid
@@ -15,6 +15,10 @@ RET = flow.RET
 
 
 class Profile(codeproof.Profile):
+    @property
+    def slices(self):
+        return any(codeproof.linked_slice(ty, mode) for fn in self.exports.values() for _, ty, mode in fn.params)
+
     def signature(self, name):
         _, results = super().signature(name)
         native = []
@@ -41,15 +45,34 @@ def library_profile(program, names):
     return profile
 
 
+def arguments(fn):
+    for i, (param, ty, mode) in enumerate(fn.params):
+        # Prefix even a C keyword or a name that would collide with the
+        # length of a previous slice. Both words refer to one Slop loan.
+        word = f"a{i}_{param}"
+        if codeproof.linked_slice(ty, mode):
+            yield word + "_addr"
+            yield word + "_len"
+        else:
+            yield word
+
+
+def declaration(spec, name):
+    """The wrapper definition and C header use exactly the same ABI."""
+    inputs, results = spec.signature(name)
+    words = arguments(spec.exports[name])
+    params = ", ".join(f"uint{bits}_t {word}" for bits, word in zip(inputs, words, strict=True)) or "void"
+    result = f"uint{results[0]}_t" if results else "void"
+    return f"{result} {elf_library.PREFIX}{name}({params})"
+
+
 def wrappers(code, spec):
     """Guard whole borrowed ranges before constructing any C pointers."""
     lines = []
     for name, fn in spec.exports.items():
-        inputs, results = spec.signature(name)
-        params = ", ".join(f"uint{bits}_t a{i}" for i, bits in enumerate(inputs)) or "void"
-        result = f"uint{results[0]}_t" if results else "void"
-        lines.append(f"{result} slop_export_{name}({params}) {{")
-        words = iter(f"a{i}" for i in range(len(inputs)))
+        _, results = spec.signature(name)
+        lines.append(declaration(spec, name) + " {")
+        words = arguments(fn)
         args, slices = [], []
         for _, ty, mode in fn.params:
             word = next(words)
@@ -63,11 +86,17 @@ def wrappers(code, spec):
             args.append(word)
         for (a, n, writes), (b, m, also) in itertools.combinations(slices, 2):
             if writes or also:
-                lines.append(f"    if (__builtin_unpredictable(({n} != 0) & ({m} != 0) & "
+                lines.append(f"    if (SL_UNPREDICTABLE(({n} != 0) & ({m} != 0) & "
                              f"({a}+{n} > {b}) & ({b}+{m} > {a}))) __builtin_trap();")
         call = f'sl_{fn.symbol}({", ".join(args)});'
         lines.extend((f"    return {call}" if results else f"    {call}", "}"))
-    return b"#define SLOP_VERIFIED_LIBRARY 1\n" + code + ("\n".join(lines)+"\n").encode()
+    return b"#define SLOP_VERIFIED_LIBRARY 1\n" + code + b"""
+#ifdef __clang__
+#define SL_UNPREDICTABLE(x) __builtin_unpredictable(x)
+#else
+#define SL_UNPREDICTABLE(x) (x)
+#endif
+""" + ("\n".join(lines)+"\n").encode()
 
 
 class Obligation(codeproof.Obligation):
@@ -308,6 +337,10 @@ class Machine:
             y = -1-y
         if word & 0x400:
             y += 1
+        if rm == 31:
+            # CSET selects 0 or 1. Keep the literal visible so a later
+            # TST on two such flags can stay in integer arithmetic.
+            y = ops.simplify(y)
         # Opposite conditions on the same flags choose opposite arms.
         if self.trial_choice is not None:
             flags, taken = self.trial_choice
@@ -373,7 +406,8 @@ class Machine:
         if word >> 22 & 1 != word >> 31 or max(r, s) >= bits:
             self.invalid("invalid bit field")
         shift, width = (0, s-r+1) if s >= r else (bits-r, s+1)
-        x = self.get(rn, bits)
+        # SXTB/SXTH/SXTW to an X register read only a W argument.
+        x = self.get(rn, 32 if s < 32 and rn in self.regs and self.regs[rn][1] == 32 else bits)
         data = x % (1 << (s+1))
         if s >= r and r:
             data = data / (1 << r)
@@ -505,6 +539,13 @@ class Machine:
             # MOV Xd,Xm can carry an unspecified high half through to a W return.
             self.put(rd, 32, self.get(rm, 32), known=32)
             return
+        elif word & 0xffe00000 == 0x8b000000 and any(
+                reg in self.regs and self.regs[reg][1] == 32 for reg in (rn, rm)):
+            # ADD Xd,Xn,Xm,LSL #k has no flags. Unspecified upper bits
+            # cannot affect the low half, even if the shift exceeds 31.
+            value = self.get(rn, 32) + self.get(rm, 32) * (1 << (word >> 10 & 63))
+            self.put(rd, 32, value, known=32)
+            return
         elif (word & 0x1f800000 == 0x11000000 or word & 0x1f200000 == 0x0b000000
               or word & 0x1fe00000 == 0x0b200000):  # ADD(S) / SUB(S)
             if word & 0x1f200000 == 0x0b000000:
@@ -609,6 +650,7 @@ class Machine:
             self.invalid("store without a writable slice")
         proof.loops.add(point.at)
         self.path = proof.admitted(self.path)
+        simplify_counters(proof, self.path, changed, slots)
         loop_guesses(proof, point.at, changed, slots)
 
         def follow(trial, loop, head):
@@ -706,6 +748,16 @@ class Machine:
         return row
 
 
+def simplify_counters(proof, path, changed, slots):
+    # A compiler may initialize a counter from the carry flag just
+    # tested by a range check. Only the successful path reaches the loop.
+    for i in changed:
+        width, value = slots[i]
+        if (machine_words.predicate_bit(proof.ops, value) is not None and
+                proof.implied(path, value == 0)):
+            slots[i] = (width, proof.ops.IntVal(0))
+
+
 def loop_guesses(proof, at, changed, slots):
     """Suggest relations between registers. Induction checks every guess."""
     zero, one, sizes = [], [], []
@@ -743,15 +795,46 @@ def loop_guesses(proof, at, changed, slots):
                 s[f][1] % 2 == 1, s[h][1]-s[l][1] < s[p][1]))
             guesses.append(lambda s, f=flag, h=high, p=previous: proof.ops.Or(
                 s[f][1] % 2 == 1, s[h][1] < s[p][1]))
+    # GCC starts an "entered" flag at zero and sets it after the first
+    # iteration. The other two zeroes may be the lower bound and measure.
+    for high, (flag, low, previous) in itertools.product(sizes, itertools.permutations(zero, 3)):
+        guesses.append(lambda s, f=flag, h=high, l=low, p=previous: proof.ops.Or(
+            s[f][1] == 0, s[h][1]-s[l][1] < s[p][1]))
+    if not sizes:
+        for (_, n), (flag, low, prev) in itertools.product(proof.regions, itertools.permutations(zero, 3)):
+            guesses.append(lambda s, f=flag, n=n, l=low, p=prev: proof.ops.Or(
+                s[f][1] == 0, n-s[l][1]+1 == s[p][1]))
 
 
-def validate(raw, spec, *, filename=None):
+def elf_bodies(raw, names):
+    # The dynamic symbol table is in hash order. Rebuild the complete
+    # .text in address order, including any private helpers between
+    # exports, so PC-relative instructions retain their real targets.
+    functions = elf_library.functions(raw, names, machine=elf_library.AARCH64)
+    spans = [(fn.start, fn.end, name) for name, fn in functions.items()]
+    spans.extend((lo, hi, lo) for lo, hi in next(iter(functions.values())).gaps)
+    bodies = {}
+    for lo, hi, name in sorted(spans):
+        elf_library.require(lo % 4 == hi % 4 == 0, "unaligned ARM64 instructions")
+        bodies[name] = raw[lo:hi]
+    return bodies
+
+
+def validate(raw, spec, *, filename=None, elf=False):
     if spec.program.data["usize_bits"] != 64:
         codeproof.fail("code_profile", "arm64 requires a 64-bit source proof")
     if not isinstance(spec, Profile):
         spec = library_profile(spec.program, tuple(spec.exports))
-    _, bodies = macho_library.bodies(raw, spec.exports, filename=filename)
+    if elf:
+        bodies = elf_bodies(raw, spec.exports)
+    else:
+        _, bodies = macho_library.bodies(raw, spec.exports, filename=filename)
     text = flow.Text(bodies)
+    if elf:
+        # GCC uses BRK #1000 for __builtin_trap, Clang uses BRK #1.
+        for at, word in text.words.items():
+            if word == 0xd4207d00:
+                text.words[at] = flow.TRAP
     errors, too_deep = codeproof.undecided(spec.program)
     rows, count = [], 0
     try:
@@ -772,5 +855,5 @@ def validate(raw, spec, *, filename=None):
     except Rejected as exc:
         codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}",
                        **{key: value for key, value in exc.diagnostic.items() if key not in ("category", "code", "message")})
-    return {"format": "macos-arm64-macho", "functions": rows, "imports": [],
+    return {"format": "linux-arm64-elf" if elf else "macos-arm64-macho", "functions": rows, "imports": [],
             **codeproof.engine(spec, count), "obligations": sum(row["obligations"] for row in rows)}

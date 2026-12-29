@@ -56,7 +56,7 @@ You can use a Slop function from C or Python without writing a `main`. Build the
 ./slop lib examples/contracts/validated.slop --export selected --recheck build/filter.dylib
 ```
 
-On Linux x86-64, use these commands.
+On Linux x86-64 or ARM64, use these commands.
 
 ```sh
 ./slop lib examples/contracts/validated.slop --export selected -o build/filter.so
@@ -78,13 +78,36 @@ print([selected(n) for n in (499, 500, 599, 600)])
 
 This prints `[0, 1, 1, 0]`. Repeat `--export NAME` to include additional public functions from the same file, and pass the same names when rechecking the library. `slop lib` requires both the source and binary proofs, and stops if the checker encounters an instruction it cannot handle.
 
-On Apple Silicon Macs, Slop also checks borrowed byte slices and loops in native libraries. Try this command and replace `-o` with `--recheck` to verify the saved file.
+On Linux x86-64, Linux ARM64, and Apple Silicon Macs, Slop also verifies borrowed byte slices and loops. You can build the [byte search library](../examples/contracts/byte_search.slop) with a C11 header like this (on macOS, replace `bytes.so` with `bytes.dylib` throughout).
 
 ```sh
-./slop lib examples/contracts/byte_search.slop --export peek --export locate --export lower_bound --export row_start --export first_line --no-z3 -o build/bytes.dylib
+./slop lib examples/contracts/byte_search.slop --export peek --export locate --export lower_bound --export row_start --export first_line --no-z3 --header build/bytes.h -o build/bytes.so
+./slop lib examples/contracts/byte_search.slop --export peek --export locate --export lower_bound --export row_start --export first_line --no-z3 --recheck build/bytes.so
 ```
 
-Pass each slice as two `uint64_t` arguments, its untagged address and length in bytes. A slice export takes up to eight argument words. The caller must supply live storage with the required permissions and no hidden aliases. The wrapper traps before touching the slices if an address plus length overflows or if a writable slice overlaps another slice. Read-only slices may overlap.
+Use `--header FILE` together with `-o`. Slop writes the header only after both proofs pass, declaring each exported function and recording the library's SHA-256 digest. Rechecking needs only the source and the library. On Linux, you can set `CC=aarch64-linux-gnu-gcc` to build for ARM64 and recheck the result on x86-64.
+
+Next, try copying the first line from C. Run this example on the machine you built the library for.
+
+```sh
+cat >build/caller.c <<'EOF'
+#include "bytes.h"
+#include <stdio.h>
+int main(void) {
+    slop_bytes src = {(const uint8_t *)"hello\nworld", 11};
+    uint8_t buffer[16] = {0};
+    slop_mut_bytes dst = {buffer, sizeof buffer};
+    uint64_t n = slop_export_first_line((uintptr_t)src.data, src.len,
+                                        (uintptr_t)dst.data, dst.len);
+    if (n > dst.len) return 1;
+    return fwrite(buffer, 1, n, stdout) != n;
+}
+EOF
+cc -std=c11 build/caller.c build/bytes.so -o build/caller
+./build/caller
+```
+
+This prints `hello`. The header's `slop_bytes` and `slop_mut_bytes` structs help keep a pointer and length together. Pass each slice as two `uint64_t` arguments, its untagged address and its length in bytes. A slice export accepts up to eight argument words. The caller must supply live storage with the required permissions and no hidden aliases. Before touching any slice, the wrapper traps if an address plus length overflows or if a writable slice overlaps another slice. Read-only slices may overlap.
 
 The checker follows supported direct helper calls and proves that every slice access stays within the borrowed slices, that writes only touch writable slices, and that loops make progress. For `lower_bound`, the caller must supply sorted bytes to rely on the result. Even on unsorted input, the code still terminates and respects the slice bounds.
 

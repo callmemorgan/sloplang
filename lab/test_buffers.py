@@ -11,9 +11,9 @@ import tempfile
 import unittest
 
 from lab import bundle, certificates, test_byte_contracts as binary, test_linked_memory as linked
-from lab import native_proof, test_verified as builds, verified
+from lab import test_verified as builds, verified
 from lab.test_bundle import BundleCase
-from tools import verify, wasm
+from tools import library, verify, wasm
 
 
 SEARCH, BUFFERS = (builds.EXAMPLES / name for name in ("byte_search.slop", "buffers.slop"))
@@ -351,14 +351,11 @@ class Libraries(BundleCase):
             self.assertEqual(bool(run.returncode), found, run.stderr)
 
     def test_native_library_rejects_unsupported_slice_types(self):
-        source = BUFFERS
-        if native_proof.apple_arm64():
-            # Apple Silicon accepts byte slices, but no wider elements.
-            source = self.source
-            source.write_text(BUFFERS.read_text().replace("fill(mut dst:[u8],byte:u8)", "fill(mut dst:[u16],byte:u16)"))
+        source = self.source
+        source.write_text(BUFFERS.read_text().replace("fill(mut dst:[u8],byte:u8)", "fill(mut dst:[u16],byte:u16)"))
         for route in ((), ("--no-z3",)):
             error = self.slop("lib", source, "--export", "fill", *route, "-o", self.work / "fill.so", status=1).stderr
-            self.assertIn(b"fill needs scalar values" if native_proof.supported(64) else b"native libraries require", error)
+            self.assertIn(b"fill needs scalar values" if library.supported(64) else b"native libraries require", error)
 
     def test_each_contract_allows_one_outcome(self):
         for file, name in ((SEARCH, "first_line"), (BUFFERS, "copy")):

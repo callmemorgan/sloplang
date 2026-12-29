@@ -532,8 +532,8 @@ class RefusalTests(unittest.TestCase):
             "wwww": "00-05 08-0d 10-15 20-25 28-2d 30-35 38-3d 80/0124567 81/0124567 83/0124567 "
                     "84 85 a8 a9 d0/457 d1/457 f6/03 f7/03",
             "wwwu": "c0/457 c1/457", "kwww": "fe/01 ff/01", "wuuw": "69 6b 0faf f6/45 f7/45",
-            "wuuu": "0fba/7", "uuuu": "f6/67 f7/67",
-            "kkkk": "63 88-8b 8d 98 99 b0-b2 b4-ba be bf c3 c7/0 f6/2 f7/2 "
+            "wuuu": "0fa3 0fba/7", "uuuu": "f6/67 f7/67",
+            "kkkk": "63 88-8b 8d 98 99 b0-b2 b4-ba be bf c3 c6/0 c7/0 f6/2 f7/2 "
                     "0f40-0f49 0f4c-0f4f 0f90-0f99/0 0f9c-0f9f/0 0fb6 0fb7 0fbe 0fbf"}
         expected = {}
         for effect, items in tables.items():
@@ -552,6 +552,9 @@ class RefusalTests(unittest.TestCase):
             code = bytes.fromhex(f"{prefix}{op:0{4 if op > 255 else 2}x}{mode | digit << 3:02x} 02")+bytes(8)
             state = x86_proof.Machine(proof, code)
             state.regs = {reg: (word, 64, word, 64) for reg, word in words.items()}
+            if op == 0x0fa3:  # Only BT with a known bit table is supported.
+                mask = replay_terms.IntVal(0x2600)
+                state.regs[1] = mask, 64, mask, 64
             state.carry, state.zero, state.sign, state.overflow = before
             try:
                 state.step()

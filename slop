@@ -67,7 +67,7 @@ print_help() {
         '       slop lsp [--root DIR] [--std-root DIR] [--contracts] [--stdio]' \
         '       slop changes [BASE [HEAD]] [--strict | --affected] [--entry FILE] [--suite FILE] [--root DIR] [--std-root DIR] [--jobs N] [--timeout MS] [--json | --markdown]' \
         '       slop certify FILE [--library NAME] [--root DIR] [--std-root DIR] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
-        '       slop lib FILE [--root DIR] [--std-root DIR] [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
+        '       slop lib FILE [--root DIR] [--std-root DIR] [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY [--header FILE] | --recheck LIBRARY)' \
         '       slop wasm FILE [--root DIR] [--std-root DIR] [--zig PATH] [--compiler PATH] [--verify | --no-verify] [--no-z3 | --proof FILE]' \
         '                      [--library NAME [--certified [--component LIBRARY.wasm ...]]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
         '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--component LIBRARY.wasm ...] [--max-seconds N] [--max-memory MIB] [--json]' \

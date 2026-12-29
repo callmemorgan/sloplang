@@ -12,7 +12,8 @@ SECTIONS {
     .dynsym : { *(.dynsym) } :image
     .dynstr : { *(.dynstr) } :image
     .text   : { *(.text .text.*) } :image
-    . = ALIGN(4096);
+    . = ALIGN(CONSTANT(MAXPAGESIZE));
     .dynamic : { *(.dynamic) } :data :dynamic
+    .got : { *(.got .got.plt) } :data
     /DISCARD/ : { *(.note*) *(.comment*) *(.eh_frame*) }
 }

@@ -1,8 +1,12 @@
 """Libraries built from checked Slop modules, and changes that must block publication."""
 
+import gc
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -11,12 +15,41 @@ from unittest.mock import patch
 
 import z3
 
-from lab import codeproof, contracts, elf_library, native_proof, test_policy as policy, test_verified as builds
+from lab import arm64_proof, codeproof, contracts, elf_library, native_proof, test_policy as policy, test_verified as builds
 from lab import test_wasm_proof as wasm, verified, x86_proof
 from tools import library
 
 
 STATUS = builds.EXAMPLES / "validated.slop"
+SEARCH = builds.EXAMPLES / "byte_search.slop"
+NAMES = ("peek", "locate", "lower_bound", "row_start", "first_line")
+CALLER = r"""#include "bytes.h"
+#include "bytes.h"
+#include <string.h>
+
+int main(int argc, char **argv) {
+    (void)argv;
+    uint8_t data[] = "aaabce";
+    uint8_t buffer[] = ".........";
+    slop_bytes src = {data, 6};
+    slop_mut_bytes dst = {buffer, 9};
+    uint64_t a = (uintptr_t)src.data, b = (uintptr_t)dst.data;
+    if (argc == 2) {
+        slop_export_first_line(a, src.len, a + 1, 1);
+        return 9;
+    }
+    if (slop_export_peek(a, 6, 0, 7) != 'a' || slop_export_peek(a, 6, UINT64_MAX, 7) != 7) return 1;
+    if (slop_export_locate(a, 6, 'b') != 3 || slop_export_locate(a, 6, 'z') != 6) return 2;
+    if (slop_export_lower_bound(a, 6, 'd') != 5) return 3;
+    if (slop_export_row_start(a, 6, 0, 2, 3, 2, 77) != 'c') return 4;
+    if (slop_export_row_start(a, 6, 0, 2, UINT64_MAX, 2, 77) != 77) return 5;
+    data[3] = '\n';
+    if (slop_export_first_line(a, src.len, b, dst.len) != 3 || memcmp(buffer, "aaa......", 9)) return 6;
+    if (slop_export_first_line(a, 6, a, 0) != 3) return 7;
+    if (slop_export_first_line(a, 3, a + 3, 2) != 3 || memcmp(data, "aaaaae", 6)) return 8;
+    return 0;
+}
+"""
 FILTER = "pub fn selected(code:u32)->Bool ensures out==(500<=code<600) = code>=500 && code<600\n"
 TYPED = wasm.TYPED.split("fn main(")[0] + """
 pub fn low(a b:u32)->u32 ensures out==(if a<b then a else b) = if a<b then a else b
@@ -42,6 +75,16 @@ class LibraryPolicy(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
     call = policy.ProofPolicy.call
     script = builds.VerifiedBuild.script
+
+    def test_header_option_in_completions_and_builds_only(self):
+        for shell in ("bash", "zsh", "fish"):
+            lines = self.call("completions", shell).stdout.splitlines()
+            line, = (line for line in lines if b"--header" in line)
+            self.assertIn(b"lib", line)
+        args = ("lib", STATUS, "--export", "selected", "--header")
+        self.call(*args, status=2)
+        self.call(*args, self.output, "--recheck", self.output, status=2)
+        self.assertFalse(self.output.exists())
 
     def test_native_proof_export_is_read_only_and_comes_from_the_same_tree(self):
         args = verified.command_for(builds.COMPILER, builds.ROOT, STATUS, subject="selected")
@@ -81,7 +124,7 @@ class LibraryPolicy(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"previous")
 
 
-@unittest.skipUnless(native_proof.supported(64), "native library proof required")
+@unittest.skipUnless(library.supported(64), "native library proof required")
 class LibraryBuilds(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
     call = policy.ProofPolicy.call
@@ -128,10 +171,13 @@ class LibraryBuilds(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), clean)
 
     def test_c_caller_uses_a_function_proved_across_modules(self):
-        self.build()
+        header = self.work/"filter.h"
+        self.call("lib", STATUS, "--export", "selected", "--header", header, "-o", self.output)
+        self.assertIn(sha256(self.output.read_bytes()).hexdigest(), header.read_text())
         main = self.work/"caller.c"
-        main.write_text("""#include <stdint.h>
-extern uint32_t slop_export_selected(uint32_t);
+        main.write_text("""#include "filter.h"
+#include "filter.h"
+_Static_assert(_Generic(&slop_export_selected, uint32_t (*)(uint32_t): 1, default: 0), "scalar ABI");
 int main(void) {
     for (uint32_t n=0; n<=65535; n++) {
         if (slop_export_selected(n) != (500 <= n && n < 600)) return 1;
@@ -141,8 +187,123 @@ int main(void) {
 }
 """)
         path = self.work/"host"
-        subprocess.run(["cc", "-O2", main, self.output, "-o", path], check=True, timeout=10)
+        subprocess.run(["cc", "-std=c11", "-pedantic-errors", "-O2", main, self.output, "-o", path], check=True, timeout=10)
         subprocess.run([path], timeout=10, check=True)
+
+    def test_header_destinations_and_failed_proofs_preserve_both_files(self):
+        self.source.write_text(FILTER)
+        header = self.work/"filter.h"
+        self.output.write_bytes(b"old library")
+        header.write_bytes(b"old header")
+        alias, linked = self.work/"alias.h", self.work/"linked.h"
+        alias.hardlink_to(self.output)
+        linked.symlink_to(self.source)
+        self.env["CC"] = self.script("forbidden", "touch invoked; exit 93")
+        args = ("lib", self.source, "--export", "selected", "-o", self.output, "--json", "--header")
+        for path in (self.output, alias, linked, self.source, self.work/"new.slop",
+                     self.work, self.work/"missing"/"filter.h"):
+            with self.subTest(header=path):
+                self.call(*args, path, status=2)
+        self.assertFalse((self.work/"invoked").exists())
+        self.assertEqual(self.source.read_text(), FILTER)
+        self.env["CC"] = self.script("bad", 'for last do :; done\nprintf invalid > "$last"')
+        self.assertEqual(json.loads(self.call(*args, header, status=1).stderr)["code"], "code_format")
+        self.assertEqual((self.output.read_bytes(), header.read_bytes()), (b"old library", b"old header"))
+        replace = os.replace
+
+        def fail_header(src, dst):
+            if dst == header:
+                raise OSError("header rename failed")
+            replace(src, dst)
+
+        with patch.object(os, "replace", fail_header), self.assertRaisesRegex(OSError, "header rename failed"):
+            self.build(header=header)
+        self.assertEqual((self.output.read_bytes(), header.read_bytes()), (b"old library", b"old header"))
+        self.assertFalse(list(self.work.glob(".slop-*")))
+
+    def test_unit_result_and_writable_slice_header(self):
+        from lab.test_wasm_writes import PUT
+
+        # The eighth word is on the stack on x86-64 and in X7 on ARM64.
+        self.source.write_text(PUT + """
+pub fn eighth(in src:[u8],a b c d e f:usize)->usize ensures out==f = f
+""")
+        self.build(self.source, ["put", "eighth"], header=self.work/"put.h", no_z3=True)
+        caller, host = self.work/"put.c", self.work/"host"
+        caller.write_text("""#include "put.h"
+int main(void) {
+    void (*put)(uint64_t, uint64_t, uint64_t) = slop_export_put;
+    uint8_t data[] = {1, 2};
+    put((uintptr_t)data, 2, 1);
+    if (slop_export_eighth((uintptr_t)data, 2, 1, 2, 3, 4, 5, UINT64_MAX) != UINT64_MAX) return 2;
+    return data[0] != 1 || data[1] != 0;
+}
+""")
+        subprocess.run(["cc", "-std=c11", "-pedantic-errors", caller, self.output, "-o", host], check=True, timeout=10)
+        subprocess.run([host], check=True, timeout=10)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "ELF required")
+    def test_elf_slices_and_real_c_caller(self):
+        self.check_search("cc", arm=not native_proof.linux_x86_64())
+
+    @unittest.skipUnless(native_proof.linux_x86_64() and shutil.which("aarch64-linux-gnu-gcc"), "cross GCC required")
+    def test_cross_compiled_elf_slices_and_offline_recheck(self):
+        self.check_search("aarch64-linux-gnu-gcc", arm=True, cross=True)
+
+    def check_search(self, cc, *, arm, cross=False):
+        header, caller, host = (self.work/name for name in ("bytes.h", "caller.c", "caller"))
+        self.env["CC"] = cc
+        exports = [word for name in NAMES for word in ("--export", name)]
+        args = ("lib", SEARCH, *exports, "--json")
+        build = self.call(*args, "--header", header, "-o", self.output, timeout=240)
+        data = self.output.read_bytes()
+        self.assertIn(sha256(data).hexdigest(), header.read_text())
+        checked = json.loads(build.stdout)["executable_proof"]
+        self.assertEqual(checked["format"], "linux-arm64-elf" if arm else "linux-x86_64-sysv")
+        self.env["CC"] = "/no-cc"
+        saved = self.call(*args, "--no-z3", "--recheck", self.output, timeout=240)
+        for proof in (checked, json.loads(saved.stdout)["executable_proof"]):
+            rows = {row["name"]: row for row in proof["functions"]}
+            self.assertEqual(tuple(rows), NAMES)
+            self.assertEqual(rows["row_start"]["parameters"], [64]*6+[32])
+            self.assertEqual(rows["first_line"]["writes"], 1)
+            self.assertTrue(rows["lower_bound"]["precondition"])
+            for name in ("locate", "lower_bound", "first_line"):
+                self.assertEqual((rows[name]["loops"], rows[name]["result_check"]), (1, "unique_contract"))
+        caller.write_text(CALLER)
+        subprocess.run([cc, "-std=c11", "-pedantic-errors", "-Werror", caller, self.output, "-o", host],
+                       check=True, timeout=20)
+        if not cross or shutil.which("qemu-aarch64") and Path("/usr/aarch64-linux-gnu").is_dir():
+            run = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu", host] if cross else [host]
+            subprocess.run(run, check=True, cwd=self.work, timeout=10)
+            trapped = subprocess.run([*run, "overlap"], capture_output=True, cwd=self.work, timeout=10)
+            self.assertEqual(trapped.returncode, -signal.SIGTRAP if arm else -signal.SIGILL)
+
+        # A contract that leaves the choice of match open cannot justify
+        # this loop. Recheck the same library without recompiling it.
+        shutil.copyfile(SEARCH.with_name("halves.slop"), self.work/"halves.slop")
+        self.source.write_text(SEARCH.read_text().replace("&& all(0,out,|i| src[i]!=needle)", ""))
+        bad = self.call("lib", self.source, *exports, "--recheck", self.output, "--json", status=1, timeout=90)
+        self.assertEqual(json.loads(bad.stderr)["code"], "code_result")
+        peek = elf_library.functions(data, NAMES)["peek"]
+        other = elf_library.X86_64 if arm else elf_library.AARCH64
+        with self.assertRaises(verified.Failure):
+            elf_library.functions(data, NAMES, machine=other)
+        # An otherwise valid symbol must be within the linker's .text.
+        table = native_proof.HEADER.unpack_from(data)[6]
+        no_text = changed(data, table+4*elf_library.SECTION.size+32, bytes(8))
+        with self.assertRaises(verified.Failure):
+            elf_library.functions(no_text, NAMES)
+        if arm:
+            _, load, dynamic, _ = native_proof.SEGMENT.iter_unpack(data[native_proof.HEADER.size:elf_library.START])
+            if load[5] > dynamic[5]:
+                got = load[2]+dynamic[5]
+                with self.assertRaises(verified.Failure):
+                    elf_library.functions(changed(data, got+8, b"\x01"), NAMES)
+        pos = peek.start + (3 if arm else 0)
+        self.output.write_bytes(changed(data, pos, b"\xff" if arm else b"\xf4"))
+        bad = self.call(*args, "--no-z3", "--recheck", self.output, status=1, timeout=90)
+        self.assertEqual(json.loads(bad.stderr)["code"], "code_format")
 
     def test_typed_calls_and_raw_word_edges(self):
         self.source.write_text(TYPED)
@@ -189,8 +350,8 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
 
     def test_nonpublic_exports_and_unsupported_boundaries(self):
         for source in (FILTER.replace("pub ", ""), FILTER.replace("ensures", "requires code>0 ensures"),
-                       "pub fn selected(in data:[u16])->usize ensures out==data.len = data.len" if native_proof.apple_arm64() else
-                       "pub fn selected(data:Bytes)->usize ensures out==data.len = data.len",
+                       "pub fn selected(in data:[u16])->usize ensures out==data.len = data.len",
+                       "pub fn selected(in src:[u8],a b c d e f g:usize)->usize ensures out==g = g",
                        "pub fn selected(a b c d e f g:u8)->u8 ensures out==g = g",
                        'pub fn selected(n:u8)->u8 ensures stdout=="x" ensures out==n = {print_bytes("x")\n n}'):
             self.source.write_text(source)
@@ -303,8 +464,7 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
         self.assertEqual(issue.exception.fields["code"], "source_output")
         self.output.unlink()
         self.build(self.source)
-        from lab import arm64_proof
-        checker = arm64_proof if native_proof.apple_arm64() else x86_proof
+        checker = x86_proof if native_proof.linux_x86_64() else arm64_proof
         real = checker.validate
 
         def change(data, spec, **kwargs):
@@ -337,6 +497,35 @@ class Instructions(unittest.TestCase):
             self.assertEqual(error.exception.fields["inputs"], {"code":599})
             self.assertFalse(error.exception.fields["outcome"]["out"])
 
+    def test_private_helper_and_mutated_read_bounds(self):
+        profile = arm64_proof.library_profile(unit(builds.EXAMPLES/"peek.slop", "peek")[2], ["peek"])
+        # CALL the private body just after RET. Trap on end overflow,
+        # return zero for i >= len, otherwise load one byte.
+        caller = bytes.fromhex("e8 01 00 00 00 c3")
+        body = bytes.fromhex("48 89 f8 48 01 f0 72 0c 31 c0 48 39 f2 73 04 0f b6 04 17 c3 0f 0b")
+
+        def check(data):
+            fn = elf_library.Function(data, 0, len(caller), ((len(caller), len(data)),))
+            with patch.object(elf_library, "functions", return_value={"peek": fn}):
+                return x86_proof.validate(data, profile)["functions"][0]
+
+        row = check(caller+body)
+        self.assertEqual((row["calls"], row["reads"]), (1, 1))
+        # JA instead of JAE reads a byte beyond the end.
+        with self.assertRaisesRegex(verified.Failure, "read outside"):
+            check(caller+changed(body, 13, b"\x77"))
+        with self.assertRaisesRegex(verified.Failure, "invalid helper"):
+            check(changed(caller, 1, b"\x02")+body)
+
+    def test_saved_registers_and_stack_operands_are_not_slice_storage(self):
+        profile = arm64_proof.library_profile(unit(SEARCH, "row_start")[2], ["row_start"])
+        for encoded in ("48 8b 44 24 08", "8b 44 24 10", "89 7c 24 08", "53 8b 44 24 08",
+                        "53 31 c0 c3", "53 5d", "53 53", "5b", "53 5b 89 d8"):
+            with self.subTest(encoded=encoded), self.assertRaises(verified.Failure) as caught:
+                proof = arm64_proof.Obligation(profile, "row_start")
+                x86_proof.Machine(proof, bytes.fromhex(encoded+" c3")).verify()
+            self.assertEqual(caught.exception.fields["code"], "code_format")
+
     def test_no_memory_stack_calls_unknown_flags_or_unspecified_inputs(self):
         for code in ("", "31 c0", "31 c0 c3 90", "8b 07 c3", "89 07 c3", "0f 05", "ff d0 c3", "eb 00 c3",
                      "89 fb 31 c0 c3", "89 fc 31 c0 c3", "50 58 c3", "48 89 f8 c3", "89 f0 c3",
@@ -349,9 +538,12 @@ class Instructions(unittest.TestCase):
 
     def test_z3_stops_at_its_memory_limit(self):
         # Without names for large products and without a limit, these forty squares take many gigabytes.
+        # Release solver contexts from earlier loop proofs before lowering
+        # Z3's process-wide limit for this one instruction sequence.
+        gc.collect()
+        self.addCleanup(z3.set_param, "memory_max_size", contracts.MEMORY)
         with patch.object(contracts, "MEMORY", 256):
             spec = codeproof.library_profile(unit()[2], ["selected"])
-        self.addCleanup(z3.set_param, "memory_max_size", contracts.MEMORY)
         self.assertEqual(z3.get_param("memory_max_size"), "256")
         raw = bytes.fromhex("0f af ff "*40 + "89 f8 21 f8 c3")
         image = elf_library.Function(raw, 0, len(raw), ())

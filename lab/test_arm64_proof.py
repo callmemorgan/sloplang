@@ -8,7 +8,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from lab import arm64_proof as arm, macho_library as macho, native_proof
+from lab import arm64_proof as arm, elf_library, macho_library as macho, native_proof
 from lab import test_verified as builds, verified
 from lab.test_wasm_proof import uleb
 from tools import library, wasm
@@ -328,6 +328,29 @@ class AppleImages(unittest.TestCase):
         search = spec(builds.EXAMPLES/"newline.slop", "locate")
         fn, = arm.validate(image(locate=caller, helpers={"search": LOCATE}), search)["functions"]
         self.assertEqual((fn["calls"], fn["loops"]), (1, 1))
+
+    def test_elf_helper_before_the_export_uses_the_real_branch_offset(self):
+        profile = spec(builds.EXAMPLES/"peek.slop", "peek")
+        helper = words(*PEEK[:-1], 0xd4207d00)  # GCC's BRK #1000
+        call = 0x94000000 | (-(len(PEEK)+2) & 0x3ffffff)
+        caller = words(0xa9bf7bfd, 0x910003fd, call, 0xa8c17bfd, RET)
+
+        def check(data):
+            fn = elf_library.Function(data, len(helper), len(data), ((0, len(helper)),))
+            with patch.object(elf_library, "functions", return_value={"peek": fn}):
+                return arm.validate(data, profile, elf=True)["functions"][0]
+
+        row = check(helper+caller)
+        self.assertEqual((row["calls"], row["reads"]), (1, 1))
+        self.failure("code_format", check, helper+altered(caller, 8, words(call+1)))
+        self.failure("code_mismatch", check, altered(helper, 20, words(PEEK[5] ^ 1024))+caller)
+
+    def test_gcc_can_compute_a_low_word_without_defining_the_high_word(self):
+        self.source.write_text("pub fn scale(x:u32)->u32 ensures out==(x*3)%4294967296 = x *% 3\n")
+        profile = spec(self.source, "scale")
+        # ADD X0,X0,X0,LSL #1. A W0 return is safe. Reading its high half is not.
+        arm.validate(image(scale=(0x8b000400, RET)), profile)
+        self.failure("code_format", arm.validate, image(scale=(0x8b000400, 0xd360fc00, RET)), profile)
 
     def test_one_byte_store_and_wider_or_early_writes(self):
         from lab.test_wasm_writes import PUT
