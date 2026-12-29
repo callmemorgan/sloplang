@@ -1,0 +1,198 @@
+// Term identity matters at joins. Only coalesce structurally equal nodes
+// when numbering a question, in left-to-right postorder.
+use tools.native_kernel.ast.{max_depth,max_nodes}
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.cert.{max_cert_questions}
+use tools.native_kernel.sha256.{sha256}
+use tools.native_kernel.unit.{Function}
+
+pub type Term = {op:Bytes,atom:Bytes,first:usize,count:usize,boolean:Bool}
+pub type Terms = {
+  nodes:Vec[Term],args:Words,facts:Words,serial:usize,
+  owner:Function,checker:Bytes,output:Buffer,kinds:Words,invalid:Bool
+}
+
+pub fn terms(f:Function,checker:Bytes,output:Buffer,kinds:Words)->Terms = {
+  let mut nodes=Vec[Term]()
+  nodes.push(Term("","",0,0,false))
+  nodes.push(Term("bool","true",0,0,true))
+  Terms(move(nodes),words(0),words(0),0,f,checker,output,kinds,false)
+}
+
+pub fn bound(ty:Bytes,bits:usize,high:Bool)->Bytes = {
+  if ty=="u8" { return if high then "255" else "0" }
+  if ty=="i8" { return if high then "127" else "-128" }
+  if ty=="u16" { return if high then "65535" else "0" }
+  if ty=="i16" { return if high then "32767" else "-32768" }
+  if ty=="u32" || (ty=="usize" && bits==32) { return if high then "4294967295" else "0" }
+  if ty=="i32" || (ty=="isize" && bits==32) { return if high then "2147483647" else "-2147483648" }
+  if ty=="u64" || ty=="usize" { return if high then "18446744073709551615" else "0" }
+  if high then "9223372036854775807" else "-9223372036854775808"
+}
+
+pub fn modulus(ty:Bytes,bits:usize)->Bytes = {
+  if ty=="i8" || ty=="u8" { return "256" }
+  if ty=="i16" || ty=="u16" { return "65536" }
+  if ty=="i32" || ty=="u32" || (bits==32 && (ty=="isize" || ty=="usize")) { return "4294967296" }
+  "18446744073709551616"
+}
+
+fn add(mut t:Terms,op atom:Bytes,n:usize,boolean:Bool)->usize = {
+  t.nodes.push(Term(op,atom,word_len(t.args)-n,n,boolean))
+  t.nodes.len-1
+}
+
+pub fn num(mut t:Terms,digits:Bytes)->usize = add(mut t,"int",digits,0,false)
+
+pub fn truth(mut t:Terms,b:Bool)->usize = add(mut t,"bool",if b then "true" else "false",0,true)
+
+pub fn scalar(in t:Terms,id:usize)->Bool = id!=0 && t.nodes[id].op!="result"
+
+pub fn unary(mut t:Terms,op:Bytes,a:usize)->usize = {
+  let boolean=op=="not"
+  if !scalar(t,a) || t.nodes[a].boolean!=boolean { t.invalid=true }
+  word_push(t.args,a)
+  add(mut t,op,"",1,boolean)
+}
+
+pub fn two(mut t:Terms,op:Bytes,a b:usize)->usize = {
+  let logic=op=="and" || op=="or" || op=="=>"
+  let eq=op=="=" || op=="!="
+  let cmp=op=="<" || op==">" || op=="<=" || op==">="
+  if !scalar(t,a) || !scalar(t,b) || (op!="result" &&
+     (t.nodes[a].boolean!=t.nodes[b].boolean || (!eq && t.nodes[a].boolean!=logic))) { t.invalid=true }
+  word_push(t.args,a)
+  word_push(t.args,b)
+  add(mut t,op,"",2,logic || eq || cmp)
+}
+
+pub fn conjunction(mut t:Terms,items:Words)->usize = {
+  for i in 0..word_len(items) {
+    let a=word_get(items,i)
+    if !t.nodes[a].boolean { t.invalid=true }
+    word_push(t.args,a)
+  }
+  add(mut t,"and","",word_len(items),true)
+}
+
+pub fn select_value(mut t:Terms,test yes no:usize)->usize = {
+  if !t.nodes[test].boolean || !scalar(t,yes) || !scalar(t,no) ||
+     t.nodes[yes].boolean!=t.nodes[no].boolean { t.invalid=true }
+  if yes==no { return yes }
+  word_push(t.args,test)
+  word_push(t.args,yes)
+  word_push(t.args,no)
+  let boolean=t.nodes[yes].boolean
+  add(mut t,"if","",3,boolean)
+}
+
+pub fn limits(mut t:Terms,value:usize,ty:Bytes,bits:usize)->usize = {
+  let lo=num(mut t,bound(ty,bits,false))
+  let hi=num(mut t,bound(ty,bits,true))
+  let lower=two(mut t,">=",value,lo)
+  let upper=two(mut t,"<=",value,hi)
+  two(mut t,"and",lower,upper)
+}
+
+pub fn fresh(mut t:Terms,ty:Bytes,bits:usize)->usize = {
+  t.serial=t.serial+1
+  let name=join_bytes(join_bytes("\"v",number_text(t.serial)),"\"")
+  if ty=="Bool" { return add(mut t,"Bool",name,0,true) }
+  let v=add(mut t,"Int",name,0,false)
+  let lo=num(mut t,bound(ty,bits,false))
+  let hi=num(mut t,bound(ty,bits,true))
+  let lower=two(mut t,">=",v,lo)
+  let upper=two(mut t,"<=",v,hi)
+  word_push(t.facts,lower)
+  word_push(t.facts,upper)
+  v
+}
+
+type Rows = {memo:Words,positions:WordMap,dst:Buffer}
+
+fn visit(in t:Terms,id depth:usize,rows:Rows)->Result[usize,Fail] = {
+  if depth>max_depth() || !scalar(t,id) { return Err(Fail) }
+  let known=word_get(rows.memo,id)
+  if known!=0 { return Ok(known-1) }
+  let n=t.nodes[id]
+  let dst=buffer()
+  buf_append(dst,"[\"")
+  buf_append(dst,n.op)
+  buf_push(dst,34)
+  if n.atom!="" {
+    buf_push(dst,44)
+    buf_append(dst,n.atom)
+  }
+  for i in 0..n.count {
+    let index=visit(t,word_get(t.args,n.first+i),depth+1,rows)?
+    buf_push(dst,44)
+    buf_append(dst,number_text(index))
+  }
+  buf_push(dst,93)
+  let row=buf_take_bytes(dst)
+  if !map_has(rows.positions,row) {
+    let index=map_len(rows.positions)
+    if index>=max_nodes() { return Err(Fail) }
+    if index!=0 { buf_push(rows.dst,44) }
+    buf_append(rows.dst,row)
+    map_put(rows.positions,row,index)
+  }
+  let index=map_get(rows.positions,row)
+  word_set(rows.memo,id,index+1)
+  Ok(index)
+}
+
+fn write_question(in t:Terms,root site:usize)->Result[Unit,Fail] = {
+  let dst=buffer()
+  buf_append(dst,"[[")
+  buf_append(dst,number_text(t.owner.file))
+  buf_push(dst,44)
+  buf_append(dst,number_text(t.owner.start))
+  buf_push(dst,44)
+  buf_append(dst,number_text(site))
+  buf_append(dst,"],")
+  let start=buf_size(dst)
+  buf_push(dst,91)
+  let rows=Rows(words(t.nodes.len),word_map(),dst)
+  let index=visit(t,root,0,rows)?
+  buf_append(dst,"]]")
+  let data=buf_take_bytes(dst)
+  if word_len(t.kinds)!=0 { buf_push(t.output,44) }
+  buf_append(t.output,"{\"checker\":\"")
+  buf_append(t.output,t.checker)
+  buf_append(t.output,"\",\"question\":\"")
+  buf_append(t.output,sha256(data))
+  buf_append(t.output,"\",\"nodes\":")
+  buf_append(t.output,data[start..data.len-1])
+  buf_push(t.output,125)
+  Ok()
+}
+
+// Direction 0 requires a refutation, 1 an example. Direction 2 is used
+// only to report whether a private helper's postcondition is vacuous.
+pub fn ask(mut t:Terms,site test direction:usize)->Result[Unit,Fail] = {
+  if t.invalid || !t.nodes[test].boolean || t.serial>4096 || word_len(t.kinds)>=max_cert_questions() ||
+     word_len(t.facts)>max_nodes() { return Err(Fail) }
+  for i in 0..word_len(t.facts) { word_push(t.args,word_get(t.facts,i)) }
+  word_push(t.args,test)
+  let count=word_len(t.facts)+1
+  let root=add(mut t,"and","",count,true)
+  let mut ok=false
+  scratch {
+    ok=match write_question(t,root,site) { Ok() => true, Err(e) => false }
+  }
+  if !ok || buf_size(t.output)>67108864 { return Err(Fail) }
+  word_push(t.kinds,direction)
+  Ok()
+}
+
+pub fn prove_goal(mut t:Terms,site condition:usize)->Result[Unit,Fail] = {
+  let test=unary(mut t,"not",condition)
+  ask(mut t,site,test,0)
+}
+
+pub fn guarded(mut t:Terms,site path claim:usize)->Result[usize,Fail] = {
+  let fact=two(mut t,"=>",path,claim)
+  prove_goal(mut t,site,fact)?
+  Ok(fact)
+}

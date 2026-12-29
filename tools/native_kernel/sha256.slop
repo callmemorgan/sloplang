@@ -1,0 +1,107 @@
+// The same SHA-256 implementation as compiler/host_sha256.slop.
+fn digest_add(a b:usize)->usize = (a+%b)&4294967295
+fn digest_rotate(x bits:usize)->usize = (x>>bits | x<<(32-bits))&4294967295
+fn digest_iv()->Words = {
+ let v=words(0)
+ word_push(v,1779033703)
+ word_push(v,3144134277)
+ word_push(v,1013904242)
+ word_push(v,2773480762)
+ word_push(v,1359893119)
+ word_push(v,2600822924)
+ word_push(v,528734635)
+ word_push(v,1541459225)
+ v
+}
+fn sha_words(k:Words,row:Bytes)->Unit = {
+ let digits="0123456789abcdef"
+ for i in 0..8 {
+  let mut value=0
+  for j in 0..8 { value=value*16+find_byte(digits,0,row[i*8+j]) }
+  word_push(k,value)
+ }
+}
+
+fn sha_constants()->Words = {
+ let k=words(0)
+ sha_words(k,"428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5")
+ sha_words(k,"d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174")
+ sha_words(k,"e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da")
+ sha_words(k,"983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca635114292967")
+ sha_words(k,"27b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85")
+ sha_words(k,"a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa070")
+ sha_words(k,"19a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3")
+ sha_words(k,"748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2")
+ k
+}
+
+fn sha_block(state k w:Words,block:Bytes)->Unit = {
+ for i in 0..16 {
+  let j=i*4
+  word_set(w,i,widen(block[j])<<24 | widen(block[j+1])<<16 | widen(block[j+2])<<8 | widen(block[j+3]))
+ }
+ for i in 16..64 {
+  let x=word_get(w,i-15)
+  let y=word_get(w,i-2)
+  let small=digest_rotate(x,7)^digest_rotate(x,18)^(x>>3)
+  let large=digest_rotate(y,17)^digest_rotate(y,19)^(y>>10)
+  word_set(w,i,digest_add(word_get(w,i-16)+%small+%word_get(w,i-7),large))
+ }
+ let mut a=word_get(state,0)
+ let mut b=word_get(state,1)
+ let mut c=word_get(state,2)
+ let mut d=word_get(state,3)
+ let mut e=word_get(state,4)
+ let mut f=word_get(state,5)
+ let mut g=word_get(state,6)
+ let mut h=word_get(state,7)
+ for i in 0..64 {
+  let choose=g^(e&(f^g))
+  let majority=(a&b)|(c&(a|b))
+  let upper=digest_rotate(e,6)^digest_rotate(e,11)^digest_rotate(e,25)
+  let lower=digest_rotate(a,2)^digest_rotate(a,13)^digest_rotate(a,22)
+  let first=h+%upper+%choose+%word_get(k,i)+%word_get(w,i)
+  h=g
+  g=f
+  f=e
+  e=digest_add(d,first)
+  d=c
+  c=b
+  b=a
+  a=digest_add(first,lower+%majority)
+ }
+ word_set(state,0,digest_add(word_get(state,0),a))
+ word_set(state,1,digest_add(word_get(state,1),b))
+ word_set(state,2,digest_add(word_get(state,2),c))
+ word_set(state,3,digest_add(word_get(state,3),d))
+ word_set(state,4,digest_add(word_get(state,4),e))
+ word_set(state,5,digest_add(word_get(state,5),f))
+ word_set(state,6,digest_add(word_get(state,6),g))
+ word_set(state,7,digest_add(word_get(state,7),h))
+}
+
+pub fn sha256(data:Bytes)->Bytes = {
+ let state=digest_iv()
+ let k=sha_constants()
+ let w=words(64)
+ for i in 0..data.len/64 { sha_block(state,k,w,data[i*64..i*64+64]) }
+ let tail=buffer()
+ buf_append(tail,data[data.len-data.len%64..data.len])
+ buf_push(tail,128)
+ let limit=if buf_size(tail)<=56 then 56 else 120
+ while buf_size(tail)<limit decreases limit-buf_size(tail) { buf_push(tail,0) }
+ // Split the bit length before shifting so this also works on 32-bit hosts.
+ for i in 0..8 {
+  let half=if i<4 then data.len>>29 else data.len<<3
+  buf_push(tail,narrow((half>>(24-8*(i%4)))&255))
+ }
+ let end=buf_take_bytes(tail)
+ for i in 0..end.len/64 { sha_block(state,k,w,end[i*64..i*64+64]) }
+ let dst=buffer()
+ let hex="0123456789abcdef"
+ for i in 0..8 {
+  let value=word_get(state,i)
+  for j in 0..8 { buf_push(dst,hex[(value>>(28-j*4))&15]) }
+ }
+ buf_take_bytes(dst)
+}

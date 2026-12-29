@@ -1,0 +1,173 @@
+// A runtime cycle needs decreasing measures. A proof call must instead
+// depend on a completed proof, even when the runtime graph is acyclic.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.unit.{Program,Syntax,arity,at,child}
+
+type Graph = {edges:Words,links:Words}
+
+fn connect(g:Graph,offset target:usize)->Unit = {
+  word_set(g.edges,offset+target,1)
+  word_push(g.links,target)
+}
+
+fn edge(in p:Program,caller:usize,n:Syntax,runtime logical:Graph)->Result[Unit,Fail] = {
+  if n.kind=="proof_call" {
+    if !map_has(p.symbols,n.text) { return Err(Fail) }
+    connect(logical,caller*p.funcs.len,map_get(p.symbols,n.text))
+  } else if n.kind=="call" && arity(n)>0 {
+    let name=child(p,n,0).text
+    if map_has(p.symbols,name) {
+      connect(runtime,caller*p.funcs.len,map_get(p.symbols,name))
+    }
+  }
+  for j in 0..arity(n) { edge(p,caller,child(p,n,j),runtime,logical)? }
+  Ok()
+}
+
+fn discover(seen inserted:Words,i:usize)->Unit = {
+  if word_get(seen,i)==0 {
+    word_set(seen,i,1)
+    word_push(inserted,i)
+  }
+}
+
+fn before(a b:Bytes)->Bool = {
+  for i in 0..a.len {
+    if i>=b.len { return false }
+    if a[i]!=b[i] { return a[i]<b[i] }
+  }
+  a.len<b.len
+}
+
+fn min_name(in p:Program,group:usize)->Bytes = {
+  let mut name=p.funcs[group].symbol
+  for j in group+1..p.funcs.len {
+    if word_get(p.groups,j)==group && before(p.funcs[j].symbol,name) { name=p.funcs[j].symbol }
+  }
+  name
+}
+
+fn add_group(in p:Program,group:usize)->Unit = {
+  let first=word_len(p.order)
+  for i in 0..p.funcs.len {
+    if word_get(p.groups,i)!=group { continue }
+    let mut j=word_len(p.order)
+    word_push(p.order,i)
+    while j>first decreases j {
+      let prev=word_get(p.order,j-1)
+      if !before(p.funcs[i].symbol,p.funcs[prev].symbol) { break }
+      word_set(p.order,j,prev)
+      j=j-1
+    }
+    word_set(p.order,j,i)
+  }
+}
+
+pub fn plan(mut p:Program,wasm:Bool)->Result[Unit,Fail] = {
+  let n=p.funcs.len
+  let runtime=words(n*n)
+  let logical=words(n*n)
+  let seen=words(n)
+  let inserted=words(0)
+  for i in 0..n {
+    let f=p.funcs[i]
+    let calls=Graph(runtime,words(0))
+    let proofs=Graph(logical,words(0))
+    for j in 0..f.pre.len { edge(p,i,p.tree[at(p,f.pre,j)],calls,proofs)? }
+    for j in 0..f.post.len { edge(p,i,p.tree[at(p,f.post,j)],calls,proofs)? }
+    if f.measure!=0 { edge(p,i,p.tree[f.measure],calls,proofs)? }
+    edge(p,i,p.tree[f.body],calls,proofs)?
+    // A forward reference introduces its target before its declaration.
+    discover(seen,inserted,i)
+    for j in 0..word_len(calls.links) { discover(seen,inserted,word_get(calls.links,j)) }
+    for j in 0..word_len(proofs.links) { discover(seen,inserted,word_get(proofs.links,j)) }
+  }
+  let reach=words(n*n)
+  for i in 0..n*n { word_set(reach,i,word_get(runtime,i)) }
+  for k in 0..n {
+    for i in 0..n {
+      if word_get(reach,i*n+k)==0 { continue }
+      for j in 0..n {
+        if word_get(reach,k*n+j)!=0 { word_set(reach,i*n+j,1) }
+      }
+    }
+  }
+  let mut has_cycles=false
+  for i in 0..n {
+    let mut group=i
+    for j in 0..i {
+      if word_get(reach,i*n+j)!=0 && word_get(reach,j*n+i)!=0 {
+        group=j
+        break
+      }
+    }
+    word_push(p.groups,group)
+    let cyclic=word_get(reach,i*n+i)
+    if cyclic==1 { has_cycles=true }
+    if cyclic==1 && p.funcs[i].measure==0 { return Err(Fail) }
+    word_push(p.recursive,cyclic)
+  }
+
+  // Collapse runtime components, then visit ready groups in batches.
+  // Keep runtime edges separate for the WASI frame allowance.
+  let edges=words(n*n)
+  let needed=words(n)
+  for i in 0..n {
+    let a=word_get(p.groups,i)
+    for j in 0..n {
+      let b=word_get(p.groups,j)
+      let proof=word_get(logical,i*n+j)==1
+      let call=word_get(runtime,i*n+j)==1
+      if a==b && proof { return Err(Fail) }
+      if a==b || !(call || proof) { continue }
+      if word_get(edges,a*n+b)==0 { word_set(needed,a,word_get(needed,a)+1) }
+      if call || word_get(edges,a*n+b)==0 {
+        word_set(edges,a*n+b,if call then 2 else 1)
+      }
+    }
+  }
+  let ready=words(0)
+  let depth=words(n)
+  let mut layers=0
+  let placed=words(n)
+  for k in 0..n {
+    let i=if has_cycles then k else word_get(inserted,k)
+    if word_get(p.groups,i)!=i { continue }
+    if word_get(needed,i)==0 { discover(placed,ready,i) }
+    if !has_cycles { continue }
+    // In a cyclic graph each group introduces its dependencies in
+    // lexicographic order of their sorted member lists.
+    let first=word_len(ready)
+    for j in 0..n {
+      let b=word_get(p.groups,j)
+      if word_get(edges,i*n+b)==0 || word_get(needed,b)!=0 || word_get(placed,b)!=0 { continue }
+      let mut pos=word_len(ready)
+      discover(placed,ready,b)
+      while pos>first decreases pos {
+        let prev=word_get(ready,pos-1)
+        if !before(min_name(p,b),min_name(p,prev)) { break }
+        word_set(ready,pos,prev)
+        pos=pos-1
+      }
+      word_set(ready,pos,b)
+    }
+  }
+  for k in 0..n {
+    if k==word_len(ready) { break }
+    let group=word_get(ready,k)
+    add_group(p,group)
+    let level=word_get(depth,group)+word_get(p.recursive,group)
+    if level>layers { layers=level }
+    for i in 0..n {
+      let kind=word_get(edges,i*n+group)
+      if kind==0 { continue }
+      if kind==2 && level>word_get(depth,i) { word_set(depth,i,level) }
+      let left=word_get(needed,i)-1
+      word_set(needed,i,left)
+      if left==0 { word_push(ready,i) }
+    }
+  }
+  if word_len(p.order)!=n { return Err(Fail) }
+  if wasm && layers>0 { p.frames=128/layers }
+  Ok()
+}

@@ -1,0 +1,140 @@
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.terms.{Terms,bound,guarded,limits,modulus,num,select_value,two,unary}
+use tools.native_kernel.unit.{Program,Syntax,arity,child,integer,literal}
+
+pub fn digits(s:Bytes)->Result[Bytes,Fail] = {
+  if s.len==0 { return Err(Fail) }
+  let mut first=0
+  for i in 0..s.len {
+    if s[i]<48 || s[i]>57 { return Err(Fail) }
+    if s[i]==48 && first==i && i+1<s.len { first=i+1 }
+  }
+  let data=s[first..s.len]
+  if data.len>20 { return Err(Fail) }
+  if data.len==20 {
+    let max="18446744073709551615"
+    for j in 0..20 {
+      if data[j]>max[j] { return Err(Fail) }
+      if data[j]<max[j] { break }
+    }
+  }
+  Ok(data)
+}
+
+// In the certificate representation a numeral on the right of a
+// nonliteral uses the reflected comparison. Machine checks use the
+// expression on the left and a plain constant on the right.
+pub fn compare(mut t:Terms,op:Bytes,a b:usize)->Result[usize,Fail] = {
+  let mut key=if op=="==" then "=" else op
+  if op!="==" && op!="!=" && op!="<" && op!=">" && op!="<=" && op!=">=" { return Err(Fail) }
+  if t.nodes[a].op!="int" && t.nodes[b].op=="int" {
+    if op=="<" then { key=">" }
+    else if op==">" then { key="<" }
+    else if op=="<=" then { key=">=" }
+    else if op==">=" then { key="<=" }
+    else ()
+    return Ok(two(mut t,key,b,a))
+  }
+  Ok(two(mut t,key,a,b))
+}
+
+pub fn check_range(mut t:Terms,site value guard:usize,ty:Bytes,bits:usize)->Result[Unit,Fail] = {
+  if !integer(ty) || t.nodes[value].boolean { return Err(Fail) }
+  if guard!=0 {
+    let fits=limits(mut t,value,ty,bits)
+    let fact=guarded(mut t,site,guard,fits)?
+  }
+  Ok()
+}
+
+fn quotient(mut t:Terms,a b:usize,known:Bool)->usize = {
+  if !known { return two(mut t,"quot",a,b) }
+  let raw=t.nodes[b].atom
+  let negative=raw[0]==45
+  let magnitude=if negative then num(mut t,raw[1..raw.len]) else b
+  let zero=num(mut t,"0")
+  let test=two(mut t,"<",a,zero)
+  let neg=unary(mut t,"neg",a)
+  let absolute=two(mut t,"div",neg,magnitude)
+  let yes=unary(mut t,"neg",absolute)
+  let no=two(mut t,"div",a,magnitude)
+  let q=select_value(mut t,test,yes,no)
+  if negative then unary(mut t,"neg",q) else q
+}
+
+pub fn divide(in p:Program,mut t:Terms,n:Syntax,op:Bytes,a b guard:usize,machine:Bool)->Result[usize,Fail] = {
+  let denom=child(p,n,arity(n)-1)
+  let known=literal(p,denom)
+  let floor=!machine && (op=="/" || op=="%")
+  if known {
+    let raw=t.nodes[b].atom
+    if t.nodes[b].op!="int" || raw=="" || raw=="0" || (floor && raw[0]==45) { return Err(Fail) }
+  } else if guard!=0 {
+    let zero=num(mut t,"0")
+    let nonzero=two(mut t,"!=",b,zero)
+    let check=guarded(mut t,denom.start,guard,nonzero)?
+    if floor {
+      let positive=two(mut t,">",b,zero)
+      let sign=guarded(mut t,denom.start,guard,positive)?
+    }
+  }
+  let ty=n.ty
+  if floor || (machine && ty.len>0 && ty[0]==117) {
+    return Ok(two(mut t,if op=="/" then "div" else "mod",a,b))
+  }
+  let q=quotient(mut t,a,b,known)
+  if op=="/" || op=="trunc_div" { return Ok(q) }
+  if machine && (!known || t.nodes[b].atom=="-1") {
+    // MIN % -1 also traps: the quotient must be representable.
+    let lo=num(mut t,bound(n.ty,p.bits,false))
+    let minus_one=num(mut t,"-1")
+    let left=two(mut t,"!=",a,lo)
+    let right=two(mut t,"!=",b,minus_one)
+    let safe=two(mut t,"or",left,right)
+    let check=guarded(mut t,n.start,guard,safe)?
+  }
+  let product=two(mut t,"*",q,b)
+  Ok(two(mut t,"-",a,product))
+}
+
+fn explicit(in p:Program,mut t:Terms,n:Syntax,policy:u8,value:usize)->Result[usize,Fail] = {
+  let ty=child(p,n,0).ty
+  if !integer(ty) || ty!=child(p,n,2).ty { return Err(Fail) }
+  if policy==63 {
+    if !map_has(p.overflow,n.ty) { return Err(Fail) }
+    let ok=limits(mut t,value,ty,p.bits)
+    return Ok(two(mut t,"result",ok,value))
+  }
+  if ty!=n.ty { return Err(Fail) }
+  let lo=num(mut t,bound(ty,p.bits,false))
+  if policy==37 {
+    let shifted=two(mut t,"-",value,lo)
+    let size=num(mut t,modulus(ty,p.bits))
+    let wrapped=two(mut t,"mod",shifted,size)
+    return Ok(two(mut t,"+",lo,wrapped))
+  }
+  if policy!=124 { return Err(Fail) }
+  let hi=num(mut t,bound(ty,p.bits,true))
+  let low=two(mut t,"<",value,lo)
+  let high=two(mut t,">",value,hi)
+  let capped=select_value(mut t,high,hi,value)
+  Ok(select_value(mut t,low,lo,capped))
+}
+
+pub fn arithmetic(in p:Program,mut t:Terms,n:Syntax,op:Bytes,a b guard:usize,machine:Bool)->Result[usize,Fail] = {
+  let mut value=0
+  if op=="/" || op=="%" {
+    value=divide(p,mut t,n,op,a,b,guard,machine)?
+  } else {
+    if op.len==0 || op.len>2 { return Err(Fail) }
+    let key=op[0..1]
+    if key!="+" && key!="-" && key!="*" { return Err(Fail) }
+    value=two(mut t,key,a,b)
+    if op.len==2 {
+      if !machine { return Err(Fail) }
+      return explicit(p,mut t,n,op[1],value)
+    }
+  }
+  if machine { check_range(mut t,n.start,value,guard,n.ty,p.bits)? }
+  Ok(value)
+}

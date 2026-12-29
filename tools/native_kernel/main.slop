@@ -14,11 +14,14 @@
 //   slop-verify --cert CERT.proof --questions Q.json [--shared-budget N]
 //     Validates CERT.proof strictly (<= 8 MiB, schema, unit, question hashes)
 //     and checks every question against Q.json under a shared work budget.
+//
+//   slop-verify [--target native|wasm32-wasi] (--encode-unit UNIT | --verify-unit UNIT CERT)
 
 use std.inspect.{InspectError,ReadError,read_regular}
 use std.option.{Option}
 use tools.native_kernel.bigint.{big_pool,big_pool_copy}
 use tools.native_kernel.cert.{decide_question_obj,default_cert_work,default_question_work,max_cert_size,validate_certificate_doc,verify_cert_against_questions}
+use tools.native_kernel.encode.{Encoded,encode_unit}
 use tools.native_kernel.json.{JVal,obj_get,parse_json}
 
 fn read_stdin_bounded(limit:usize)->Result[Bytes,Bytes] = {
@@ -145,6 +148,67 @@ fn verify_loaded_pair(cert_data q_data:Bytes,budget_init:i64)->Result[usize,Byte
   verify_cert_against_questions(cert_doc,q_doc,shared_bp,mut budget)
 }
 
+fn load_unit(path target:Bytes,max_size:usize)->Result[Encoded,Bytes] = {
+  let data=read_input(path,if max_size<67108864 then max_size else 67108864,false)?
+  let mut bp=big_pool()
+  let doc=parse_json(data,mut bp)?
+  match encode_unit(doc,bp,target) {
+    Ok(unit) => Ok(unit),
+    Err(e) => Err("unsupported_native_encode")
+  }
+}
+
+fn verify_unit(encoded:Encoded,cert_path:Bytes,budget_init:i64)->Result[usize,Bytes] = {
+  let data=read_input(cert_path,max_cert_size(),true)?
+  let mut bp=big_pool()
+  let cert=parse_json(data,mut bp)?
+  let info=validate_certificate_doc(cert)?
+  if info.questions.len!=word_len(encoded.kinds) {
+    return Err("the certificate includes missing or unused questions")
+  }
+  // The kernel decides satisfiability. The encoder determines which
+  // answer establishes the source claim, independently of the evidence.
+  for i in 0..info.questions.len {
+    let row=cert.items[info.questions.start+i]
+    let kind=word_get(encoded.kinds,i)
+    let witness=match obj_get(cert,row,"witness") { Some(id) => true, None => false }
+    if (kind==0 && witness) || (kind==1 && !witness) { return Err("invalid evidence for question") }
+  }
+  let questions=parse_json(encoded.questions,mut bp)?
+  let mut budget=budget_init
+  verify_cert_against_questions(cert,questions,bp,mut budget)
+}
+
+fn unit_usage()->usize = {
+  err_line("usage: slop-verify [--target native|wasm32-wasi] (--encode-unit UNIT | --verify-unit UNIT CERT)")
+  2
+}
+
+fn run_unit(path target cert_path:Bytes,budget:i64,max_size:usize)->usize = {
+  let encoded=match load_unit(path,target,max_size) {
+    Ok(value) => value,
+    Err(msg) => {
+      err_line(msg)
+      return 2
+    }
+  }
+  if cert_path=="" {
+    print_line(encoded.questions)
+    return 0
+  }
+  match verify_unit(encoded,cert_path,budget) {
+    Ok(count) => {
+      write_num(count)
+      print_line(" accepted, 0 rejected")
+      0
+    },
+    Err(msg) => {
+      err_line(msg)
+      1
+    }
+  }
+}
+
 fn run_cert_pair(cert_path q_path:Bytes,budget_init:i64)->usize = {
   let cert_data=match read_input(cert_path,max_cert_size(),true) {
     Ok(d) => d,
@@ -244,6 +308,9 @@ fn main()->usize = {
   let mut parse_cert_path=""
   let mut cert_path=""
   let mut questions_path=""
+  let mut unit_path=""
+  let mut unit_cert=""
+  let mut target=""
   let mut budget:i64=default_question_work()
   let mut has_budget=false
   let mut use_shared=false
@@ -252,7 +319,21 @@ fn main()->usize = {
   while i<argc() decreases argc()-i {
     let flag=arg(i)
     i=i+1
-    if flag=="--parse-cert" {
+    if flag=="--encode-unit" || flag=="--verify-unit" {
+      if unit_path!="" || i>=argc() || arg(i)=="" { return unit_usage() }
+      unit_path=arg(i)
+      i=i+1
+      if flag=="--verify-unit" {
+        if i>=argc() || arg(i)=="" { return unit_usage() }
+        unit_cert=arg(i)
+        i=i+1
+      }
+    } else if flag=="--target" {
+      if target!="" || i>=argc() { return unit_usage() }
+      target=arg(i)
+      if target!="native" && target!="wasm32-wasi" { return unit_usage() }
+      i=i+1
+    } else if flag=="--parse-cert" {
       if i>=argc() {
         err_line("expected file after --parse-cert")
         return 2
@@ -322,6 +403,12 @@ fn main()->usize = {
     } else {
       files.push(flag)
     }
+  }
+  if unit_path!="" || target!="" {
+    if unit_path=="" || files.len!=0 || parse_cert_path!="" || cert_path!="" ||
+       questions_path!="" || (unit_path=="-" && unit_cert=="-") { return unit_usage() }
+    let b=if has_budget then budget else default_cert_work()
+    return run_unit(unit_path,if target=="" then "native" else target,unit_cert,b,max_size)
   }
   if parse_cert_path!="" {
     return run_parse_cert(parse_cert_path)

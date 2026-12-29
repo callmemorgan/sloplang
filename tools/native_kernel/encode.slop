@@ -1,0 +1,477 @@
+// Symbolic evaluation of scalar proof units. A machine path includes
+// enclosing guards. The live condition separately tracks early returns.
+// A zero logical path substitutes a clause already checked for totality.
+use tools.native_kernel.arithmetic.{arithmetic,check_range,compare,digits,divide}
+use tools.native_kernel.bigint.{BigPool,Fail}
+use tools.native_kernel.json.{JsonDoc}
+use tools.native_kernel.order.{plan}
+use tools.native_kernel.terms.{Terms,ask,bound,conjunction,fresh,guarded,num,prove_goal,scalar,select_value,terms,truth,two,unary}
+use tools.native_kernel.unit.{Function,Program,Syntax,arity,at,child,integer,read_unit}
+
+type Scope = {env:WordMap,old:WordMap,path:usize,machine:Bool}
+type Check = {
+  t:Terms,index:usize,live:usize,returns:Words,rank:usize,
+  depth:usize,steps:usize
+}
+
+fn copy_env(env:WordMap)->WordMap = {
+  let local=word_map()
+  for i in 0..map_len(env) {
+    let key=map_key(env,i)
+    map_put(local,key,map_get(env,key))
+  }
+  local
+}
+
+fn join_env(mut t:Terms,env yes no:WordMap,test:usize)->Unit = {
+  for i in 0..map_len(env) {
+    let key=map_key(env,i)
+    let a=map_get(yes,key)
+    let b=map_get(no,key)
+    if a!=b { map_put(env,key,select_value(mut t,test,a,b)) }
+  }
+}
+
+fn active(mut c:Check,s:Scope)->usize = {
+  if !s.machine || c.live==1 { return s.path }
+  let live=c.live
+  two(mut c.t,"and",s.path,live)
+}
+
+fn under(mut t:Terms,s:Scope,test:usize)->Scope = {
+  let path=if s.path==0 then 0 else two(mut t,"and",s.path,test)
+  Scope(if s.machine then copy_env(s.env) else s.env,s.old,path,s.machine)
+}
+
+fn guarded_value(in p:Program,mut c:Check,n:Syntax,s:Scope,test:usize)->Result[usize,Fail] = {
+  let local=under(mut c.t,s,test)
+  let v=value(p,mut c,n,local)?
+  if s.machine { join_env(mut c.t,s.env,local.env,s.env,test) }
+  Ok(v)
+}
+
+fn clause(in p:Program,mut c:Check,n:Syntax,env old:WordMap,guard:usize)->Result[usize,Fail] = {
+  let v=value(p,mut c,child(p,n,0),Scope(env,old,guard,false))?
+  if !c.t.nodes[v].boolean { return Err(Fail) }
+  Ok(v)
+}
+
+fn measure(in p:Program,mut c:Check,f:Function,env:WordMap,guard:usize)->Result[usize,Fail] = {
+  let n=p.tree[f.measure]
+  let rank=value(p,mut c,child(p,n,0),Scope(env,word_map(),guard,false))?
+  if !scalar(c.t,rank) || c.t.nodes[rank].boolean { return Err(Fail) }
+  Ok(rank)
+}
+
+fn induction(in p:Program,mut c:Check,index site:usize,env:WordMap,path:usize)->Result[Unit,Fail] = {
+  if word_get(p.recursive,index)==0 { return Ok() }
+  let rank=measure(p,mut c,p.funcs[index],env,0)?
+  if word_get(p.groups,index)==word_get(p.groups,c.index) {
+    let zero=num(mut c.t,"0")
+    let nonnegative=two(mut c.t,">=",rank,zero)
+    let smaller=two(mut c.t,"<",rank,c.rank)
+    let descent=two(mut c.t,"and",nonnegative,smaller)
+    let fact=guarded(mut c.t,site,path,descent)?
+  } else if p.frames!=0 {
+    let limit=num(mut c.t,number_text(p.frames))
+    let safe=two(mut c.t,"<",rank,limit)
+    let fact=guarded(mut c.t,site,path,safe)?
+  }
+  Ok()
+}
+
+fn mentions_out(in p:Program,n:Syntax)->Bool = {
+  if n.kind=="NAME" && n.text=="out" { return true }
+  for i in 0..arity(n) {
+    if mentions_out(p,child(p,n,i)) { return true }
+  }
+  false
+}
+
+fn equation(in p:Program,f:Function)->Result[Syntax,Fail] = {
+  for i in 0..f.post.len {
+    let term=child(p,p.tree[at(p,f.post,i)],0)
+    if term.kind!="compare" || arity(term)!=3 || child(p,term,1).text!="==" { continue }
+    for j in 0..2 {
+      let side=child(p,term,j*2)
+      let other=child(p,term,2-j*2)
+      if side.kind=="variable" && arity(side)==1 && child(p,side,0).text=="out" &&
+         !mentions_out(p,other) { return Ok(other) }
+    }
+  }
+  Err(Fail)
+}
+
+// Runtime calls use a fresh result constrained by every proved promise.
+// Proof calls substitute an equation after proving the arguments fit.
+fn invoke(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool)->Result[usize,Fail] = {
+  let f=p.funcs[index]
+  if f.symbol=="main" || arity(n)!=f.count+1 || (lemma && (f.result!="Unit" || f.post.len==0)) {
+    return Err(Fail)
+  }
+  let args=word_map()
+  for i in 0..f.count {
+    let param=p.params[f.first+i]
+    let arg=child(p,n,i+1)
+    let v=value(p,mut c,arg,s)?
+    if !scalar(c.t,v) || c.t.nodes[v].boolean!=(param.ty=="Bool") { return Err(Fail) }
+    if !s.machine && s.path!=0 && param.ty!="Bool" {
+      check_range(mut c.t,arg.start,v,s.path,param.ty,p.bits)?
+    }
+    map_put(args,param.name,v)
+  }
+  let path=active(mut c,s)
+  if path!=0 {
+    for i in 0..f.pre.len {
+      let cond=clause(p,mut c,p.tree[at(p,f.pre,i)],args,word_map(),0)?
+      let fact=guarded(mut c.t,n.start,path,cond)?
+    }
+  }
+  if s.machine {
+    induction(p,mut c,index,n.start,args,path)?
+  } else if !lemma {
+    let expr=equation(p,f)?
+    return value(p,mut c,expr,Scope(args,args,0,false))
+  }
+  let after=copy_env(args)
+  let mut v=0
+  if f.result!="Unit" {
+    v=fresh(mut c.t,f.result,p.bits)
+    map_put(after,"out",v)
+  }
+  for i in 0..f.post.len {
+    let claim=clause(p,mut c,p.tree[at(p,f.post,i)],after,args,0)?
+    let promise=two(mut c.t,"=>",path,claim)
+    word_push(c.t.facts,promise)
+  }
+  Ok(v)
+}
+
+fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
+  if arity(n)==0 || child(p,n,0).kind!="NAME" { return Err(Fail) }
+  let name=child(p,n,0).text
+  if n.kind=="proof_call" {
+    if s.machine || !map_has(p.symbols,n.text) { return Err(Fail) }
+    return invoke(p,mut c,n,s,map_get(p.symbols,n.text),false)
+  }
+  if s.machine && map_has(p.symbols,name) {
+    return invoke(p,mut c,n,s,map_get(p.symbols,name),false)
+  }
+  if s.machine && name=="usize_max" && arity(n)==1 {
+    return Ok(num(mut c.t,bound("usize",p.bits,true)))
+  }
+  if arity(n)==2 && (integer(name) || name=="widen" || (name=="narrow" && s.machine)) {
+    let v=value(p,mut c,child(p,n,1),s)?
+    let guard=active(mut c,s)
+    if name!="widen" {
+      check_range(mut c.t,n.start,v,guard,if name=="narrow" then "u8" else name,p.bits)?
+    } else if !scalar(c.t,v) || c.t.nodes[v].boolean { return Err(Fail) }
+    return Ok(v)
+  }
+  if !s.machine && name=="old" && arity(n)==2 {
+    let place=child(p,n,1)
+    if place.kind!="variable" { return Err(Fail) }
+    return value(p,mut c,place,Scope(s.old,word_map(),s.path,false))
+  }
+  if !s.machine && (name=="trunc_div" || name=="trunc_rem") && arity(n)==3 {
+    let a=value(p,mut c,child(p,n,1),s)?
+    let b=value(p,mut c,child(p,n,2),s)?
+    return divide(p,mut c.t,n,name,a,b,s.path,false)
+  }
+  if s.machine && name=="assert" && arity(n)==3 {
+    let msg=child(p,n,2)
+    if msg.kind!="string" || arity(msg)!=1 || child(p,msg,0).kind!="STRING" { return Err(Fail) }
+    let v=value(p,mut c,child(p,n,1),s)?
+    let guard=active(mut c,s)
+    let fact=guarded(mut c.t,n.start,guard,v)?
+    word_push(c.t.facts,fact)
+    return Ok(0)
+  }
+  Err(Fail)
+}
+
+fn match_result(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fail] = {
+  if !s.machine || arity(n)!=3 { return Err(Fail) }
+  let v=value(p,mut c,child(p,n,0),s)?
+  let result=c.t.nodes[v]
+  if result.op!="result" { return Err(Fail) }
+  let success=word_get(c.t.args,result.first)
+  let payload=word_get(c.t.args,result.first+1)
+  let failure=unary(mut c.t,"not",success)
+  let first=child(p,n,1).text
+  if first!="Ok" && first!="Err" { return Err(Fail) }
+  let test=if first=="Ok" then success else failure
+  let yes=under(mut c.t,s,test)
+  let no=under(mut c.t,s,if first=="Ok" then failure else success)
+  let values=words(0)
+  for i in 0..2 {
+    let local=if i==0 then yes else no
+    let arm=child(p,n,i+1)
+    let ok=(i==0)==(first=="Ok")
+    if arm.kind!="arm" || arity(arm)!=3 || arm.text!=(if ok then "Ok" else "Err") ||
+       child(p,arm,0).text!=arm.text || child(p,arm,1).kind!="NAME" { return Err(Fail) }
+    let name=child(p,arm,1).text
+    if map_has(s.env,name) { return Err(Fail) }
+    map_put(local.env,name,if ok then payload else 0)
+    let mut item=body(p,mut c,child(p,arm,2),local,returns)?
+    if returns && item==0 {
+      let ty=if n.ty=="" then c.t.owner.result else n.ty
+      if !integer(ty) && ty!="Bool" { return Err(Fail) }
+      item=fresh(mut c.t,ty,p.bits)
+    }
+    word_push(values,item)
+  }
+  join_env(mut c.t,s.env,yes.env,no.env,test)
+  if !returns { return Ok(0) }
+  Ok(select_value(mut c.t,test,word_get(values,0),word_get(values,1)))
+}
+
+fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
+  let k=n.kind
+  let count=arity(n)
+  if k=="yes" || k=="no" {
+    if count!=0 { return Err(Fail) }
+    return Ok(truth(mut c.t,k=="yes"))
+  }
+  if count==0 { return Err(Fail) }
+  let head=child(p,n,0)
+  if k=="number" && count==1 && head.kind=="NUMBER" {
+    return Ok(num(mut c.t,digits(head.text)?))
+  }
+  if k=="variable" && count==1 && head.kind=="NAME" && map_has(s.env,head.text) {
+    let v=map_get(s.env,head.text)
+    if v==0 { return Err(Fail) }
+    return Ok(v)
+  }
+  if k=="field" && count==2 && !s.machine && integer(head.text) && !map_has(s.env,head.text) {
+    let member=child(p,n,1)
+    if head.kind!="NAME" || member.kind!="NAME" { return Err(Fail) }
+    let key=member.text
+    if key!="min" && key!="max" { return Err(Fail) }
+    return Ok(num(mut c.t,bound(head.text,p.bits,key=="max")))
+  }
+  if k=="minus" && count==1 {
+    let x=value(p,mut c,head,s)?
+    if head.kind=="number" {
+      let digits=c.t.nodes[x].atom
+      return Ok(num(mut c.t,if digits=="0" then digits else join_bytes("-",digits)))
+    }
+    let v=unary(mut c.t,"neg",x)
+    if s.machine {
+      let guard=active(mut c,s)
+      check_range(mut c.t,n.start,v,guard,n.ty,p.bits)?
+    }
+    return Ok(v)
+  }
+  if k=="negate" && count==1 {
+    let x=value(p,mut c,head,s)?
+    return Ok(unary(mut c.t,"not",x))
+  }
+  if k=="call" || k=="proof_call" { return call(p,mut c,n,s) }
+  if k=="match" { return match_result(p,mut c,n,s,true) }
+  if k=="branch" && count==3 {
+    let test=value(p,mut c,head,s)?
+    let yes=guarded_value(p,mut c,child(p,n,1),s,test)?
+    let opposite=unary(mut c.t,"not",test)
+    let no=guarded_value(p,mut c,child(p,n,2),s,opposite)?
+    return Ok(select_value(mut c.t,test,yes,no))
+  }
+  if ((k=="both" || k=="either") && count==2) ||
+     (k=="binary" && count==3 && child(p,n,1).text=="==>" && !s.machine) {
+    let left=value(p,mut c,head,s)?
+    let test=if k=="either" then unary(mut c.t,"not",left) else left
+    let right=guarded_value(p,mut c,child(p,n,count-1),s,test)?
+    let op=if k=="both" then "and" else if k=="either" then "or" else "=>"
+    return Ok(two(mut c.t,op,left,right))
+  }
+  if k=="compare" && count>=3 && count%2==1 {
+    let mut left=value(p,mut c,head,s)?
+    let facts=words(0)
+    for i in 0..count/2 {
+      let op=child(p,n,2*i+1)
+      if op.kind!="CMP" { return Err(Fail) }
+      let right=value(p,mut c,child(p,n,2*i+2),s)?
+      word_push(facts,compare(mut c.t,op.text,left,right)?)
+      left=right
+    }
+    return Ok(conjunction(mut c.t,facts))
+  }
+  if ((k=="add" || k=="sub") && count==2) || (k=="binary" && count==3 && child(p,n,1).kind=="OP") {
+    let op=if k=="add" then "+" else if k=="sub" then "-" else child(p,n,1).text
+    let a=value(p,mut c,head,s)?
+    let b=value(p,mut c,child(p,n,count-1),s)?
+    let guard=active(mut c,s)
+    return arithmetic(p,mut c.t,n,op,a,b,guard,s.machine)
+  }
+  Err(Fail)
+}
+
+fn value(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
+  if c.depth>=128 || c.steps>=65536 || c.t.invalid || c.t.serial>4096 { return Err(Fail) }
+  c.depth=c.depth+1
+  c.steps=c.steps+1
+  let v=evaluate(p,mut c,n,s)?
+  c.depth=c.depth-1
+  if c.t.invalid { return Err(Fail) }
+  Ok(v)
+}
+
+fn body(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fail] = {
+  let k=n.kind
+  let count=arity(n)
+  if k=="block" {
+    if returns && count==0 { return Err(Fail) }
+    let local=Scope(copy_env(s.env),s.old,s.path,true)
+    let mut v=0
+    for i in 0..count {
+      v=body(p,mut c,child(p,n,i),local,returns && i+1==count)?
+    }
+    for i in 0..map_len(s.env) {
+      let name=map_key(s.env,i)
+      map_put(s.env,name,map_get(local.env,name))
+    }
+    return Ok(v)
+  }
+  if k=="return" && count==1 {
+    let want=c.t.owner.result!="Unit"
+    let v=body(p,mut c,child(p,n,0),s,want)?
+    if want && !scalar(c.t,v) { return Err(Fail) }
+    let taken=active(mut c,s)
+    word_push(c.returns,taken)
+    word_push(c.returns,v)
+    let not_taken=unary(mut c.t,"not",taken)
+    c.live=two(mut c.t,"and",c.live,not_taken)
+    return Ok(0)
+  }
+  if returns { return value(p,mut c,n,s) }
+  if k=="unit" && count==0 { return Ok(0) }
+  if k=="match" { return match_result(p,mut c,n,s,false) }
+  if k=="call" {
+    let v=call(p,mut c,n,s)?
+    return Ok(0)
+  }
+  if k=="branch" && (count==2 || count==3) {
+    let test=value(p,mut c,child(p,n,0),s)?
+    let yes=under(mut c.t,s,test)
+    let opposite=unary(mut c.t,"not",test)
+    let no=under(mut c.t,s,opposite)
+    let a=body(p,mut c,child(p,n,1),yes,false)?
+    if count==3 { let b=body(p,mut c,child(p,n,2),no,false)? }
+    join_env(mut c.t,s.env,yes.env,no.env,test)
+    return Ok(0)
+  }
+  if k=="prove" && count==1 {
+    let guard=active(mut c,s)
+    let claim=child(p,n,0)
+    if claim.kind=="proof_call" && map_has(p.symbols,claim.text) {
+      let index=map_get(p.symbols,claim.text)
+      if p.funcs[index].result=="Unit" {
+        return invoke(p,mut c,claim,Scope(s.env,s.old,guard,false),index,true)
+      }
+    }
+    let v=clause(p,mut c,n,s.env,s.old,guard)?
+    let fact=guarded(mut c.t,n.start,guard,v)?
+    word_push(c.t.facts,fact)
+    return Ok(0)
+  }
+  if ((k=="bind" || k=="mutable" || k=="assign" || k=="ghost") && count==2) ||
+     ((k=="typed_bind" || k=="typed_mutable") && count==3) {
+    let name=child(p,n,0)
+    if count==3 && child(p,n,1).kind!="NAME" { return Err(Fail) }
+    if name.kind!="NAME" || map_has(s.env,name.text)!=(k=="assign") { return Err(Fail) }
+    let scope=if k=="ghost" then Scope(s.env,s.old,active(mut c,s),false) else s
+    let v=value(p,mut c,child(p,n,count-1),scope)?
+    if v==0 { return Err(Fail) }
+    map_put(s.env,name.text,v)
+    return Ok(0)
+  }
+  Err(Fail)
+}
+
+fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,Fail] = {
+  let f=p.funcs[index]
+  let initial=word_map()
+  let mut c=Check(terms(f,p.checker,dst,kinds),index,1,words(0),0,0,0)
+  for i in 0..f.count {
+    let param=p.params[f.first+i]
+    map_put(initial,param.name,fresh(mut c.t,param.ty,p.bits))
+  }
+  for i in 0..f.pre.len {
+    let v=clause(p,mut c,p.tree[at(p,f.pre,i)],initial,word_map(),1)?
+    word_push(c.t.facts,v)
+  }
+  ask(mut c.t,f.start,1,1)?
+  if f.measure!=0 {
+    let rank=measure(p,mut c,f,initial,1)?
+    c.rank=rank
+    let zero=num(mut c.t,"0")
+    let ok=two(mut c.t,">=",rank,zero)
+    let site=p.tree[f.measure].start
+    prove_goal(mut c.t,site,ok)?
+    if p.frames!=0 && f.exported && word_get(p.recursive,index)!=0 {
+      let limit=num(mut c.t,number_text(p.frames))
+      let safe=two(mut c.t,"<",rank,limit)
+      let fact=guarded(mut c.t,site,1,safe)?
+    }
+  }
+
+  let possible=copy_env(initial)
+  let want=f.result!="Unit"
+  let fallback=if want then fresh(mut c.t,f.result,p.bits) else 0
+  if want { map_put(possible,"out",fallback) }
+  let promises=words(0)
+  for i in 0..f.post.len {
+    let promise=clause(p,mut c,p.tree[at(p,f.post,i)],possible,initial,1)?
+    word_push(promises,promise)
+  }
+  if f.post.len!=0 && (want || f.symbol=="main") {
+    let contract=conjunction(mut c.t,promises)
+    let violation=unary(mut c.t,"not",contract)
+    let required=f.exported && want
+    ask(mut c.t,p.tree[at(p,f.post,0)].start,violation,if required then 1 else 2)?
+  }
+
+  let scope=Scope(copy_env(initial),initial,1,true)
+  let mut result=body(p,mut c,p.tree[f.body],scope,want)?
+  let after=copy_env(initial)
+  if want {
+    if result==0 {
+      if word_len(c.returns)==0 { return Err(Fail) }
+      result=fallback
+    }
+    for i in 0..word_len(c.returns)/2 {
+      result=select_value(mut c.t,word_get(c.returns,2*i),word_get(c.returns,2*i+1),result)
+    }
+    if !scalar(c.t,result) || c.t.nodes[result].boolean!=(f.result=="Bool") { return Err(Fail) }
+    map_put(after,"out",result)
+  }
+  for i in 0..f.post.len {
+    let n=p.tree[at(p,f.post,i)]
+    let promise=clause(p,mut c,n,after,initial,0)?
+    prove_goal(mut c.t,n.start,promise)?
+  }
+  if c.t.invalid || c.t.serial>4096 { return Err(Fail) }
+  Ok()
+}
+
+pub type Encoded = {questions:Bytes,kinds:Words}
+
+pub fn encode_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Encoded,Fail] = {
+  let mut p=read_unit(d,bp,target)?
+  plan(mut p,target=="wasm32-wasi")?
+  let dst=buffer()
+  let kinds=words(0)
+  buf_append(dst,"{\"unit\":")
+  buf_append(dst,p.descriptor)
+  buf_append(dst,",\"questions\":[")
+  for i in 0..word_len(p.order) {
+    let mut ok=false
+    scratch {
+      ok=match check_function(p,word_get(p.order,i),dst,kinds) { Ok() => true, Err(e) => false }
+    }
+    if !ok { return Err(Fail) }
+  }
+  if word_len(kinds)==0 { return Err(Fail) }
+  buf_append(dst,"]}")
+  Ok(Encoded(buf_take_bytes(dst),kinds))
+}

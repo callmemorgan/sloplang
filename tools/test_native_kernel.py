@@ -25,6 +25,7 @@ from lab import (
     integer_kernel as kernel,
     integer_search,
     local_ranges,
+    native_kernel,
     product_kernel,
     range_kernel,
     replay_terms as rt,
@@ -669,6 +670,256 @@ class KernelRulesMutationParityTests(NativeKernelBase):
         self.assert_parity(cases, label="kernel-mutations")
 
 
+class ScalarEncoderTests(NativeKernelBase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.source = self.work / "main.slop"
+        self.cert = self.work / "unit.proof"
+        self.questions = self.work / "questions.json"
+
+    def native(self, *args, data=b"", code=0):
+        run = subprocess.run([self._binary, *args], input=data, capture_output=True, timeout=30,
+                             env=dict(os.environ, PATH=""))
+        self.assertEqual(run.returncode, code, (args, run.stderr[:512], run.stdout[:128]))
+        if code:
+            self.assertEqual(run.stdout, b"")
+        return run
+
+    def export(self, source, target="native"):
+        self.source.write_text(source)
+        cmd = verified.command_for(SLOPC, ROOT, self.source, target=target)
+        return cmd, subprocess.check_output([*cmd, "--proof-unit"], timeout=30)
+
+    def compare(self, command, tree, evidence, target, *, library=False):
+        verified.prove_unit(command, library=library, evidence=evidence)
+        self.cert.write_bytes(evidence.original or evidence.serialize())
+        args = ["--target", target]
+        got = json.loads(self.native(*args, "--encode-unit", "-", data=tree).stdout)
+        self.assertEqual(got["unit"], evidence.document["unit"])
+        self.assertEqual(certificates.packed(got["questions"]), certificates.packed(evidence.asked))
+        result = self.native(*args, "--verify-unit", "-", self.cert, data=tree)
+        self.assertEqual(result.stdout, f"{len(evidence.asked)} accepted, 0 rejected\n".encode())
+        return [{**question, **answer} for question, answer in
+                zip(got["questions"], evidence.questions, strict=True)]
+
+    def check_lean(self, rows):
+        # The standalone checker is built by check-kernel-proof, optional on developer machines.
+        if check_kernel_proof.CHECKER.is_file():
+            self.questions.write_bytes(certificates.packed({"questions": rows}))
+            self.assertEqual(check_kernel_proof.ask([self.questions]), [["accept"] * len(rows)])
+
+    def test_saved_scalar_units(self):
+        proofs, sources = replay_proofs.find(ROOT)
+        bits = replay_proofs.word_size(SLOPC)
+        checked, rows = set(), []
+        for proof in proofs:
+            source, target, width, library = replay_proofs.locate(proof, sources)
+            compiler = SLOPC
+            if target == "native" and width != bits:
+                compiler = shared_slopc32() if width == 32 else None
+            if compiler is None:
+                continue
+            with self.subTest(proof=proof.name):
+                cmd = verified.command_for(compiler, ROOT, source.absolute(), target=target,
+                                           subject=library or "main")
+                tree = subprocess.run([*cmd, "--proof-library" if library else "--proof-unit"],
+                                      capture_output=True, timeout=30)
+                self.assertEqual(tree.returncode, 0, tree.stderr)
+                run = subprocess.run([self._binary, "--target", target, "--encode-unit", "-"],
+                                     capture_output=True, input=tree.stdout, timeout=30)
+                if run.returncode:
+                    self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                     (2, b"", b"unsupported_native_encode\n"))
+                    continue
+                evidence = native_kernel.Questions(proof.read_bytes())
+                rows += self.compare(cmd, tree.stdout, evidence, target, library=library is not None)
+                checked.add(proof.name)
+        # Pin coverage so an encoder that starts declining a supported unit fails CI.
+        expected = {"increment.proof", "positions.proof", "bounds-64.proof"}
+        expected.update(f"{name}-{target}.proof" for target in ("native", "wasm")
+                        for name in ("area", "divide_or", "midpoint", "reserve", "retries", "scale", "weeks"))
+        if bits == 32:
+            expected = {name for name in expected if name.endswith("-wasm.proof")}
+        self.assertFalse(expected - checked, expected - checked)
+        self.check_lean(rows)
+
+    def test_seeded_programs(self):
+        rng = random.Random(102742)
+        rows = []
+        for width in ("8", "16", "32", "64", "size"):
+            for sign in ("i", "u"):
+                ty = sign + width
+                for op in ("/", "%"):
+                    a, b = rng.sample(range(1, 10), 2)
+                    guard = rng.choice([f"flag && x<{a}", f"flag || x>{b}", "!flag", "x%2==0"])
+                    limit = rng.randrange(10, 50)
+                    trunc = "trunc_div" if op == "/" else "trunc_rem"
+                    quotient = f"{trunc}(x,d)" if sign == "i" else f"x{op}d"
+                    source = f"""fn main()->usize !{{}} ensures out==0 =
+  if divide(0,1)==0 then 0 else 1
+pub fn increase(x:{ty},flag:Bool)->{ty} !{{}}
+  requires 0<=x<={limit}
+  ensures out==x+(if {guard} then {a} else {b})
+= {{
+  let mut delta:{ty}={b}
+  if {guard} {{ delta={a} }}
+  prove delta<10
+  x+delta
+}}
+fn divide(x d:{ty})->{ty} !{{}}
+  requires d>0
+  ensures out=={quotient}
+= x{op}d
+"""
+                    target = rng.choice(["native", "wasm32-wasi"])
+                    with self.subTest(ty=ty, op=op, target=target):
+                        cmd, tree = self.export(source, target)
+                        rows += self.compare(cmd, tree, native_kernel.Questions(no_z3=True), target)
+        self.check_lean(rows)
+
+    def test_assertions_with_nonlinear_arithmetic(self):
+        cmd, tree = self.export("""fn product(x y:u8)->u16 !{}
+  ensures out==x*y
+= {
+  assert(x>=0,"ok")
+  u16(x)*u16(y)
+}
+fn main()->usize !{} ensures out==0 = 0
+""")
+        rows = self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.assertEqual({row["checker"] for row in rows}, {"ranges"})
+        self.check_lean(rows)
+
+    def test_native_word_width_comes_from_the_tree(self):
+        compiler = shared_slopc32()
+        if compiler is None:
+            self.skipTest("needs a 32-bit compiler")
+        self.source.write_text("""pub fn next(x:usize)->usize !{}
+  requires x<usize.max
+  ensures out==x+1
+= x+1
+fn main()->usize !{} ensures out==0 = 0
+""")
+        cmd = verified.command_for(compiler, ROOT, self.source)
+        tree = subprocess.check_output([*cmd, "--proof-unit"], timeout=30)
+        rows = self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.assertIn(["int", 2**32-1], rows[0]["nodes"])
+        self.native("--target", "wasm32-wasi", "--verify-unit", "-", self.cert, data=tree, code=1)
+        self.check_lean(rows)
+
+    def test_seeded_overflow_policies(self):
+        rng = random.Random(121471)
+        rows = []
+        for ty in ("u8", "i8", "i32", "u32", "usize", "isize", "u64", "i64"):
+            for policy in ("|", "%", "?"):
+                op = rng.choice("+-*")
+                raw = f"(x{op}y)"
+                body = f"x {op}{policy} y"
+                if policy == "?":
+                    body = f"match {body} {{ Err(e)=>y, Ok(v)=>v }}"
+                    goal = f"(if {ty}.min<={raw}<={ty}.max then {raw} else y)"
+                elif policy == "|":
+                    goal = f"(if {raw}<{ty}.min then {ty}.min else if {raw}>{ty}.max then {ty}.max else {raw})"
+                else:
+                    goal = f"({ty}.min+({raw}-{ty}.min)%({ty}.max-{ty}.min+1))"
+                source = f"""use std.arithmetic.{{Overflow}}
+pub fn f(x y:{ty})->{ty} !{{}} ensures out=={goal} = {body}
+fn main()->usize !{{}} ensures out==0 = 0
+"""
+                with self.subTest(ty=ty, op=op, policy=policy):
+                    cmd, tree = self.export(source)
+                    rows += self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.check_lean(rows)
+
+    def test_mutual_recursion_and_wasi_frame_checks(self):
+        source = (ROOT / "examples/contracts/parity.slop").read_text()
+        batches = []
+        for target in ("native", "wasm32-wasi"):
+            cmd, tree = self.export(source, target)
+            batches.append(self.compare(cmd, tree, native_kernel.Questions(no_z3=True), target))
+        self.assertEqual(len(batches[1]), len(batches[0]) + 2)
+        self.check_lean(batches[0] + batches[1])
+        changed = source.replace("odd(n-1)", "odd(n)")
+        _, tree = self.export(changed, "wasm32-wasi")
+        self.reject_forgery(tree, "wasm32-wasi")
+
+    def reject_forgery(self, tree, target="native"):
+        # The adversary changes the source binding while reusing the old
+        # questions and valid proofs. Only re-encoding can expose the lie.
+        bad = json.loads(self.native("--target", target, "--encode-unit", "-", data=tree).stdout)
+        proof = json.loads(self.cert.read_bytes())
+        proof["unit"] = bad["unit"]
+        self.cert.write_bytes(certificates.packed(proof))
+        self.native("--target", target, "--verify-unit", "-", self.cert, data=tree, code=1)
+
+    def test_forged_python_questions(self):
+        source = """pub fn increment(n:u8)->u8 !{}
+  requires n<255
+  ensures out==n+1
+= n+1
+fn main()->usize !{} ensures out==0 =
+  if increment(41)==42 then 0 else 1
+"""
+        cmd, tree = self.export(source)
+        evidence = native_kernel.Questions(no_z3=True)
+        self.compare(cmd, tree, evidence, "native")
+        for before, after in (("n<255", "n<256"), ("out==n+1", "out==n+2"),
+                              ("= n+1", "= n+2"), ("==42", "!=42")):
+            with self.subTest(change=after):
+                _, changed = self.export(source.replace(before, after))
+                self.reject_forgery(changed)
+                forged = {"unit": json.loads(self.cert.read_bytes())["unit"], "questions": evidence.asked}
+                self.questions.write_bytes(certificates.packed(forged))
+                self.native("--cert", self.cert, "--questions", self.questions)
+
+    def test_valid_counterexample_is_not_a_proof(self):
+        _, tree = self.export("fn main()->usize !{} ensures out==1 = 0\n")
+        encoded = json.loads(self.native("--encode-unit", "-", data=tree).stdout)
+        self.assertEqual(len(encoded["questions"]), 3)
+        rows = [dict(question=row["question"], witness=[] if i == 0 else [0])
+                for i, row in enumerate(encoded["questions"])]
+        self.cert.write_bytes(certificates.packed(dict(unit=encoded["unit"], questions=rows)))
+        self.questions.write_bytes(certificates.packed(encoded))
+        self.native("--cert", self.cert, "--questions", self.questions)
+        rejected = self.native("--verify-unit", "-", self.cert, data=tree, code=1)
+        self.assertIn(b"invalid evidence", rejected.stderr)
+
+    def test_vacuous_domain_and_postcondition(self):
+        for clauses in ("requires x!=x ensures out==x", "ensures out==out"):
+            with self.subTest(clauses=clauses):
+                _, tree = self.export(f"pub fn f(x:u8)->u8 !{{}} {clauses} = x\n"
+                                      "fn main()->usize !{} ensures out==0 = 0\n")
+                encoded = json.loads(self.native("--encode-unit", "-", data=tree).stdout)
+                rows = []
+                for q in encoded["questions"]:
+                    evidence = integer_search.evidence(tuple(map(tuple, q["nodes"])), kernel.Budget())
+                    rows.append(dict(question=q["question"], **evidence))
+                self.cert.write_bytes(certificates.packed(dict(unit=encoded["unit"], questions=rows)))
+                self.questions.write_bytes(certificates.packed(encoded))
+                self.native("--cert", self.cert, "--questions", self.questions)
+                self.native("--verify-unit", "-", self.cert, data=tree, code=1)
+
+    def test_fail_closed(self):
+        cmd, tree = self.export("fn main()->usize !{} ensures out==0 = 0\n")
+        self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.native("--shared-budget", "0", "--verify-unit", "-", self.cert, data=tree, code=1)
+        self.native("--max-size", str(len(tree) - 1), "--encode-unit", "-", data=tree, code=2)
+        self.native("--verify-unit", "-", self.cert, "--questions", self.questions, data=tree, code=2)
+        self.native("--verify-unit", "-", "-", data=tree, code=2)
+        self.native("--target", "other", "--encode-unit", "-", data=tree, code=2)
+        for field, replacement in (("proof_ir", 2), ("usize_bits", 16), ("definitions", []),
+                                   ("edits", [1]), ("modules", [])):
+            unit = dict(json.loads(tree), **{field: replacement})
+            self.native("--encode-unit", "-", data=certificates.packed(unit), code=2)
+        for body in ("fn f(in data:[u8])->usize = data.len",
+                     "fn f(n:u8)->u8 = n & 1", "fn f()->Unit = print_line(\"unknown\")",
+                     "fn f()->Unit = { let mut xs=Vec[u8]()\n xs.push(1) }"):
+            with self.subTest(body=body):
+                _, unsupported = self.export(f"fn main()->usize !{{}} ensures out==0 = 0\n{body}\n")
+                run = self.native("--verify-unit", "-", self.cert, data=unsupported, code=2)
+                self.assertEqual(run.stderr, b"unsupported_native_encode\n")
+
+
 class SavedProofsParityTests(NativeKernelBase):
     def _collect_saved_proofs(self):
         proofs, sources = replay_proofs.find(ROOT)
@@ -1077,6 +1328,15 @@ class SanitizerCleanTests(unittest.TestCase):
                 all_rows.extend(rows)
             v_saved = run_native_batch(san_bin, all_rows, work, env=san_env)
             self.assertEqual(v_saved, ["accept"] * len(all_rows))
+
+            for name in ("scale-wasm", "divide_or-wasm"):
+                proof = by_rel[f"examples/contracts/{name}.proof"]
+                source, target, _, _ = replay_proofs.locate(proof, sources)
+                cmd = verified.command_for(SLOPC, ROOT, source, target=target)
+                tree = subprocess.check_output([*cmd, "--proof-unit"], timeout=30)
+                result = subprocess.run([san_bin, "--target", target, "--verify-unit", "-", proof],
+                                        input=tree, env=san_env, capture_output=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr[:1024])
 
             # 3. Oversized 2000-digit integer witness rejected cleanly (and --parse-cert handles it without leak/UB).
             huge_num = int("9" * 2000)

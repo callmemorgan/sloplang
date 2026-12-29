@@ -1,0 +1,249 @@
+// Read the compiler's checked proof_ir 1, including every definition.
+// Node zero denotes a missing optional clause. It is never a source node.
+use std.option.{Option}
+use tools.native_kernel.ast.{j_arr,j_bool,j_str,j_usize}
+use tools.native_kernel.bigint.{BigPool,Fail}
+use tools.native_kernel.json.{JsonDoc,obj_get}
+use tools.native_kernel.sha256.{sha256}
+
+pub type Span = {first:usize,len:usize}
+pub type Syntax = {kind:Bytes,start:usize,ty:Bytes,text:Bytes,args:Span}
+pub type Param = {name:Bytes,ty:Bytes}
+pub type Function = {
+  symbol:Bytes,file:usize,start:usize,exported:Bool,result:Bytes,
+  first:usize,count:usize,pre:Span,post:Span,measure:usize,body:usize
+}
+pub type Program = {
+  tree:Vec[Syntax],refs:Words,params:Vec[Param],funcs:Vec[Function],symbols:WordMap,
+  bits:usize,entry:Bytes,descriptor:Bytes,checker:Bytes,overflow:WordMap,
+  order:Words,groups:Words,recursive:Words,frames:usize
+}
+
+pub fn at(in p:Program,span:Span,i:usize)->usize = word_get(p.refs,span.first+i)
+fn arg_at(in p:Program,node:Syntax,i:usize)->usize = at(p,node.args,i)
+pub fn arity(node:Syntax)->usize = node.args.len
+pub fn child(in p:Program,node:Syntax,i:usize)->Syntax = p.tree[arg_at(p,node,i)]
+pub fn integer(ty:Bytes)->Bool =
+  ty=="i8" || ty=="i16" || ty=="i32" || ty=="i64" || ty=="isize" ||
+  ty=="u8" || ty=="u16" || ty=="u32" || ty=="u64" || ty=="usize"
+
+fn field(in d:JsonDoc,id:usize,key:Bytes)->Result[usize,Fail] = match obj_get(d,id,key) {
+  Some(x) => Ok(x), None => Err(Fail)
+}
+
+fn has(in d:JsonDoc,id:usize,key:Bytes)->Bool = match obj_get(d,id,key) {
+  Some(x) => true, None => false
+}
+
+fn identifier(s:Bytes)->Bool = {
+  if s.len==0 { return false }
+  for i in 0..s.len {
+    let c=s[i]
+    if !(c==95 || c>=65 && c<=90 || c>=97 && c<=122 || c>=48 && c<=57) { return false }
+  }
+  true
+}
+
+fn save(refs items:Words)->Span = {
+  let start=word_len(refs)
+  for i in 0..word_len(items) { word_push(refs,word_get(items,i)) }
+  Span(start,word_len(items))
+}
+
+fn read_node(in d:JsonDoc,in bp:BigPool,id size:usize,refs:Words,mut tree:Vec[Syntax])->Result[usize,Fail] = {
+  let row=j_arr(d,id)?
+  if row.len<5 { return Err(Fail) }
+  let i=row.start
+  let k=j_str(d,d.items[i])?
+  let start=j_usize(d,bp,d.items[i+1])?
+  let end=j_usize(d,bp,d.items[i+2])?
+  let ty=j_str(d,d.items[i+3])?
+  let text=j_str(d,d.items[i+4])?
+  if start>end || end>size || (k=="NAME" && !identifier(text)) { return Err(Fail) }
+  if (k=="NAME" || k=="STRING" || k=="NUMBER" || k=="CMP" || k=="OP") && row.len!=5 {
+    return Err(Fail)
+  }
+  let first=word_len(refs)
+  for j in 5..row.len { word_push(refs,0) }
+  for j in 5..row.len {
+    let kid=read_node(d,bp,d.items[i+j],size,refs,mut tree)?
+    word_set(refs,first+j-5,kid)
+  }
+  if tree.len>=65536 { return Err(Fail) }
+  tree.push(Syntax(k,start,ty,text,Span(first,row.len-5)))
+  Ok(tree.len-1)
+}
+
+pub fn literal(in p:Program,n:Syntax)->Bool =
+  n.kind=="number" || (n.kind=="minus" && arity(n)==1 && child(p,n,0).kind=="number")
+
+fn closed(in p:Program,n:Syntax)->Bool = {
+  if n.kind=="field" && arity(n)==2 {
+    let key=child(p,n,1).text
+    return integer(child(p,n,0).text) && (key=="min" || key=="max")
+  }
+  if ((n.kind=="add" || n.kind=="sub") && arity(n)==2) ||
+     (n.kind=="binary" && arity(n)==3 && child(p,n,1).text=="*") {
+    return closed(p,child(p,n,0)) && closed(p,child(p,n,arity(n)-1))
+  }
+  literal(p,n)
+}
+
+fn profile(mut p:Program)->Bytes = {
+  let mut product=false
+  let mut division=false
+  for i in 1..p.tree.len {
+    let n=p.tree[i]
+    // A literal assertion message selects range checking even when the
+    // arithmetic determines a product or division certificate format.
+    if n.kind=="string" { p.checker="ranges" }
+    if arity(n)!=3 || (n.kind!="binary" && n.kind!="call") { continue }
+    let op=child(p,n,if n.kind=="binary" then 1 else 0).text
+    let right=child(p,n,2)
+    if (op=="*" || op=="*?" || op=="*%" || op=="*|") &&
+       !literal(p,child(p,n,0)) && !literal(p,right) { product=true }
+    if (op=="/" || op=="%" || op=="trunc_div" || op=="trunc_rem") && !literal(p,right) {
+      if !closed(p,right) { division=true }
+      product=true
+    }
+  }
+  if division then "slop-division-1" else if product then "slop-product-1"
+  else if p.checker=="ranges" then "slop-bytes-1" else "slop-integer-1"
+}
+
+fn read_function(mut p:Program,n:Syntax,file:usize,visible:Bool)->Result[Unit,Fail] = {
+  if n.kind!="function" || arity(n)<4 { return Err(Fail) }
+  let head=child(p,n,0)
+  let symbol=head.text
+  let groups=child(p,n,1)
+  let result=child(p,n,2)
+  let prefix=join_bytes(number_text(file),"_")
+  if head.kind!="NAME" || groups.kind!="params" || result.kind!="NAME" ||
+     (symbol!="main" && (symbol.len<=prefix.len || symbol[0..prefix.len]!=prefix)) ||
+     (symbol=="main" && file!=0) || map_has(p.symbols,symbol) ||
+     (!integer(result.text) && result.text!="Bool" && result.text!="Unit") { return Err(Fail) }
+  let first=p.params.len
+  let seen=word_map()
+  for i in 0..arity(groups) {
+    let g=child(p,groups,i)
+    if g.kind!="values" || arity(g)<2 { return Err(Fail) }
+    let ty=child(p,g,arity(g)-1)
+    if ty.kind!="NAME" || (!integer(ty.text) && ty.text!="Bool") { return Err(Fail) }
+    for j in 0..arity(g)-1 {
+      let v=child(p,g,j)
+      if v.kind!="NAME" || v.text=="out" || map_has(seen,v.text) { return Err(Fail) }
+      map_put(seen,v.text,1)
+      p.params.push(Param(v.text,ty.text))
+    }
+  }
+  let pre=words(0)
+  let post=words(0)
+  let mut measure=0
+  for i in 3..arity(n)-1 {
+    let c=child(p,n,i)
+    if c.kind=="effects" && i==3 && arity(c)==0 { continue }
+    if arity(c)!=1 { return Err(Fail) }
+    if c.kind=="requires" then word_push(pre,arg_at(p,n,i))
+    else if c.kind=="ensures" then word_push(post,arg_at(p,n,i))
+    else if c.kind=="decreases" && measure==0 then { measure=arg_at(p,n,i) }
+    else { return Err(Fail) }
+  }
+  let exported=visible || symbol=="main"
+  if symbol=="main" && (p.params.len!=first || word_len(pre)!=0 ||
+      (result.text!="usize" && result.text!="Unit")) { return Err(Fail) }
+  if word_len(post)==0 && ((exported && result.text!="Unit") ||
+      (symbol==p.entry && symbol!="main")) { return Err(Fail) }
+  map_put(p.symbols,symbol,p.funcs.len)
+  p.funcs.push(Function(symbol,file,n.start,exported,result.text,first,p.params.len-first,
+                        save(p.refs,pre),save(p.refs,post),measure,arg_at(p,n,arity(n)-1)))
+  Ok()
+}
+
+fn check_marker(in p:Program,n:Syntax,file:usize)->Result[Bytes,Fail] = {
+  let name=join_bytes(number_text(file),"_Overflow")
+  if arity(n)!=2 || child(p,n,0).text!=name { return Err(Fail) }
+  let v=child(p,n,1)
+  if v.kind!="variant" || arity(v)!=1 || child(p,v,0).text!=name { return Err(Fail) }
+  Ok(name)
+}
+
+fn read_results(in p:Program,in d:JsonDoc,markers:WordMap)->Result[Unit,Fail] = {
+  for i in 1..p.tree.len {
+    let n=p.tree[i]
+    if n.kind!="binary" || arity(n)!=3 { continue }
+    let op=child(p,n,1).text
+    if op!="+?" && op!="-?" && op!="*?" { continue }
+    let results=field(d,d.root,"result_types")?
+    let pair=j_arr(d,field(d,results,n.ty)?)?
+    if pair.len!=2 { return Err(Fail) }
+    let ty=j_str(d,d.items[pair.start])?
+    let marker=j_str(d,d.items[pair.start+1])?
+    if !map_has(markers,marker) || !integer(ty) || child(p,n,0).ty!=ty || child(p,n,2).ty!=ty {
+      return Err(Fail)
+    }
+    map_put(p.overflow,n.ty,1)
+  }
+  Ok()
+}
+
+pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] = {
+  let r=d.root
+  if j_usize(d,bp,field(d,r,"proof_ir")?)?!=1 || j_arr(d,field(d,r,"edits")?)?.len!=0 ||
+     !has(d,r,"module_map") || j_str(d,field(d,r,"candidate_c")?)?=="" ||
+     has(d,r,"packages") || has(d,r,"option_types") || has(d,r,"effect_modules") { return Err(Fail) }
+  let entry=j_str(d,field(d,r,"target")?)?
+  let name=j_str(d,field(d,r,"name")?)?
+  let bits=j_usize(d,bp,field(d,r,"usize_bits")?)?
+  if !identifier(name) || (bits!=32 && bits!=64) || (target=="wasm32-wasi" && bits!=32) ||
+     entry!=(if name=="main" then name else join_bytes("0_",name)) { return Err(Fail) }
+  let modules=j_arr(d,field(d,r,"modules")?)?
+  let sizes=words(0)
+  let dst=buffer()
+  buf_append(dst,"{\"modules\":[")
+  for i in 0..modules.len {
+    let src=j_str(d,field(d,d.items[modules.start+i],"source")?)?
+    word_push(sizes,src.len)
+    if i>0 { buf_push(dst,44) }
+    buf_push(dst,34)
+    buf_append(dst,sha256(src))
+    buf_push(dst,34)
+  }
+  let mut p=Program(Vec[Syntax](),words(0),Vec[Param](),Vec[Function](),word_map(),bits,entry,"","scalar",
+                    word_map(),words(0),words(0),words(0),0)
+  p.tree.push(Syntax("",0,"","",Span(0,0)))
+  let defs=j_arr(d,field(d,r,"definitions")?)?
+  if defs.len==0 || defs.len>128 { return Err(Fail) }
+  let markers=word_map()
+  for i in 0..defs.len {
+    let id=d.items[defs.start+i]
+    let file=j_usize(d,bp,field(d,id,"file")?)?
+    let visible=j_bool(d,field(d,id,"public")?)?
+    if file>=modules.len || has(d,id,"template") || has(d,id,"union") ||
+       j_arr(d,field(d,id,"effects")?)?.len!=0 { return Err(Fail) }
+    let idx=read_node(d,bp,field(d,id,"node")?,word_get(sizes,file),p.refs,mut p.tree)?
+    let n=p.tree[idx]
+    if n.kind=="tags" {
+      let marker=check_marker(p,n,file)?
+      if map_has(markers,marker) { return Err(Fail) }
+      map_put(markers,marker,1)
+    } else {
+      read_function(mut p,n,file,visible)?
+    }
+  }
+  if !map_has(p.symbols,entry) { return Err(Fail) }
+  read_results(p,d,markers)?
+  let format=profile(mut p)
+  buf_append(dst,"],\"format\":\"")
+  buf_append(dst,format)
+  buf_append(dst,"\",\"entry\":\"")
+  buf_append(dst,entry)
+  buf_append(dst,"\",\"target\":\"")
+  buf_append(dst,target)
+  buf_append(dst,"\",\"library\":")
+  buf_append(dst,if name=="main" then "false" else "true")
+  buf_append(dst,",\"usize_bits\":")
+  buf_append(dst,number_text(bits))
+  buf_push(dst,125)
+  p.descriptor=buf_take_bytes(dst)
+  Ok(move(p))
+}
