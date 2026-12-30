@@ -1,0 +1,51 @@
+name: Differential fuzzing
+
+on:
+  schedule:
+    - cron: '37 6 * * 3'
+  workflow_dispatch:
+    inputs:
+      seed_count:
+        description: Number of consecutive seeds to test
+        type: number
+        default: 5
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install Z3, Zig and the 32-bit C library
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -qy gcc-multilib
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r lab/verification-requirements.txt -r lab/wasm-requirements.txt
+          echo "ZIG=$(realpath .venv/lib/python3*/site-packages/ziglang/zig)" >> "$GITHUB_ENV"
+      - name: Build Slop and both word sizes for the native kernel tests
+        run: make -s ready build/slopc32 CFLAGS=-O2
+      - name: Compare native builds, proofs and sanitizer runs
+        env:
+          # A new corpus each week. Rerunning a failed job keeps its seeds.
+          SLOP_FUZZ_SEED: ${{ github.run_id }}
+          SLOP_FUZZ_COUNT: ${{ github.event.inputs.seed_count || '5' }}
+        run: |
+          .venv/bin/python -m unittest lab.test_encoder_fuzz tools.test_native_kernel \
+            bootstrap.test_map bootstrap.test_writable_slices 2>&1 | tee tests.log
+      - name: Fail if a test was skipped
+        run: "test -s tests.log && ! grep 'skipped=' tests.log"

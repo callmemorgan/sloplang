@@ -2,7 +2,6 @@
 
 from itertools import permutations
 import json
-import os
 from pathlib import Path
 import random
 import re
@@ -13,6 +12,7 @@ import unittest
 from bootstrap.program_test import ROOT, STRICT, build_c
 from bootstrap.sources import compiler_path
 from bootstrap.test_ownership import ALLOC, FREE
+from bootstrap.test_writable_slices import RESTARTS, SIM, check_restarts, run_variant
 
 
 COMPILER = compiler_path()
@@ -35,6 +35,40 @@ def build(exe, source=None, *, trace=False):
         raise AssertionError(result.stderr)
     flags = ["-DSLOP_VEC_TRACE"] if trace else []
     build_c(exe, result.stdout, *STRICT, *flags, timeout=90)
+
+
+def map_edits(rng):
+    # Put, remove, find, rank and clear. Include hits, misses, replacement
+    # and slot reuse in the prefix that runs through every crash point.
+    ops = [(0, 3), (0, 2), (0, 4), (0, 3), (1, 3), (1, 3), (2, 4), (2, 3),
+           (3, 0), (3, 2), (0, 3), (4, 0), (4, 0), (0, 5)]
+    ops.extend((0, k) for k in rng.sample(range(96), 96))
+    for _ in range(1000):
+        op = rng.choices(range(5), weights=(40, 22, 20, 17, 1))[0]
+        ops.append((op, rng.randrange(96)))
+    live = {}
+    data, expected = bytearray(b"\x02M:"), bytearray()
+    for op, key in ops:
+        value = rng.randrange(1, 256)
+        data.extend((op, key, value))
+        reply = 0
+        if op == 0:
+            live[key] = value
+        elif op == 1:
+            reply = live.pop(key, 0)
+        elif op == 2:
+            reply = live.get(key, 0)
+        elif op == 3:
+            if key < len(live):
+                reply = live[sorted(live)[key]]
+        else:
+            live.clear()
+        expected.append(reply)
+        expected.extend(b"M:")
+        for item in sorted(live.items()):
+            expected.extend(item)
+        expected.append(10)
+    return data, expected
 
 
 class MapTests(unittest.TestCase):
@@ -83,6 +117,78 @@ fn main()->Unit = {
 }
 """
         self.check(source, b"fig\n2\nkiwi\n4\npear\n4\nend\ngone\n4\nA\nyes\n", 8)
+
+    def test_owned_maps_survive_each_crash_and_restart(self):
+        source = """
+use std.map.{find,slot_at}
+type State = {bytes:Map[Bytes,ByteVec],words:Map[Bytes,Vec[usize]]}
+fn store(s:Sim,mut state:State,key:Bytes,x:u8)->Unit = {
+  let mut b=byte_vec()
+  b.push(x)
+  put(mut state.bytes,key,move(b))
+  if !work(s,"second owner") { return () }
+  let mut v=Vec[usize]()
+  v.push(256+widen(x))
+  put(mut state.words,key,move(v))
+}
+fn restore(data:Bytes)->State = {
+  assert(data[0..2]=="M:" && data.len%2==0,"invalid record")
+  let mut state=State(empty[Bytes,ByteVec](),empty[Bytes,Vec[usize]]())
+  let s=sim(0)
+  for i in 1..data.len/2 { store(s,mut state,data[2*i..2*i+1],data[2*i+1]) }
+  move(state)
+}
+fn image(in state:State)->Bytes = {
+  let b=buffer()
+  buf_append(b,"M:")
+  let n=size(state.bytes)
+  assert(n==size(state.words),"size")
+  for i in 0..n {
+    let at=unwrap_or(slot_at(state.bytes,i),n)
+    let other=unwrap_or(slot_at(state.words,i),n)
+    let key=state.bytes.entries[at].key
+    let x=state.bytes.entries[at].value[0]
+    assert(state.words.entries[other].key==key,"rank")
+    assert(state.words.entries[other].value[0]==256+widen(x),"value")
+    buf_append(b,key)
+    buf_push(b,x)
+  }
+  buf_bytes(b)
+}
+fn change(s:Sim,mut state:State,op:Bytes)->u8 = {
+  let key=op[1..2]
+  if op[0]==0 {
+    store(s,mut state,key,op[2])
+  } else if op[0]==1 {
+    let taken=remove(mut state.bytes,key)
+    if !work(s,"second removal") { return 0 }
+    let other=remove(mut state.words,key)
+    let x:u8=match move(taken) {
+      Some(b)=>{
+        let view=b.view()
+        view[0]
+      },
+      None=>0
+    }
+    let y=match move(other) { Some(v)=>v[0]-256, None=>0 }
+    assert(widen(x)==y,"removed value")
+    return x
+  } else if op[0]==2 {
+    return match find(state.bytes,key) { Some(i)=>state.bytes.entries[i].value[0], None=>0 }
+  } else if op[0]==3 {
+    return match slot_at(state.bytes,widen(op[1])) { Some(i)=>state.bytes.entries[i].value[0], None=>0 }
+  } else {
+    clear(mut state.bytes)
+    if !work(s,"second clear") { return 0 }
+    clear(mut state.words)
+  }
+  0
+}
+"""
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result = compile_map((IMPORTS + SIM + source + RESTARTS).encode())
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        check_restarts(self, work, result.stdout, map_edits)
 
     def test_find_agrees_with_lookup_and_rank_for_every_key(self):
         keys = random.Random(5).sample(range(400), 160)
@@ -447,8 +553,7 @@ fn main()->Unit = {
         self.assertEqual(code.returncode, 0, code.stderr)
         build_c(exe, code.stdout, *STRICT, "-O1", "-DSLOP_VEC_TRACE", "-fsanitize=address,undefined",
                 "-fno-sanitize-recover=all", timeout=90)
-        run = subprocess.run([exe], capture_output=True, timeout=30,
-                             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1"})
+        run = run_variant(exe, b"")
         self.assertEqual((run.returncode, run.stdout), (0, b"%d\nstop\n1\n42\n17\n1\n1\n" % sum(range(256, 1024, 2))),
                          run.stderr[-1000:])
         self.assertGreater(run.stderr.count(ALLOC), 10000)

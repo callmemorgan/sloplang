@@ -1,5 +1,6 @@
 """Seeded differential tests from parsed Slop to proof questions and checked native code."""
 
+from functools import wraps
 from pathlib import Path
 from random import Random
 import subprocess
@@ -8,8 +9,8 @@ import unittest
 
 import z3
 
-from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
+from bootstrap.test_writable_slices import build_variants, run_variant, seed_values
 from lab import certificates, contracts, focus_proof, integer_kernel, integer_terms, replay_terms, verified
 from lab.test_invariants import executable
 from tools.replay_proofs import word_size
@@ -17,7 +18,15 @@ from tools.replay_proofs import word_size
 
 COMPILER = compiler_path()
 ROOT = Path(__file__).resolve().parents[1]
-SEED = 472019
+
+
+def each_seed(test):
+    @wraps(test)
+    def run(self):
+        for seed in seed_values():
+            with self.subTest(seed=seed):
+                test(self, seed)
+    return run
 
 
 class Observe(contracts.Check):
@@ -74,20 +83,34 @@ class EncoderFuzz(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.source = self.work/"main.slop"
-        self.exe = self.work/"run"
 
     def build(self, text):
         self.source.write_text(text)
         code = subprocess.check_output([COMPILER, "--file", self.source], timeout=30)
-        build_c(self.exe, code, "-O0")
+        self.builds = build_variants(self.work, code)
 
-    def test_scalar_questions_match_z3_and_native_execution(self):
+    def execute(self, data, status=0, *, trap=False):
+        reference = None
+        for exe in self.builds:
+            ran = run_variant(exe, data)
+            self.assertEqual(ran.returncode, status, (exe.name, data, ran.stderr[:1000]))
+            if trap:
+                self.assertRegex(ran.stderr, rb"\ASlop runtime error: [^\n]+\n\Z", exe.name)
+            else:
+                self.assertEqual(ran.stderr, b"", exe.name)
+            if reference is None:
+                reference = ran.stdout, ran.stderr
+            self.assertEqual((ran.stdout, ran.stderr), reference, (exe.name, data))
+        return reference[0]
+
+    @each_seed
+    def test_scalar_questions_match_z3_and_native_execution(self, seed):
         for width in ("8", "16", "32", "64", "size"):
-            with self.subTest(seed=SEED, width=width):
-                self.scalars(width)
+            with self.subTest(width=width):
+                self.scalars(seed, width)
 
-    def scalars(self, width):
-        rng = Random(f"{SEED}/{width}")
+    def scalars(self, seed, width):
+        rng = Random(f"{seed}/{width}")
         bits = word_size(COMPILER) if width == "size" else int(width)
         source = ["use std.arithmetic.{Overflow}"]
         normal, traps, cases = [], [], []
@@ -107,7 +130,7 @@ class EncoderFuzz(unittest.TestCase):
         data = focus_proof.native([COMPILER, "--focus", "op0", "--file", self.source, "--json", "--proof-input"])
         native = [*executable(text), "fn main(in data:[u8])->Unit = {", "if data.len==0 {", *normal, "}", *traps, "}"]
         self.build("\n".join(native))
-        observed = iter(map(int, subprocess.check_output([self.exe], input=b"", timeout=10).splitlines()))
+        observed = iter(map(int, self.execute(b"").splitlines()))
         solver = contracts.Program(data)
         local = contracts.Program(data, evidence=certificates.Evidence(no_z3=True))
         count = 0
@@ -124,8 +147,7 @@ class EncoderFuzz(unittest.TestCase):
                 with self.subTest(name=name, expr=expr, x=x, y=y):
                     if trap:
                         count += 1
-                        ran = subprocess.run([self.exe], input=bytes(count), capture_output=True, timeout=10)
-                        self.assertEqual((ran.returncode, ran.stdout), (2, b""), ran.stderr)
+                        self.assertEqual(self.execute(bytes(count), 2, trap=True), b"")
                         result = 0
                     else:
                         result = next(observed)
@@ -145,19 +167,28 @@ class EncoderFuzz(unittest.TestCase):
                             self.assertEqual((j, violation), (len(pairs)-1, want != result))
         self.assertIsNone(next(observed, None))
 
-    def compare_unit(self, source):
+    def compare_unit(self, source, *, scalar=False):
         """Ask both front ends for the entire question list and replay both certificates."""
         self.source.write_text(source)
         command = verified.command_for(COMPILER, ROOT, self.source)
+        if scalar:
+            tree = subprocess.check_output([*command, "--proof-unit"], timeout=30)
         checks = []
         for local in (False, True):
             evidence = certificates.Evidence(no_z3=local)
             _, report, _ = verified.prove_unit(command, evidence=evidence)
-            _, (code, replay, _) = verified.replay_generated(command, report, evidence)
+            proof, (code, replay, _) = verified.replay_generated(command, report, evidence)
             checks.append([(row["question"], "witness" in row) for row in evidence.questions])
             self.assertEqual(len(checks[-1]), replay["certificate"]["questions"])
+            if scalar:
+                cert = self.work / "unit.proof"
+                cert.write_bytes(proof)
+                ran = subprocess.run([ROOT / "build/slop-verify", "--verify-unit", "-", cert],
+                                     input=tree, capture_output=True, timeout=30)
+                self.assertEqual((ran.returncode, ran.stderr), (0, b""), local)
+                self.assertEqual(ran.stdout, f"{len(evidence.questions)} accepted, 0 rejected\n".encode())
         self.assertEqual(checks[0], checks[1])
-        build_c(self.exe, code, "-O0")
+        self.builds = build_variants(self.work, code)
 
     def reject(self, source, code):
         self.source.write_text(source)
@@ -167,10 +198,131 @@ class EncoderFuzz(unittest.TestCase):
                 verified.build_unit(command, no_z3=local)
             self.assertEqual(bad.exception.fields["code"], code, bad.exception.fields)
 
-    def test_slice_offsets_loop_invariants_and_ranges(self):
-        rng = Random(SEED)
+    @each_seed
+    def test_scalar_unit_with_native_reencoding(self, seed):
+        # The expression tests above deliberately violate safety conditions.
+        # Give the independent scalar encoder a whole, provable unit as well.
+        rng = Random(seed)
+        x, y = rng.randrange(256), rng.randrange(1, 256)
+        delta = rng.randrange(1, 128)
+        expected = min(x + delta, 255) % y
+        source = f"""fn bump(x:u8)->u8 !{{}}
+  ensures out==(if x+{delta}>255 then 255 else x+{delta})
+= x+|{delta}
+fn residue(x d:u8)->u8 !{{}}
+  requires d>0
+  ensures out==x%d
+= x%d
+fn main()->usize !{{}} ensures out=={expected} = usize(residue(bump({x}),{y}))
+"""
+        self.compare_unit(source, scalar=True)
+        self.assertEqual(self.execute(b"", expected), b"")
+        self.reject(source.replace("= x+|", "= x+%"), "postcondition")
+
+    @each_seed
+    def test_unit_success_after_cancelling_a_file(self, seed):
+        status = Random(seed).randrange(1, 255)
+        source = f"""use std.fs.{{create_new,cancel_new}}
+fn main()->usize
+  ensures unpublished("discard") && (out==0 || out=={status})
+= match create_new("discard") {{
+  Err(e)=>0,
+  Ok(file)=>match cancel_new(file) {{ Ok(_)=>{status}, Err(_)=>0 }}
+}}
+"""
+        self.compare_unit(source)
+        self.assertEqual(self.execute(b"", status), b"")
+        self.assertFalse((self.work / "discard").exists())
+        self.reject(source.replace(f"Ok(_)=>{status}", "Ok(_)=>255"), "postcondition")
+
+    @each_seed
+    def test_copyable_and_consuming_record_patterns(self, seed):
+        rng = Random(seed)
+        pivot = rng.randrange(1, 256)
+        source = f"""type Pair = {{left:usize,right:usize}}
+type Owned = {{xs:Vec[usize],fallback:usize}}
+fn choose(p:Pair)->usize !{{alloc,state}}
+  ensures out==(if p.left<{pivot} then p.left else p.right)
+= match p {{ Pair(x,y)=>{{
+  let mut v=Vec[usize]()
+  v.push(x)
+  let item=Owned(move(v),y)
+  match move(item) {{ Owned(xs,b)=>if xs[0]<{pivot} then xs[0] else b }}
+}} }}
+fn main(in data:[u8])->usize !{{io,alloc,state}}
+  ensures out==(if data.len<2 then 0 else if data[0]<{pivot} then data[0] else data[1])
+= if data.len<2 then 0 else choose(Pair(widen(data[0]),widen(data[1])))
+"""
+        self.compare_unit(source)
+        self.assertEqual(self.execute(b""), b"")
+        for x in (0, pivot-1, pivot, 255, *rng.randbytes(12)):
+            y = rng.randrange(256)
+            self.assertEqual(self.execute(bytes((x, y)), x if x < pivot else y), b"")
+        self.reject(source.replace("then xs[0]", "then b"), "postcondition")
+        self.reject(source.replace("Pair(x,y)", "Pair(y,x)"), "postcondition")
+
+    @each_seed
+    def test_mixed_row_loans_copy_the_selected_cell(self, seed):
+        rng = Random(seed)
+        width = rng.randrange(2, 6)
+        i, j = rng.sample(range(3), 2)
+        n = 3*width
+        pushes = "\n".join(f"  v.push(widen(data[{k}]))" for k in range(n))
+        source = f"""fn copy(in a:[usize],mut b:[usize])->Unit !{{state}}
+  requires a.len>0 && b.len>0
+  ensures b[0]==old(a[0])
+= b.set(0,a[0])
+fn row(mut x:[usize],i j:usize)->Unit !{{state}}
+  requires x.len=={n} && i<3 && j<3
+  ensures i!=j ==> x[j*{width}]==old(x[i*{width}])
+= {{
+  let w={width}
+  if i<j || j<i {{ copy(x[i*w..(i+1)*w],mut x[j*w..(j+1)*w]) }}
+}}
+fn main(in data:[u8])->usize !{{io,alloc,state}}
+  ensures out==(if data.len<{n} then 0 else data[{i*width}])
+= {{
+  if data.len<{n} {{ return 0 }}
+  let mut v=Vec[usize]()
+{pushes}
+  row(mut v,{i},{j})
+  v[{j*width}]
+}}
+"""
+        self.compare_unit(source)
+        for size in (0, n-1, n, n+1):
+            data = rng.randbytes(size)
+            self.assertEqual(self.execute(data, data[i*width] if size >= n else 0), b"")
+        self.reject(source.replace("b.set(0,a[0])", "b.set(0,b[0])"), "postcondition")
+
+    @each_seed
+    def test_sort_by_preserves_the_order_of_equal_records(self, seed):
+        # sort_by takes a callback outside the proof profile. Compare the
+        # original indices with Python's stable sort, including both margins.
+        self.build("""use std.sort.{sort_by}
+use std.map.{Order,by_usize}
+type Row = {key:usize,index:usize}
+fn order(a b:Row)->Order !{} = by_usize(a.key,b.key)
+fn main(in data:[u8])->Unit = {
+  let mut rows=Vec[Row]()
+  for i in 2..data.len { rows.push(Row(widen(data[i]),i-2)) }
+  sort_by(mut rows[widen(data[0])..widen(data[1])],order)
+  for i in 0..rows.len { match rows[i] { Row(_,k)=>write_byte(u8(k)) } }
+}
+""")
+        rng = Random(seed)
+        for size in (0, 1, 7, 8, 9, 17, 63, 128, 255):
+            keys = rng.choices(range(5), k=size)
+            for lo, hi in ((0, size), sorted(rng.choices(range(size+1), k=2))):
+                indices = list(range(size))
+                indices[lo:hi] = sorted(indices[lo:hi], key=keys.__getitem__)
+                self.assertEqual(self.execute(bytes([lo, hi, *keys])), bytes(indices))
+
+    @each_seed
+    def test_slice_offsets_loop_invariants_and_ranges(self, seed):
+        rng = Random(seed)
         for start, needle in [(0, 0), (1, 255), (rng.randrange(2, 8), rng.randrange(256))]:
-            with self.subTest(seed=SEED, start=start, needle=needle):
+            with self.subTest(start=start, needle=needle):
                 source = f"""fn missing(in s:[u8])->Bool
   ensures out==all(0,s.len,|j| s[j]!={needle})
 = {{
@@ -191,14 +343,14 @@ fn main(in data:[u8])->usize !{{io,alloc}}
                         sample = data.copy()
                         if i is not None and 0 <= i < size:
                             sample[i] = needle
-                        ran = subprocess.run([self.exe], input=sample, capture_output=True, timeout=10)
-                        self.assertEqual((ran.returncode, ran.stderr), (int(needle not in sample[start:]), b""), sample)
+                        self.assertEqual(self.execute(sample, int(needle not in sample[start:])), b"", sample)
                 self.reject(source.replace("if s[i]==", "if s[i]!="), "invariant_step")
 
-    def test_recursive_contract_calls_and_descent(self):
-        rng = Random(SEED)
+    @each_seed
+    def test_recursive_contract_calls_and_descent(self, seed):
+        rng = Random(seed)
         for base in (0, 1, rng.randrange(2, 16)):
-            with self.subTest(seed=SEED, base=base):
+            with self.subTest(base=base):
                 source = f"""fn reduce(n:u8)->u8
   decreases n
 = if n<={base} then n else reduce(n-1)
@@ -211,11 +363,11 @@ fn main(in data:[u8])->usize !{{io,alloc}}
 """
                 self.compare_unit(source)
                 for n in (0, base, base+1, 255, *rng.randbytes(10)):
-                    ran = subprocess.run([self.exe], input=bytes([n]), capture_output=True, timeout=10)
-                    self.assertEqual((ran.returncode, ran.stderr), (min(n, base), b""))
+                    self.assertEqual(self.execute(bytes([n]), min(n, base)), b"")
                 self.reject(source.replace("reduce(n-1)", "reduce(n)"), "recursive_decrease")
 
-    def test_splitting_a_question_never_loses_a_failing_input(self):
+    @each_seed
+    def test_splitting_a_question_never_loses_a_failing_input(self, seed):
         from lab import range_split, replay_terms as rt
         from lab.test_smaller_claims import translated
 
@@ -233,7 +385,7 @@ fn main(in data:[u8])->usize !{{io,alloc}}
             solver.add(translated(original), z3.Not(translated(any_open)))
             self.assertEqual(solver.check(), z3.unsat)
 
-        rng = Random(SEED)
+        rng = Random(seed)
         i, j, n, x, y = rt.Ints("i j n x y")
         guard, flag = rt.Bools("guard flag")
         a, b = (rt.Array(name, "Int", "Int") for name in ("a", "b"))

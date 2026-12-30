@@ -49,6 +49,7 @@ jobs:
           .venv/bin/python -m unittest \
             bootstrap.test_inspect.InspectTypes.test_read_regular_pins_every_component \
             lab.test_arm64_proof \
+            tools.test_lsp \
             2>&1 | tee -a tests.log
       - name: Fail if a test was skipped
         run: "test -s tests.log && ! grep 'skipped=' tests.log"

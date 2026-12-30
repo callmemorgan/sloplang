@@ -8,6 +8,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -17,6 +18,41 @@ from bootstrap.sources import compiler_path
 
 ZIG = os.environ.get("ZIG", "zig")
 SANITIZERS = ("-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-g")
+
+
+def seed_values():
+    """Replay an explicit list, or count consecutive seeds from the first one."""
+    if "SLOP_FUZZ_SEEDS" in os.environ:
+        values = os.environ["SLOP_FUZZ_SEEDS"].replace(",", " ").split()
+        if not values:
+            raise ValueError("SLOP_FUZZ_SEEDS needs at least one seed")
+        return tuple(map(int, values))
+    first = int(os.environ.get("SLOP_FUZZ_SEED", "472019"))
+    count = int(os.environ.get("SLOP_FUZZ_COUNT", "1"))
+    if count < 1:
+        raise ValueError("SLOP_FUZZ_COUNT must be positive")
+    return range(first, first + count)
+
+
+def build_variants(work, code, *extra):
+    """Build the same translation three ways for the encoder and ownership tests."""
+    builds = []
+    for name, flags in (("debug", ("-O0",)), ("optimized", ("-O2",)),
+                        ("sanitized", ("-O1", "-fno-omit-frame-pointer", *SANITIZERS))):
+        exe = work / name
+        build_c(exe, code, *extra, *flags, timeout=120)
+        builds.append(exe)
+    return builds
+
+
+def run_variant(exe, data):
+    asan = "halt_on_error=1:abort_on_error=1"
+    if sys.platform == "linux":
+        asan += ":detect_leaks=1"
+    return subprocess.run([exe], cwd=exe.parent, input=data, capture_output=True, timeout=30,
+                          env=dict(os.environ, ASAN_OPTIONS=asan, UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"))
+
+
 HELPERS = """fn swap[T:Copy](mut xs:[T],i j:usize)->Unit !{state} = {
  let a=xs[i]
  let b=xs[j]
@@ -232,6 +268,100 @@ fn any[T:Copy](mut xs:[T])->Unit = ()
 """
 MAIN = "\nfn main()->Unit = ()\n"
 
+# Both ownership tests keep one live state through a long stream of edits.
+# For a shorter prefix, also reconstruct each edit from its on-disk image
+# and cut the power before every step, including the final acknowledgement.
+SIM = """use std.sim.{Sim,sim,place,peek,steps,crash_after,crashed,cut_power,save_sim,work}
+"""
+RESTARTS = """
+fn commit(s:Sim,op:Bytes)->Unit = {
+  let mut state=restore(peek(s,"state"))
+  let reply=change(s,mut state,op)
+  if crashed(s) { return () }
+  match save_sim(s,"state",image(state)) {
+    Ok(_)=>{ let acknowledged=work(s,"ack") },
+    Err(_)=>assert(crashed(s),"unexpected save error")
+  }
+}
+fn recover(before after op:Bytes)->Unit = {
+  let clean=sim(0)
+  place(clean,"state",before)
+  commit(clean,op)
+  let count=steps(clean)
+  assert(count>1 && peek(clean,"state")==after,"replayed edit")
+  for cut in 0..count {
+    let s=sim(0)
+    place(s,"state",before)
+    crash_after(s,cut)
+    commit(s,op)
+    assert(crashed(s) && steps(s)==cut+1,"missed crash")
+    cut_power(s)
+    // Only the last crash comes after the directory sync.
+    let committed=cut+1==count
+    assert(peek(s,"state")==(if committed then after else before),"torn checkpoint")
+    if !committed { commit(s,op) }
+    cut_power(s)
+    let fresh=restore(peek(s,"state"))
+    assert(image(fresh)==after,"recovery changed the edit")
+  }
+}
+fn main(in data:[u8])->Unit = {
+  let start=1+widen(data[0])
+  let mut state=restore(data[1..start])
+  let s=sim(0)
+  for i in 0..(data.len-start)/3 {
+    let at=start+i*3
+    let op=data[at..at+3]
+    let before=if i<20 then image(state) else ""
+    write_byte(change(s,mut state,op))
+    let after=image(state)
+    print_line(after)
+    if i<20 { recover(before,after,op) }
+  }
+}
+"""
+
+
+def check_restarts(test, work, code, generate):
+    builds = build_variants(work, code, *STRICT)
+    for seed in seed_values():
+        with test.subTest(seed=seed):
+            data, expected = generate(random.Random(seed))
+            for exe in builds:
+                with test.subTest(build=exe.name):
+                    ran = run_variant(exe, data)
+                    test.assertEqual((ran.returncode, ran.stderr), (0, b""))
+                    test.assertEqual(ran.stdout, expected)
+
+
+def slice_edits(rng):
+    width = rng.randrange(9, 24)
+    n = 4*width
+    grid = bytearray(rng.randbytes(n))
+    data, expected = bytearray([n]) + grid, bytearray()
+    # Guarantee empty halves, a merge across several runs, and both row orders.
+    ops = [(0, 0, 3), (0, n, 5), (0, n//2, 7), (1, 0, 3), (1, 2, 1), (2, 1, n-1), (2, n, n)]
+    for _ in range(500):
+        op = rng.randrange(3)
+        if op == 0:
+            ops.append((op, rng.randrange(n+1), rng.randrange(256)))
+        elif op == 1:
+            ops.append((op, *rng.sample(range(4), 2)))
+        else:
+            ops.append((op, *sorted(rng.choices(range(n+1), k=2))))
+    for op, i, j in ops:
+        data.extend((op, i, j))
+        if op == 0:
+            grid[:i] = bytes((x+j) % 256 for x in grid[:i])
+            grid[i:] = bytes(x ^ j for x in grid[i:])
+        elif op == 1:
+            for k in range(width):
+                grid[j*width+k] = (grid[j*width+k] + grid[i*width+k]) % 256
+        else:
+            grid[i:j] = sorted(grid[i:j])
+        expected.extend(b"\0" + grid + b"\n")
+    return data, expected
+
 
 def expect(items, op, lo, hi, a, b):
     """Return the new list and the output, or None when the program has to stop."""
@@ -297,6 +427,50 @@ class WritableSlices(unittest.TestCase):
         run = subprocess.run([self.build(source, *SANITIZERS), *args], capture_output=True, timeout=30)
         self.assertEqual((run.returncode, run.stderr), (0, b""))
         return run.stdout.decode().splitlines()
+
+    def test_disjoint_edits_survive_each_crash_and_restart(self):
+        source = """
+use std.sort.{sort_by}
+use std.map.{by_usize}
+type State = {cells:Vec[usize]}
+fn restore(data:Bytes)->State = {
+  let mut v=Vec[usize]()
+  for i in 0..data.len { v.push(widen(data[i])) }
+  State(move(v))
+}
+fn image(in state:State)->Bytes = {
+  let b=buffer()
+  for i in 0..state.cells.len { buf_push(b,u8(state.cells[i])) }
+  buf_bytes(b)
+}
+fn split(s:Sim,mut a b:[usize],delta:usize)->Unit = {
+  for i in 0..a.len { a.set(i,(a[i]+delta)%256) }
+  if !work(s,"second half") { return () }
+  for i in 0..b.len { b.set(i,b[i]^delta) }
+}
+fn add(s:Sim,in a:[usize],mut b:[usize])->Unit = {
+  for k in 0..a.len {
+    if k==a.len/2 && !work(s,"second row half") { return () }
+    b.set(k,(b[k]+a[k])%256)
+  }
+}
+fn change(s:Sim,mut state:State,op:Bytes)->u8 = {
+  let i=widen(op[1])
+  let j=widen(op[2])
+  let n=state.cells.len
+  let w=n/4
+  if op[0]==0 {
+    split(s,mut state.cells[0..i],mut state.cells[i..n],j)
+  } else if op[0]==1 {
+    if i<j || j<i { add(s,state.cells[i*w..(i+1)*w],mut state.cells[j*w..(j+1)*w]) }
+  } else {
+    sort_by(mut state.cells[i..j],by_usize)
+  }
+  0
+}
+"""
+        code = self.compile(SIM + source + RESTARTS, "--std-root", ROOT / "std")
+        check_restarts(self, self.work, code, slice_edits)
 
     def test_indexed_loans_and_wide_values_match_snapshots_under_growth(self):
         source = """type Big = {a:usize,b:usize,c:usize,d:usize,e:usize}
