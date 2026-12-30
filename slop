@@ -792,7 +792,7 @@ try_native_check_proof() {
     fi
 
     verify_status=0
-    "$verifier_bin" --target native --verify-unit "$fast_work/unit.json" "$proof" </dev/null >"$fast_work/verify.out" 2>"$fast_work/verify.err" || verify_status=$?
+    "$verifier_bin" --target native --verify-unit - "$proof" <"$fast_work/unit.json" >"$fast_work/verify.out" 2>"$fast_work/verify.err" || verify_status=$?
     if [ "$verify_status" -eq 0 ]; then
         verify_out=$(cat "$fast_work/verify.out"; printf x)
         verify_count=''

@@ -536,6 +536,29 @@ exit 23
         self.assertEqual(root_ok.stderr, b"")
         self.assertIn(b"Replayed ", root_ok.stdout)
 
+        # 3b. Symlinked TMPDIR and symlinked proof parent directory (reproducing macOS /var -> /private/var).
+        tmp_link = self.work / "tmp_link"
+        tmp_link.symlink_to(self.tmp)
+        proof_dir = self.work / "proof_real"
+        proof_dir.mkdir()
+        (proof_dir / "increment.proof").write_bytes(inc_proof.read_bytes())
+        (proof_dir / "link.proof").symlink_to(proof_dir / "increment.proof")
+        proof_dir_link = self.work / "proof_dir_link"
+        proof_dir_link.symlink_to(proof_dir)
+        via_sym_ok = run_check(
+            inc_src, "--proof", proof_dir_link / "increment.proof",
+            env_override={"PYTHON": "/nonexistent", "TMPDIR": str(tmp_link) + "/"},
+        )
+        self.assertEqual(via_sym_ok.stderr, b"")
+        self.assertIn(b"Replayed ", via_sym_ok.stdout)
+        via_sym_leaf_fail = run_check(
+            inc_src, "--proof", proof_dir_link / "link.proof",
+            env_override={"PYTHON": "/nonexistent", "TMPDIR": str(tmp_link) + "/"},
+            status=1,
+        )
+        self.assertEqual(via_sym_leaf_fail.stdout, b"")
+        self.assertTrue(via_sym_leaf_fail.stderr)
+
         # Sentinel Python that fails and records a marker if ever invoked.
         py_marker = self.work / "python_invoked"
         sentinel_py = self.write(

@@ -92,6 +92,39 @@ fn read_regular_lstat(path:Bytes,limit:usize,strict_regular:Bool)->Result[Bytes,
   Ok(buf_take_bytes(dst))
 }
 
+fn canonical_parent_path(path:Bytes)->Bytes = {
+  let mut slash=path.len
+  for i in 0..path.len {
+    if path[i]==47 { slash=i }
+  }
+  if slash==path.len { return "" }
+  let leaf=path[slash+1..path.len]
+  if leaf.len==0 || leaf=="." || leaf==".." { return "" }
+  let parent=if slash==0 then "/" else path[0..slash]
+  let real_parent=real_path(parent)
+  if real_parent.len==0 { return "" }
+  let dst=buffer()
+  buf_append(dst,real_parent)
+  if real_parent[real_parent.len-1]!=47 { buf_push(dst,47) }
+  buf_append(dst,leaf)
+  buf_take_bytes(dst)
+}
+
+fn read_via_canonical_parent(path:Bytes,limit:usize,strict_regular:Bool)->Result[Bytes,Bytes] = {
+  let fail=if strict_regular then "expected a regular certificate file" else "cannot read input file"
+  let info=words(4)
+  if stat_path(path,info)!=0 || (word_get(info,0) & 61440)!=32768 { return Err(fail) }
+  let canon=canonical_parent_path(path)
+  if canon.len==0 || canon==path { return Err(fail) }
+  match read_regular(canon,limit) {
+    Ok(data) => Ok(data),
+    Err(err) => match err {
+      TooLarge(p) => Err("certificate exceeds the size limit"),
+      ReadFailed(ie) => Err(fail)
+    }
+  }
+}
+
 fn read_input(path:Bytes,limit:usize,strict_regular:Bool)->Result[Bytes,Bytes] = {
   if path=="-" { return read_stdin_bounded(limit) }
   match read_regular(path,limit) {
@@ -107,7 +140,7 @@ fn read_input(path:Bytes,limit:usize,strict_regular:Bool)->Result[Bytes,Bytes] =
           Err(if strict_regular then "expected a regular certificate file" else "cannot read input file")
         },
         MissingPath(fe) => Err(if strict_regular then "expected a regular certificate file" else "cannot read input file"),
-        WrongKind(fe) => Err(if strict_regular then "expected a regular certificate file" else "cannot read input file")
+        WrongKind(fe) => read_via_canonical_parent(path,limit,strict_regular)
       }
     }
   }

@@ -1572,6 +1572,36 @@ class CertificateSchemaAndFuzzTests(NativeKernelBase):
 
             self.assertEqual(subprocess.run([str(self._binary), "--parse-cert", str(work)], capture_output=True).returncode, 1)
 
+            # Parent directory symlinks (such as macOS /var -> /private/var or /tmp -> /private/tmp)
+            # are accepted for regular files, while symlinked/oversized/directory leaves remain rejected.
+            real_copy = work / "valid.proof"
+            real_copy.write_bytes(valid_cert.read_bytes())
+            with tempfile.TemporaryDirectory(prefix="slop-cert-link-") as link_tmp:
+                dir_link = Path(link_tmp).resolve() / "via_link"
+                dir_link.symlink_to(work)
+                r_parent_ok = subprocess.run(
+                    [str(self._binary), "--parse-cert", str(dir_link / "valid.proof")],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r_parent_ok.returncode, 0, r_parent_ok.stderr)
+                self.assertEqual(r_parent_ok.stdout.strip(), "valid")
+                self.assertEqual(
+                    subprocess.run([str(self._binary), "--parse-cert", str(dir_link / "link.proof")], capture_output=True).returncode,
+                    1,
+                )
+                r_parent_big = subprocess.run(
+                    [str(self._binary), "--parse-cert", str(dir_link / "big.proof")],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r_parent_big.returncode, 1)
+                self.assertIn("size limit", r_parent_big.stderr)
+                self.assertEqual(
+                    subprocess.run([str(self._binary), "--parse-cert", str(dir_link)], capture_output=True).returncode,
+                    1,
+                )
+
     def test_adversarial_seeded_fuzzing_100_percent_parity(self):
         rng = random.Random(424242)
         base_cases = json.loads(CASES_JSON.read_bytes())["questions"]
