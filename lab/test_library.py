@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import struct
@@ -246,11 +247,18 @@ int main(void) {
     def test_elf_slices_and_real_c_caller(self):
         self.check_search("cc", arm=not native_proof.linux_x86_64())
 
-    @unittest.skipUnless(native_proof.linux_x86_64() and shutil.which("aarch64-linux-gnu-gcc"), "cross GCC required")
+    @unittest.skipUnless(native_proof.linux_x86_64(), "Linux x86-64 required")
     def test_cross_compiled_elf_slices_and_offline_recheck(self):
-        self.check_search("aarch64-linux-gnu-gcc", arm=True, cross=True)
+        cc = "aarch64-linux-gnu-gcc"
+        if not shutil.which(cc):
+            from tools.wasm import find_zig
+            # Zig needs -lc for target headers under -nostdlib. Link
+            # only if used, since the ELF proof rejects dependencies.
+            cc = shlex.join([os.fspath(find_zig()), "cc", "-target", "aarch64-linux-gnu", "-Wl,--as-needed", "-lc"])
+        self.check_search(cc, arm=True, cross=True)
 
     def check_search(self, cc, *, arm, cross=False):
+        self.output = self.work/"last good.so"
         header, caller, host = (self.work/name for name in ("bytes.h", "caller.c", "caller"))
         self.env["CC"] = cc
         exports = [word for name in NAMES for word in ("--export", name)]
@@ -271,8 +279,8 @@ int main(void) {
             for name in ("locate", "lower_bound", "first_line"):
                 self.assertEqual((rows[name]["loops"], rows[name]["result_check"]), (1, "unique_contract"))
         caller.write_text(CALLER)
-        subprocess.run([cc, "-std=c11", "-pedantic-errors", "-Werror", caller, self.output, "-o", host],
-                       check=True, timeout=20)
+        subprocess.run([*shlex.split(cc), "-std=c11", "-pedantic-errors", "-Werror", caller, self.output, "-o", host],
+                       check=True, cwd=self.work, timeout=120)
         if not cross or shutil.which("qemu-aarch64") and Path("/usr/aarch64-linux-gnu").is_dir():
             run = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu", host] if cross else [host]
             subprocess.run(run, check=True, cwd=self.work, timeout=10)
