@@ -1,0 +1,161 @@
+// Values point into the immutable term arena. Updating a field copies
+// only the records on its path, so earlier reads keep their old value.
+use tools.native_kernel.arithmetic.{compare}
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.terms.{Terms,bundle,choose,conjunction,num,part,scalar,select_value,truth,two,unary}
+use tools.native_kernel.unit.{Layout,Program,Syntax,arity,child,integer,layout,member}
+
+pub fn copy_env(env:WordMap)->WordMap = {
+  let local=word_map()
+  for i in 0..map_len(env) {
+    let key=map_key(env,i)
+    map_put(local,key,map_get(env,key))
+  }
+  local
+}
+
+pub fn join_env(mut t:Terms,env yes no:WordMap,test:usize)->Unit = {
+  for i in 0..map_len(env) {
+    let key=map_key(env,i)
+    let a=map_get(yes,key)
+    let b=map_get(no,key)
+    map_put(env,key,select_value(mut t,test,a,b))
+  }
+}
+
+pub fn fits(in t:Terms,v:usize,ty:Bytes)->Bool = {
+  if scalar(t,v) { return if t.nodes[v].boolean then ty=="Bool" else integer(ty) }
+  v!=0 && t.nodes[v].atom==ty
+}
+
+pub fn fields(in p:Program,in t:Terms,d:Layout,v:usize)->WordMap = {
+  let env=word_map()
+  for i in 0..d.count { map_put(env,p.params[d.first+i].name,part(t,v,i)) }
+  env
+}
+
+pub fn project(in p:Program,in t:Terms,v:usize,key:Bytes)->Result[usize,Fail] = {
+  if t.nodes[v].op!="record" { return Err(Fail) }
+  let d=layout(p,t.nodes[v].atom)?
+  Ok(part(t,v,member(p,d,key)?))
+}
+
+pub fn place(in p:Program,n:Syntax)->Result[Bytes,Fail] = {
+  if n.kind=="NAME" { return Ok(n.text) }
+  if n.kind=="project" && arity(n)==2 && child(p,n,1).kind=="NAME" {
+    let base=place(p,child(p,n,0))?
+    return Ok(join_bytes(join_bytes(base,"."),child(p,n,1).text))
+  }
+  if (n.kind!="field" && n.kind!="length" && n.kind!="variable" && n.kind!="borrow_mut") ||
+     arity(n)==0 { return Err(Fail) }
+  let dst=buffer()
+  for i in 0..arity(n) {
+    let key=child(p,n,i)
+    if key.kind!="NAME" { return Err(Fail) }
+    if i>0 { buf_push(dst,46) }
+    buf_append(dst,key.text)
+  }
+  Ok(buf_take_bytes(dst))
+}
+
+pub fn root(path:Bytes)->Bytes = {
+  for i in 0..path.len { if path[i]==46 { return path[0..i] } }
+  path
+}
+
+pub fn lookup(in p:Program,in t:Terms,env:WordMap,path:Bytes)->Result[usize,Fail] = {
+  let name=root(path)
+  if !map_has(env,name) { return Err(Fail) }
+  let mut v=map_get(env,name)
+  let mut start=name.len+1
+  for i in start..path.len+1 {
+    if i==path.len || path[i]==46 {
+      v=project(p,t,v,path[start..i])?
+      start=i+1
+    }
+  }
+  Ok(v)
+}
+
+fn replace(in p:Program,mut t:Terms,v:usize,path:Bytes,item:usize)->Result[usize,Fail] = {
+  if path.len==0 { return Ok(item) }
+  if t.nodes[v].op!="record" { return Err(Fail) }
+  let d=layout(p,t.nodes[v].atom)?
+  if d.hidden { return Err(Fail) }
+  let key=root(path)
+  let i=member(p,d,key)?
+  let tail=if key.len==path.len then "" else path[key.len+1..path.len]
+  let old=part(t,v,i)
+  let next=replace(p,mut t,old,tail,item)?
+  if !fits(t,next,p.params[d.first+i].ty) { return Err(Fail) }
+  let children=words(0)
+  for j in 0..d.count { word_push(children,if j==i then next else part(t,v,j)) }
+  Ok(bundle(mut t,"record",d.ty,children))
+}
+
+pub fn update(in p:Program,mut t:Terms,env:WordMap,path:Bytes,v:usize)->Result[Unit,Fail] = {
+  let name=root(path)
+  if !map_has(env,name) { return Err(Fail) }
+  let tail=if name.len==path.len then "" else path[name.len+1..path.len]
+  let changed=replace(p,mut t,map_get(env,name),tail,v)?
+  map_put(env,name,changed)
+  Ok()
+}
+
+fn equal(mut t:Terms,a b:usize)->Result[usize,Fail] = {
+  if scalar(t,a) { return compare(mut t,"==",a,b) }
+  let x=t.nodes[a]
+  let y=t.nodes[b]
+  if a==0 || x.atom!=y.atom || x.op!=y.op || x.count!=y.count { return Err(Fail) }
+  if x.op=="marker" { return Ok(truth(mut t,true)) }
+  let tests=words(0)
+  if x.op=="record" {
+    for i in 0..x.count {
+      let l=part(t,a,i)
+      let r=part(t,b,i)
+      word_push(tests,equal(mut t,l,r)?)
+    }
+    return Ok(conjunction(mut t,tests))
+  }
+  let left=part(t,a,0)
+  let right=part(t,b,0)
+  let tag=compare(mut t,"==",left,right)?
+  if x.op=="static_callback" { return Ok(tag) }
+  if x.op=="option" && (t.nodes[left].atom=="false" || t.nodes[right].atom=="false") { return Ok(tag) }
+  if x.op=="result" {
+    let ok=part(t,a,1)
+    let other=part(t,b,1)
+    let good=equal(mut t,ok,other)?
+    let err=part(t,a,2)
+    let rest=part(t,b,2)
+    let bad=equal(mut t,err,rest)?
+    let same=choose(mut t,left,good,bad)
+    return Ok(two(mut t,"and",tag,same))
+  }
+  word_push(tests,tag)
+  for i in 1..x.count {
+    let l=part(t,a,i)
+    let r=part(t,b,i)
+    if l==0 { continue }
+    let digits=number_text(i-1)
+    if x.op=="tags" && ((t.nodes[left].op=="int" && t.nodes[left].atom!=digits) ||
+                         (t.nodes[right].op=="int" && t.nodes[right].atom!=digits)) { continue }
+    let same=equal(mut t,l,r)?
+    let mut guard=left
+    if x.op=="tags" {
+      let index=num(mut t,digits)
+      guard=two(mut t,"=",left,index)
+    }
+    word_push(tests,two(mut t,"=>",guard,same))
+  }
+  Ok(conjunction(mut t,tests))
+}
+
+pub fn relation(mut t:Terms,op:Bytes,a b:usize)->Result[usize,Fail] = {
+  if scalar(t,a) && scalar(t,b) { return compare(mut t,op,a,b) }
+  if op!="==" && op!="!=" { return Err(Fail) }
+  let same=equal(mut t,a,b)?
+  if op=="==" { return Ok(same) }
+  if t.nodes[a].op=="marker" { return Ok(truth(mut t,false)) }
+  Ok(unary(mut t,"not",same))
+}

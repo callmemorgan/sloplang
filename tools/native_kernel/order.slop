@@ -1,7 +1,7 @@
 // A runtime cycle needs decreasing measures. A proof call must instead
 // depend on a completed proof, even when the runtime graph is acyclic.
 use tools.native_kernel.bigint.{Fail}
-use tools.native_kernel.unit.{Program,Syntax,arity,at,child}
+use tools.native_kernel.unit.{Program,Span,Syntax,arity,at,child,layout}
 
 type Graph = {edges:Words,links:Words}
 
@@ -14,10 +14,24 @@ fn edge(in p:Program,caller:usize,n:Syntax,runtime logical:Graph)->Result[Unit,F
   if n.kind=="proof_call" {
     if !map_has(p.symbols,n.text) { return Err(Fail) }
     connect(logical,caller*p.funcs.len,map_get(p.symbols,n.text))
+  } else if n.kind=="indirect_call" {
+    let d=layout(p,n.text)?
+    if d.kind!="static_callback" || d.providers.len==0 { return Err(Fail) }
+    for i in 0..d.providers.len { connect(runtime,caller*p.funcs.len,at(p,d.providers,i)) }
   } else if n.kind=="call" && arity(n)>0 {
     let name=child(p,n,0).text
     if map_has(p.symbols,name) {
       connect(runtime,caller*p.funcs.len,map_get(p.symbols,name))
+    } else if n.ty=="" {
+      // A logical call through a parameter needs every provider's
+      // equation, even if this function never invokes it at runtime.
+      let f=p.funcs[caller]
+      for i in 0..f.count {
+        let param=p.params[f.first+i]
+        if name!=param.name || !map_has(p.types,param.ty) { continue }
+        let d=layout(p,param.ty)?
+        for j in 0..d.providers.len { connect(logical,caller*p.funcs.len,at(p,d.providers,j)) }
+      }
     }
   }
   for j in 0..arity(n) { edge(p,caller,child(p,n,j),runtime,logical)? }
@@ -31,7 +45,7 @@ fn discover(seen inserted:Words,i:usize)->Unit = {
   }
 }
 
-fn before(a b:Bytes)->Bool = {
+pub fn before(a b:Bytes)->Bool = {
   for i in 0..a.len {
     if i>=b.len { return false }
     if a[i]!=b[i] { return a[i]<b[i] }
@@ -63,7 +77,44 @@ fn add_group(in p:Program,group:usize)->Unit = {
   }
 }
 
+// A reference has a stable ordinal in the sorted set of providers.
+// Only references in checked bodies can introduce a runtime choice.
+fn providers(mut p:Program)->Result[Unit,Fail] = {
+  for i in 0..p.layouts.len {
+    let mut d=p.layouts[i]
+    if d.kind!="static_callback" { continue }
+    let first=word_len(p.refs)
+    let seen=word_map()
+    for j in 1..p.tree.len {
+      let n=p.tree[j]
+      if n.kind!="function_ref" || n.ty!=d.ty || map_has(seen,n.text) { continue }
+      if !map_has(p.symbols,n.text) || arity(n)!=1 || child(p,n,0).text!=n.text { return Err(Fail) }
+      let index=map_get(p.symbols,n.text)
+      let f=p.funcs[index]
+      if f.count+1!=d.count || f.result!=p.params[d.first+f.count].ty { return Err(Fail) }
+      for k in 0..f.count {
+        let param=p.params[f.first+k]
+        if param.mode!="values" || param.ty!=p.params[d.first+k].ty { return Err(Fail) }
+      }
+      map_put(seen,n.text,1)
+      let mut pos=word_len(p.refs)
+      word_push(p.refs,index)
+      while pos>first decreases pos {
+        let prev=word_get(p.refs,pos-1)
+        if before(p.funcs[prev].symbol,n.text) { break }
+        word_set(p.refs,pos,prev)
+        pos=pos-1
+      }
+      word_set(p.refs,pos,index)
+    }
+    d.providers=Span(first,word_len(p.refs)-first)
+    p.layouts.set(i,d)
+  }
+  Ok()
+}
+
 pub fn plan(mut p:Program,wasm:Bool)->Result[Unit,Fail] = {
+  providers(mut p)?
   let n=p.funcs.len
   let runtime=words(n*n)
   let logical=words(n*n)

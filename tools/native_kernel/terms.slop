@@ -46,7 +46,25 @@ pub fn num(mut t:Terms,digits:Bytes)->usize = add(mut t,"int",digits,0,false)
 
 pub fn truth(mut t:Terms,b:Bool)->usize = add(mut t,"bool",if b then "true" else "false",0,true)
 
-pub fn scalar(in t:Terms,id:usize)->Bool = id!=0 && t.nodes[id].op!="result"
+// Composite values are internal. Only their scalar leaves can reach visit.
+pub fn scalar(in t:Terms,id:usize)->Bool = {
+  let k=t.nodes[id].op
+  id!=0 && k!="record" && k!="result" && k!="tags" && k!="option" && k!="marker" && k!="static_callback"
+}
+
+pub fn part(in t:Terms,v i:usize)->usize = word_get(t.args,t.nodes[v].first+i)
+
+pub fn bundle(mut t:Terms,kind ty:Bytes,items:Words)->usize = {
+  for i in 0..word_len(items) { word_push(t.args,word_get(items,i)) }
+  add(mut t,kind,ty,word_len(items),false)
+}
+
+pub fn outcome(mut t:Terms,ty:Bytes,ok success error:usize)->usize = {
+  word_push(t.args,ok)
+  word_push(t.args,success)
+  word_push(t.args,error)
+  add(mut t,"result",ty,3,false)
+}
 
 pub fn unary(mut t:Terms,op:Bytes,a:usize)->usize = {
   let boolean=op=="not"
@@ -59,31 +77,52 @@ pub fn two(mut t:Terms,op:Bytes,a b:usize)->usize = {
   let logic=op=="and" || op=="or" || op=="=>"
   let eq=op=="=" || op=="!="
   let cmp=op=="<" || op==">" || op=="<=" || op==">="
-  if !scalar(t,a) || !scalar(t,b) || (op!="result" &&
-     (t.nodes[a].boolean!=t.nodes[b].boolean || (!eq && t.nodes[a].boolean!=logic))) { t.invalid=true }
+  if !scalar(t,a) || !scalar(t,b) ||
+     t.nodes[a].boolean!=t.nodes[b].boolean || (!eq && t.nodes[a].boolean!=logic) { t.invalid=true }
   word_push(t.args,a)
   word_push(t.args,b)
   add(mut t,op,"",2,logic || eq || cmp)
 }
 
-pub fn conjunction(mut t:Terms,items:Words)->usize = {
+pub fn junction(mut t:Terms,op:Bytes,items:Words)->usize = {
   for i in 0..word_len(items) {
     let a=word_get(items,i)
     if !t.nodes[a].boolean { t.invalid=true }
     word_push(t.args,a)
   }
-  add(mut t,"and","",word_len(items),true)
+  add(mut t,op,"",word_len(items),true)
 }
 
-pub fn select_value(mut t:Terms,test yes no:usize)->usize = {
+pub fn conjunction(mut t:Terms,items:Words)->usize = junction(mut t,"and",items)
+
+pub fn choose(mut t:Terms,test yes no:usize)->usize = {
   if !t.nodes[test].boolean || !scalar(t,yes) || !scalar(t,no) ||
      t.nodes[yes].boolean!=t.nodes[no].boolean { t.invalid=true }
-  if yes==no { return yes }
   word_push(t.args,test)
   word_push(t.args,yes)
   word_push(t.args,no)
   let boolean=t.nodes[yes].boolean
   add(mut t,"if","",3,boolean)
+}
+
+pub fn select_value(mut t:Terms,test yes no:usize)->usize = {
+  if yes==no { return yes }
+  if scalar(t,yes) { return choose(mut t,test,yes,no) }
+  let a=t.nodes[yes]
+  let b=t.nodes[no]
+  if a.op!=b.op || a.atom!=b.atom || a.count!=b.count || !t.nodes[test].boolean {
+    t.invalid=true
+    return 0
+  }
+  if a.op=="marker" { return yes }
+  let items=words(0)
+  for i in 0..a.count {
+    let x=part(t,yes,i)
+    let y=part(t,no,i)
+    let v=if i==0 && a.op!="record" then choose(mut t,test,x,y) else select_value(mut t,test,x,y)
+    word_push(items,v)
+  }
+  bundle(mut t,a.op,a.atom,items)
 }
 
 pub fn limits(mut t:Terms,value:usize,ty:Bytes,bits:usize)->usize = {
@@ -94,11 +133,27 @@ pub fn limits(mut t:Terms,value:usize,ty:Bytes,bits:usize)->usize = {
   two(mut t,"and",lower,upper)
 }
 
-pub fn fresh(mut t:Terms,ty:Bytes,bits:usize)->usize = {
+fn symbol(mut t:Terms,ty:Bytes)->usize = {
   t.serial=t.serial+1
   let name=join_bytes(join_bytes("\"v",number_text(t.serial)),"\"")
   if ty=="Bool" { return add(mut t,"Bool",name,0,true) }
-  let v=add(mut t,"Int",name,0,false)
+  add(mut t,"Int",name,0,false)
+}
+
+pub fn fresh_tag(mut t:Terms,count:usize)->usize = {
+  let v=symbol(mut t,"Int")
+  let lo=num(mut t,"0")
+  let hi=num(mut t,number_text(count))
+  let bottom=two(mut t,">=",v,lo)
+  let top=two(mut t,"<",v,hi)
+  word_push(t.facts,bottom)
+  word_push(t.facts,top)
+  v
+}
+
+pub fn fresh(mut t:Terms,ty:Bytes,bits:usize)->usize = {
+  let v=symbol(mut t,ty)
+  if ty=="Bool" { return v }
   let lo=num(mut t,bound(ty,bits,false))
   let hi=num(mut t,bound(ty,bits,true))
   let lower=two(mut t,">=",v,lo)
@@ -149,7 +204,7 @@ fn write_question(in t:Terms,root site:usize)->Result[Unit,Fail] = {
   buf_push(dst,44)
   buf_append(dst,number_text(t.owner.start))
   buf_push(dst,44)
-  buf_append(dst,number_text(site))
+  buf_append(dst,if site==usize_max() then "null" else number_text(site))
   buf_append(dst,"],")
   let start=buf_size(dst)
   buf_push(dst,91)

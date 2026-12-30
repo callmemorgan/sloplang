@@ -1,0 +1,87 @@
+// A jump freezes the values visible at the loop head, dropping bindings
+// introduced in the body or a match arm.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.order.{before}
+use tools.native_kernel.terms.{Terms,junction,select_value}
+use tools.native_kernel.unit.{Program,Syntax,arity,child,layout,member}
+use tools.native_kernel.values.{place,root}
+
+pub type Jumps = {head:WordMap,breaks:Words,continues:Words}
+
+pub fn jumps(head:WordMap)->Jumps = Jumps(head,words(0),words(0))
+
+pub fn freeze(head env:WordMap,items:Words,guard:usize)->Unit = {
+  word_push(items,guard)
+  for i in 0..map_len(head) { word_push(items,map_get(env,map_key(head,i))) }
+}
+
+pub fn resume(mut t:Terms,head env:WordMap,items:Words,live:usize)->usize = {
+  let guards=words(0)
+  word_push(guards,live)
+  let stride=map_len(head)+1
+  for i in 0..word_len(items)/stride {
+    let guard=word_get(items,i*stride)
+    word_push(guards,guard)
+    for j in 0..map_len(head) {
+      let key=map_key(head,j)
+      let v=word_get(items,i*stride+1+j)
+      map_put(env,key,select_value(mut t,guard,v,map_get(env,key)))
+    }
+  }
+  junction(mut t,"or",guards)
+}
+
+pub fn writes(in p:Program,n:Syntax,env modified:WordMap,header measure:Bool)->Result[Unit,Fail] = {
+  let k=n.kind
+  if header && (k=="assign" || k=="store" || k=="try" || k=="return" || k=="loop" ||
+                k=="range_loop" || k=="break" || k=="continue") { return Err(Fail) }
+  if measure && (k=="borrow_mut" || k=="indirect_call" ||
+     (k=="call" && arity(n)>0 && map_has(p.symbols,child(p,n,0).text))) { return Err(Fail) }
+  if k=="assign" || k=="store" || k=="borrow_mut" {
+    if arity(n)==0 { return Err(Fail) }
+    let path=place(p,if k=="borrow_mut" then n else child(p,n,0))?
+    if map_has(env,root(path)) { map_put(modified,path,1) }
+  }
+  for i in 0..arity(n) { writes(p,child(p,n,i),env,modified,header,measure)? }
+  Ok()
+}
+
+// Replacing a whole record subsumes any writes to its fields. Otherwise
+// the untouched siblings survive. Sort paths before allocating fresh names.
+pub fn ordered(modified:WordMap)->Words = {
+  let result=words(0)
+  for i in 0..map_len(modified) {
+    let path=map_key(modified,i)
+    let mut covered=false
+    for j in 0..path.len {
+      if path[j]==46 && map_has(modified,path[0..j]) { covered=true }
+    }
+    if covered { continue }
+    let mut pos=word_len(result)
+    word_push(result,i)
+    while pos>0 decreases pos {
+      let prev=word_get(result,pos-1)
+      if !before(path,map_key(modified,prev)) { break }
+      word_set(result,pos,prev)
+      pos=pos-1
+    }
+    word_set(result,pos,i)
+  }
+  result
+}
+
+pub fn place_type(in p:Program,locals types:WordMap,path:Bytes)->Result[Bytes,Fail] = {
+  let name=root(path)
+  if !map_has(locals,name) { return Err(Fail) }
+  let mut ty=map_key(types,map_get(locals,name))
+  let mut start=name.len+1
+  for i in start..path.len+1 {
+    if i==path.len || path[i]==46 {
+      let d=layout(p,ty)?
+      if d.kind!="record" { return Err(Fail) }
+      ty=p.params[d.first+member(p,d,path[start..i])?].ty
+      start=i+1
+    }
+  }
+  Ok(ty)
+}

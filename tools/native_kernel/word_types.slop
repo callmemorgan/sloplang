@@ -1,0 +1,207 @@
+// The compiler resolves machine words but leaves proof syntax untyped.
+// Resolve bit operations at the declaration, before substituting a caller's
+// values. A literal can take a type from the expression around it.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.bits.{operation}
+use tools.native_kernel.unit.{Program,Syntax,arity,at,child,constructor,integer}
+use tools.native_kernel.values.{copy_env}
+
+type Names = {types:WordMap,env:WordMap}
+
+fn bind(names:Names,key ty:Bytes)->Unit = {
+  if !map_has(names.types,ty) { map_put(names.types,ty,map_len(names.types)) }
+  map_put(names.env,key,map_get(names.types,ty))
+}
+
+fn local(names:Names)->Names = Names(names.types,copy_env(names.env))
+
+fn join(x y:Bytes)->Bytes = {
+  if x==y || y=="" { return x }
+  if x=="" { return y }
+  if x=="?" || y=="?" { return "?" }
+  if x=="-" { return y }
+  if y=="-" { return x }
+  "!"
+}
+
+fn default_type(ty:Bytes)->Bytes =
+  if ty=="" then "usize" else if ty=="-" then "i64" else if ty=="!" then "?" else ty
+
+fn arm_names(in p:Program,arm:Syntax,names:Names,ty:Bytes)->Names = {
+  let inner=local(names)
+  if arity(arm)==3 && map_has(p.types,ty) {
+    let d=p.layouts[map_get(p.types,ty)]
+    for i in 0..d.count {
+      let param=p.params[d.first+i]
+      if param.name==arm.text { bind(inner,child(p,arm,1).text,param.ty) }
+    }
+  }
+  inner
+}
+
+fn infer(in p:Program,n:Syntax,names:Names)->Bytes = {
+  if n.ty!="" { return n.ty }
+  let k=n.kind
+  let count=arity(n)
+  if k=="number" { return "" }
+  if (k=="call" || k=="variable") && count>0 && !map_has(names.env,child(p,n,0).text) {
+    let named=constructor(p,n,"")
+    if named!="" {
+      let d=p.layouts[map_get(p.types,named)]
+      return if d.ty==d.family then d.ty else ""
+    }
+  }
+  if k=="NAME" || (k=="variable" && count==1) {
+    let key=if k=="NAME" then n.text else child(p,n,0).text
+    if map_has(names.env,key) { return map_key(names.types,map_get(names.env,key)) }
+    if integer(key) { return key }
+    return "?"
+  }
+  if count==0 { return "?" }
+  let head=child(p,n,0)
+  if k=="minus" || k=="complement" {
+    let ty=infer(p,head,names)
+    return if k=="minus" && ty=="" then "-" else ty
+  }
+  if (k=="binary" || k=="branch") && count==3 || (k=="add" || k=="sub") && count==2 {
+    let ty=infer(p,child(p,n,if k=="branch" then 1 else 0),names)
+    let op=child(p,n,1).text
+    if k=="binary" && (op=="<<" || op==">>") { return ty }
+    return join(ty,infer(p,child(p,n,count-1),names))
+  }
+  if (k=="field" || k=="project" || k=="length") && count==2 {
+    let ty=infer(p,head,names)
+    if integer(ty) { return ty }
+    if map_has(p.types,ty) {
+      let d=p.layouts[map_get(p.types,ty)]
+      for i in 0..d.count {
+        let param=p.params[d.first+i]
+        if param.name==child(p,n,1).text { return param.ty }
+      }
+    }
+  }
+  if k=="proof_call" && map_has(p.symbols,n.text) { return p.funcs[map_get(p.symbols,n.text)].result }
+  if k=="call" {
+    if integer(head.text) { return head.text }
+    if head.text=="widen" { return "usize" }
+    if head.text=="old" && count==2 { return infer(p,child(p,n,1),names) }
+    if (head.text=="trunc_div" || head.text=="trunc_rem") && count==3 {
+      return join(infer(p,child(p,n,1),names),infer(p,child(p,n,2),names))
+    }
+  }
+  if k=="match" {
+    let ty=infer(p,head,names)
+    let mut result=""
+    for i in 1..count {
+      let arm=child(p,n,i)
+      if arity(arm)==0 { return "?" }
+      let inner=arm_names(p,arm,names,ty)
+      result=join(result,infer(p,child(p,arm,arity(arm)-1),inner))
+    }
+    return result
+  }
+  "?"
+}
+
+fn settle(mut p:Program,index:usize,names:Names,want:Bytes,logic:Bool)->Result[Unit,Fail] = {
+  let mut n=p.tree[index]
+  let k=n.kind
+  let count=arity(n)
+  if count==0 { return Ok() }
+  let proof=logic || k=="invariant" || k=="prove" || k=="ghost"
+  let mut scope=names
+  if k=="block" || k=="loop" || k=="range_loop" { scope=local(names) }
+  if k=="range_loop" { bind(scope,child(p,n,0).text,"usize") }
+  let own=if proof then infer(p,n,scope) else n.ty
+  let mut ty=join(own,want)
+  let bit=operation(p,n)
+  if proof && bit {
+    ty=if own=="" || own=="-" then default_type(ty) else own
+    if !integer(ty) { return Err(Fail) }
+    n.ty=ty
+    p.tree.set(index,n)
+  }
+  let head=child(p,n,0)
+  let named=if proof && k=="call" then constructor(p,n,ty) else ""
+  let shift=k=="binary" && count==3 && (child(p,n,1).text=="<<" || child(p,n,1).text==">>")
+  for i in 0..count {
+    let part=child(p,n,i)
+    if k=="match" && i>0 {
+      if arity(part)<2 { return Err(Fail) }
+      let inner=arm_names(p,part,scope,infer(p,head,scope))
+      let last=at(p,part.args,arity(part)-1)
+      settle(mut p,last,inner,ty,proof)?
+      continue
+    }
+    let mut hint=""
+    if proof {
+      if k=="compare" && i%2==0 {
+        let first=if i<2 then 0 else i-2
+        let end=if i+3<count then i+3 else count
+        for j in first..end {
+          if j%2==0 { hint=join(hint,infer(p,child(p,n,j),scope)) }
+        }
+      } else if (bit && (!shift || i==0)) || k=="minus" || k=="add" || k=="sub" ||
+                (k=="binary" && !shift) || (k=="branch" && i>0) {
+        hint=ty
+      } else if k=="proof_call" && i>0 && map_has(p.symbols,n.text) {
+        let f=p.funcs[map_get(p.symbols,n.text)]
+        if i<=f.count { hint=p.params[f.first+i-1].ty }
+      } else if named!="" && i>0 {
+        let d=p.layouts[map_get(p.types,named)]
+        if d.kind=="record" && i<=d.count { hint=p.params[d.first+i-1].ty }
+        else {
+          for j in 0..d.count {
+            let param=p.params[d.first+j]
+            if param.name==head.text { hint=param.ty }
+          }
+        }
+      } else if k=="call" && (head.text=="trunc_div" || head.text=="trunc_rem") { hint=ty }
+      else if k=="call" && head.text=="widen" && i==1 { hint="u8" }
+    }
+    let id=at(p,n.args,i)
+    settle(mut p,id,scope,hint,proof)?
+  }
+  if k=="mutable" || k=="typed_mutable" || k=="bind" || k=="typed_bind" || k=="ghost" {
+    let rhs=child(p,n,count-1)
+    bind(names,head.text,if n.ty!="" then n.ty else default_type(infer(p,rhs,names)))
+  }
+  Ok()
+}
+
+pub fn annotate(mut p:Program)->Result[Unit,Fail] = {
+  let mut needed=false
+  for i in 1..p.tree.len {
+    if p.tree[i].ty=="" && operation(p,p.tree[i]) { needed=true }
+  }
+  if !needed { return Ok() }
+  for i in 0..p.funcs.len {
+    let f=p.funcs[i]
+    let names=Names(word_map(),word_map())
+    for j in 0..f.count {
+      let param=p.params[f.first+j]
+      bind(names,param.name,param.ty)
+    }
+    settle(mut p,f.body,local(names),"",false)?
+    bind(names,"out",f.result)
+    for j in 0..f.pre.len {
+      let id=at(p,f.pre,j)
+      settle(mut p,id,names,"",true)?
+    }
+    for j in 0..f.post.len {
+      let id=at(p,f.post,j)
+      settle(mut p,id,names,"",true)?
+    }
+    if f.measure!=0 { settle(mut p,f.measure,names,"",true)? }
+  }
+  for i in 0..word_len(p.rules) {
+    let d=p.layouts[word_get(p.rules,i)]
+    let names=Names(word_map(),word_map())
+    for j in 0..d.count {
+      let param=p.params[d.first+j]
+      bind(names,param.name,param.ty)
+    }
+    settle(mut p,d.rule,names,"",true)?
+  }
+  Ok()
+}

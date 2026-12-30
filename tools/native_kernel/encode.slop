@@ -1,35 +1,82 @@
-// Symbolic evaluation of scalar proof units. A machine path includes
+// Symbolic evaluation of checked proof units. A machine path includes
 // enclosing guards. The live condition separately tracks early returns.
 // A zero logical path substitutes a clause already checked for totality.
-use tools.native_kernel.arithmetic.{arithmetic,check_range,compare,digits,divide}
+use tools.native_kernel.arithmetic.{arithmetic,check_range,digits,divide}
+use tools.native_kernel.bits.{BitCache,bit_cache,combine,operation,width}
 use tools.native_kernel.bigint.{BigPool,Fail}
+use tools.native_kernel.flow.{Jumps,freeze,jumps,ordered,place_type,resume,writes}
 use tools.native_kernel.json.{JsonDoc}
 use tools.native_kernel.order.{plan}
-use tools.native_kernel.terms.{Terms,ask,bound,conjunction,fresh,guarded,num,prove_goal,scalar,select_value,terms,truth,two,unary}
-use tools.native_kernel.unit.{Function,Program,Syntax,arity,at,child,integer,read_unit}
+use tools.native_kernel.terms.{Terms,ask,bound,bundle,choose,conjunction,fresh,fresh_tag,guarded,junction,num,outcome,part,prove_goal,scalar,select_value,terms,truth,two,unary}
+use tools.native_kernel.unit.{Function,Layout,Program,Span,Syntax,arity,at,child,constructor,integer,layout,member,read_unit,visible_in}
+use tools.native_kernel.values.{copy_env,fields,fits,join_env,lookup,place,project,relation,update}
+use tools.native_kernel.word_types.{annotate}
 
 type Scope = {env:WordMap,old:WordMap,path:usize,machine:Bool}
 type Check = {
   t:Terms,index:usize,live:usize,returns:Words,rank:usize,
-  depth:usize,steps:usize
+  depth:usize,steps:usize,fallback:usize,defining:Bytes,bits:BitCache,
+  locals:WordMap,types:WordMap,looping:Bool,has_loop:Bool,jumps:Jumps
 }
 
-fn copy_env(env:WordMap)->WordMap = {
-  let local=word_map()
-  for i in 0..map_len(env) {
-    let key=map_key(env,i)
-    map_put(local,key,map_get(env,key))
+fn start_check(f:Function,checker:Bytes,dst:Buffer,kinds:Words,index:usize,defining:Bytes)->Check =
+  Check(terms(f,checker,dst,kinds),index,1,words(0),0,0,0,0,defining,bit_cache(),
+        word_map(),word_map(),false,false,jumps(word_map()))
+
+// Fresh values allocate scalar leaves in the same order as the source
+// declaration. Inactive payloads still have their declared type and bounds.
+fn arbitrary(in p:Program,mut c:Check,ty:Bytes)->Result[usize,Fail] = {
+  if c.t.serial>=4096 || c.steps>=65536 { return Err(Fail) }
+  c.steps=c.steps+1
+  if integer(ty) || ty=="Bool" { return Ok(fresh(mut c.t,ty,p.bits)) }
+  let d=layout(p,ty)?
+  let items=words(0)
+  if d.kind=="marker" {
+    c.t.serial=c.t.serial+1
+  } else if d.kind=="static_callback" {
+    if d.providers.len==0 { return Err(Fail) }
+    word_push(items,fresh_tag(mut c.t,d.providers.len))
+    return Ok(bundle(mut c.t,d.kind,ty,items))
+  } else if d.kind=="tags" {
+    word_push(items,fresh_tag(mut c.t,d.count))
+  } else if d.kind!="record" {
+    word_push(items,fresh(mut c.t,"Bool",p.bits))
   }
-  local
+  for i in 0..d.count {
+    let payload=p.params[d.first+i].ty
+    if payload!="" { word_push(items,arbitrary(p,mut c,payload)?) }
+    else if d.kind=="tags" { word_push(items,0) }
+  }
+  let v=bundle(mut c.t,d.kind,ty,items)
+  if d.rule!=0 {
+    let env=fields(p,c.t,d,v)
+    let guard=if c.defining==ty then 1 else 0
+    let rule=clause(p,mut c,p.tree[d.rule],env,word_map(),guard)?
+    word_push(c.t.facts,rule)
+  }
+  Ok(v)
 }
 
-fn join_env(mut t:Terms,env yes no:WordMap,test:usize)->Unit = {
-  for i in 0..map_len(env) {
-    let key=map_key(env,i)
-    let a=map_get(yes,key)
-    let b=map_get(no,key)
-    if a!=b { map_put(env,key,select_value(mut t,test,a,b)) }
+fn outputs(in p:Program,mut c:Check,f:Function,args:WordMap)->Result[WordMap,Fail] = {
+  let after=copy_env(args)
+  for i in 0..f.count {
+    let param=p.params[f.first+i]
+    if param.mode=="exclusive" { map_put(after,param.name,arbitrary(p,mut c,param.ty)?) }
   }
+  if f.result!="Unit" { map_put(after,"out",arbitrary(p,mut c,f.result)?) }
+  Ok(after)
+}
+
+fn leave(in p:Program,mut c:Check,env:WordMap,taken v:usize)->Unit = {
+  word_push(c.returns,taken)
+  word_push(c.returns,if v==0 then c.fallback else v)
+  let f=c.t.owner
+  for i in 0..f.count {
+    let param=p.params[f.first+i]
+    if param.mode=="exclusive" { word_push(c.returns,map_get(env,param.name)) }
+  }
+  let not_taken=unary(mut c.t,"not",taken)
+  c.live=two(mut c.t,"and",c.live,not_taken)
 }
 
 fn active(mut c:Check,s:Scope)->usize = {
@@ -43,14 +90,15 @@ fn under(mut t:Terms,s:Scope,test:usize)->Scope = {
   Scope(if s.machine then copy_env(s.env) else s.env,s.old,path,s.machine)
 }
 
-fn guarded_value(in p:Program,mut c:Check,n:Syntax,s:Scope,test:usize)->Result[usize,Fail] = {
+fn guarded_value(in p:Program,mut c:Check,n:Syntax,s:Scope,test:usize,want:Bytes)->Result[usize,Fail] = {
   let local=under(mut c.t,s,test)
-  let v=value(p,mut c,n,local)?
+  let v=typed_value(p,mut c,n,local,want)?
   if s.machine { join_env(mut c.t,s.env,local.env,s.env,test) }
   Ok(v)
 }
 
 fn clause(in p:Program,mut c:Check,n:Syntax,env old:WordMap,guard:usize)->Result[usize,Fail] = {
+  if arity(n)!=1 { return Err(Fail) }
   let v=value(p,mut c,child(p,n,0),Scope(env,old,guard,false))?
   if !c.t.nodes[v].boolean { return Err(Fail) }
   Ok(v)
@@ -80,14 +128,6 @@ fn induction(in p:Program,mut c:Check,index site:usize,env:WordMap,path:usize)->
   Ok()
 }
 
-fn mentions_out(in p:Program,n:Syntax)->Bool = {
-  if n.kind=="NAME" && n.text=="out" { return true }
-  for i in 0..arity(n) {
-    if mentions_out(p,child(p,n,i)) { return true }
-  }
-  false
-}
-
 fn equation(in p:Program,f:Function)->Result[Syntax,Fail] = {
   for i in 0..f.post.len {
     let term=child(p,p.tree[at(p,f.post,i)],0)
@@ -96,7 +136,7 @@ fn equation(in p:Program,f:Function)->Result[Syntax,Fail] = {
       let side=child(p,term,j*2)
       let other=child(p,term,2-j*2)
       if side.kind=="variable" && arity(side)==1 && child(p,side,0).text=="out" &&
-         !mentions_out(p,other) { return Ok(other) }
+         !mentions(p,other,"out") { return Ok(other) }
     }
   }
   Err(Fail)
@@ -106,21 +146,29 @@ fn equation(in p:Program,f:Function)->Result[Syntax,Fail] = {
 // Proof calls substitute an equation after proving the arguments fit.
 fn invoke(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool)->Result[usize,Fail] = {
   let f=p.funcs[index]
-  if f.symbol=="main" || arity(n)!=f.count+1 || (lemma && (f.result!="Unit" || f.post.len==0)) {
+  if f.symbol=="main" || arity(n)!=f.count+1 || (!s.machine && f.writes!=0) ||
+     (lemma && (f.result!="Unit" || f.post.len==0)) {
     return Err(Fail)
   }
   let args=word_map()
   for i in 0..f.count {
     let param=p.params[f.first+i]
     let arg=child(p,n,i+1)
-    let v=value(p,mut c,arg,s)?
-    if !scalar(c.t,v) || c.t.nodes[v].boolean!=(param.ty=="Bool") { return Err(Fail) }
-    if !s.machine && s.path!=0 && param.ty!="Bool" {
-      check_range(mut c.t,arg.start,v,s.path,param.ty,p.bits)?
+    if (param.mode=="exclusive")!=(arg.kind=="borrow_mut") { return Err(Fail) }
+    let v=if arg.kind=="borrow_mut" then lookup(p,c.t,s.env,place(p,arg)?)? else value(p,mut c,arg,s)?
+    if !fits(c.t,v,param.ty) { return Err(Fail) }
+    if !s.machine {
+      if param.mode!="values" || !scalar(c.t,v) { return Err(Fail) }
+      if s.path!=0 && param.ty!="Bool" { check_range(mut c.t,arg.start,v,s.path,param.ty,p.bits)? }
     }
     map_put(args,param.name,v)
   }
   let path=active(mut c,s)
+  apply_call(p,mut c,n,s,index,lemma,args,path)
+}
+
+fn apply_call(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool,args:WordMap,path:usize)->Result[usize,Fail] = {
+  let f=p.funcs[index]
   if path!=0 {
     for i in 0..f.pre.len {
       let cond=clause(p,mut c,p.tree[at(p,f.pre,i)],args,word_map(),0)?
@@ -133,23 +181,61 @@ fn invoke(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool)->Res
     let expr=equation(p,f)?
     return value(p,mut c,expr,Scope(args,args,0,false))
   }
-  let after=copy_env(args)
-  let mut v=0
-  if f.result!="Unit" {
-    v=fresh(mut c.t,f.result,p.bits)
-    map_put(after,"out",v)
-  }
+  let after=outputs(p,mut c,f,args)?
   for i in 0..f.post.len {
     let claim=clause(p,mut c,p.tree[at(p,f.post,i)],after,args,0)?
     let promise=two(mut c.t,"=>",path,claim)
     word_push(c.t.facts,promise)
   }
-  Ok(v)
+  for i in 0..f.count {
+    let param=p.params[f.first+i]
+    if param.mode=="exclusive" {
+      let path_name=place(p,child(p,n,i+1))?
+      update(p,mut c.t,s.env,path_name,map_get(after,param.name))?
+    }
+  }
+  Ok(if f.result=="Unit" then 0 else map_get(after,"out"))
+}
+
+fn dispatch(in p:Program,mut c:Check,n:Syntax,s:Scope,ref:usize)->Result[usize,Fail] = {
+  if c.t.nodes[ref].op!="static_callback" { return Err(Fail) }
+  let d=layout(p,c.t.nodes[ref].atom)?
+  if d.providers.len==0 || arity(n)!=d.count || (s.machine && n.text!=d.ty) { return Err(Fail) }
+  let tag=part(c.t,ref,0)
+  let values=words(0)
+  for i in 1..arity(n) { word_push(values,value(p,mut c,child(p,n,i),s)?) }
+  let guard=active(mut c,s)
+  let mut result=0
+  for j in 0..d.providers.len {
+    let index=at(p,d.providers,j)
+    let f=p.funcs[index]
+    let number=num(mut c.t,number_text(j))
+    let selected=two(mut c.t,"=",tag,number)
+    let path=if guard==0 then 0 else two(mut c.t,"and",guard,selected)
+    let args=word_map()
+    for i in 0..f.count {
+      let param=p.params[f.first+i]
+      let arg=word_get(values,i)
+      if !fits(c.t,arg,param.ty) { return Err(Fail) }
+      if !s.machine && path!=0 && param.ty!="Bool" {
+        check_range(mut c.t,child(p,n,i+1).start,arg,path,param.ty,p.bits)?
+      }
+      map_put(args,param.name,arg)
+    }
+    let v=apply_call(p,mut c,n,s,index,false,args,path)?
+    if j==0 then { result=v }
+    else if s.machine then { result=select_value(mut c.t,selected,v,result) }
+    else { result=choose(mut c.t,selected,v,result) }
+  }
+  Ok(result)
 }
 
 fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   if arity(n)==0 || child(p,n,0).kind!="NAME" { return Err(Fail) }
   let name=child(p,n,0).text
+  if (n.kind=="indirect_call" || !s.machine) && map_has(s.env,name) {
+    return dispatch(p,mut c,n,s,map_get(s.env,name))
+  }
   if n.kind=="proof_call" {
     if s.machine || !map_has(p.symbols,n.text) { return Err(Fail) }
     return invoke(p,mut c,n,s,map_get(p.symbols,n.text),false)
@@ -170,7 +256,7 @@ fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   }
   if !s.machine && name=="old" && arity(n)==2 {
     let place=child(p,n,1)
-    if place.kind!="variable" { return Err(Fail) }
+    if place.kind!="variable" && place.kind!="field" && place.kind!="project" && place.kind!="length" { return Err(Fail) }
     return value(p,mut c,place,Scope(s.old,word_map(),s.path,false))
   }
   if !s.machine && (name=="trunc_div" || name=="trunc_rem") && arity(n)==3 {
@@ -190,43 +276,181 @@ fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   Err(Fail)
 }
 
-fn match_result(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fail] = {
-  if !s.machine || arity(n)!=3 { return Err(Fail) }
-  let v=value(p,mut c,child(p,n,0),s)?
-  let result=c.t.nodes[v]
-  if result.op!="result" { return Err(Fail) }
-  let success=word_get(c.t.args,result.first)
-  let payload=word_get(c.t.args,result.first+1)
-  let failure=unary(mut c.t,"not",success)
-  let first=child(p,n,1).text
-  if first!="Ok" && first!="Err" { return Err(Fail) }
-  let test=if first=="Ok" then success else failure
-  let yes=under(mut c.t,s,test)
-  let no=under(mut c.t,s,if first=="Ok" then failure else success)
-  let values=words(0)
-  for i in 0..2 {
-    let local=if i==0 then yes else no
-    let arm=child(p,n,i+1)
-    let ok=(i==0)==(first=="Ok")
-    if arm.kind!="arm" || arity(arm)!=3 || arm.text!=(if ok then "Ok" else "Err") ||
-       child(p,arm,0).text!=arm.text || child(p,arm,1).kind!="NAME" { return Err(Fail) }
-    let name=child(p,arm,1).text
-    if map_has(s.env,name) { return Err(Fail) }
-    map_put(local.env,name,if ok then payload else 0)
-    let mut item=body(p,mut c,child(p,arm,2),local,returns)?
-    if returns && item==0 {
-      let ty=if n.ty=="" then c.t.owner.result else n.ty
-      if !integer(ty) && ty!="Bool" { return Err(Fail) }
-      item=fresh(mut c.t,ty,p.bits)
+fn construct(in p:Program,mut c:Check,n:Syntax,s:Scope,d:Layout)->Result[usize,Fail] = {
+  let items=words(0)
+  let head=child(p,n,0)
+  if d.kind=="static_callback" {
+    for i in 0..d.providers.len {
+      if n.text==p.funcs[at(p,d.providers,i)].symbol {
+        word_push(items,num(mut c.t,number_text(i)))
+        return Ok(bundle(mut c.t,d.kind,d.ty,items))
+      }
     }
-    word_push(values,item)
+    return Err(Fail)
   }
-  join_env(mut c.t,s.env,yes.env,no.env,test)
-  if !returns { return Ok(0) }
-  Ok(select_value(mut c.t,test,word_get(values,0),word_get(values,1)))
+  if d.kind=="marker" && head.text==d.ty && arity(n)==1 {
+    return Ok(bundle(mut c.t,d.kind,d.ty,items))
+  }
+  if d.kind=="record" {
+    if n.kind!="call" || arity(n)!=d.count+1 || (s.machine && head.text!=d.ty) ||
+       (d.hidden && (!s.machine || c.t.owner.file!=d.file)) { return Err(Fail) }
+    for i in 0..d.count {
+      let ty=p.params[d.first+i].ty
+      let v=typed_value(p,mut c,child(p,n,i+1),s,ty)?
+      if !fits(c.t,v,ty) { return Err(Fail) }
+      word_push(items,v)
+    }
+    let v=bundle(mut c.t,d.kind,d.ty,items)
+    if d.rule!=0 {
+      let env=fields(p,c.t,d,v)
+      let rule=clause(p,mut c,p.tree[d.rule],env,word_map(),0)?
+      let guard=active(mut c,s)
+      let fact=guarded(mut c.t,n.start,guard,rule)?
+    }
+    return Ok(v)
+  }
+  if d.kind!="result" && d.kind!="option" && d.kind!="tags" { return Err(Fail) }
+  if d.kind=="result" && (!s.machine || (n.kind!="ok" && n.kind!="err") ||
+     head.text!=(if n.kind=="ok" then "Ok" else "Err")) { return Err(Fail) }
+  let mut key=head.text
+  if s.machine && d.kind!="result" {
+    let prefix=join_bytes(number_text(d.file),"_")
+    if !starts_with(key,0,prefix) { return Err(Fail) }
+    key=key[prefix.len..key.len]
+  }
+  let ix=member(p,d,key)?
+  let ty=p.params[d.first+ix].ty
+  if arity(n)!=(if ty=="" then 1 else 2) { return Err(Fail) }
+  let payload=if ty=="" then 0 else typed_value(p,mut c,child(p,n,1),s,ty)?
+  if ty!="" && !fits(c.t,payload,ty) { return Err(Fail) }
+  let tag=if d.kind=="tags" then num(mut c.t,number_text(ix)) else truth(mut c.t,ix==0)
+  word_push(items,tag)
+  for i in 0..d.count {
+    let field=p.params[d.first+i].ty
+    if field=="" && d.kind=="option" { continue }
+    if i==ix || field=="" { word_push(items,if i==ix then payload else 0) }
+    else { word_push(items,arbitrary(p,mut c,field)?) }
+  }
+  Ok(bundle(mut c.t,d.kind,d.ty,items))
 }
 
-fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
+// Each arm starts with the same input. Check the partition before
+// using the final arm as the default of the right-associated join.
+fn match_value(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool,want:Bytes)->Result[usize,Fail] = {
+  if arity(n)<2 { return Err(Fail) }
+  let v=value(p,mut c,child(p,n,0),s)?
+  let d=layout(p,c.t.nodes[v].atom)?
+  if d.kind!="result" && d.kind!="option" && d.kind!="tags" && d.kind!="record" { return Err(Fail) }
+  if (d.kind=="tags" || d.kind=="option") && !visible_in(p,d,n.file) { return Err(Fail) }
+  let seen=word_map()
+  let branches=words(0)
+  for i in 1..arity(n) {
+    let arm=child(p,n,i)
+    if arm.kind!="arm" || arity(arm)<2 { return Err(Fail) }
+    let local=copy_env(s.env)
+    let mut test=1
+    if d.kind=="record" {
+      if !s.machine || arity(n)!=2 || arity(arm)!=d.count+2 { return Err(Fail) }
+      for j in 0..d.count {
+        let key=child(p,arm,j+1).text
+        if key=="_" { continue }
+        if map_has(local,key) { return Err(Fail) }
+        map_put(local,key,part(c.t,v,j))
+      }
+    } else {
+      let pattern=child(p,arm,0)
+      let shared=pattern.kind=="alternatives"
+      let tests=words(0)
+      let tag=part(c.t,v,0)
+      for j in 0..(if shared then arity(pattern) else 1) {
+        let label=if shared then child(p,pattern,j) else pattern
+        if label.kind!="NAME" { return Err(Fail) }
+        let mut key=label.text
+        if s.machine && d.kind!="result" {
+          let prefix=join_bytes(number_text(d.file),"_")
+          if !starts_with(key,0,prefix) { return Err(Fail) }
+          key=key[prefix.len..key.len]
+        }
+        let ix=member(p,d,key)?
+        if map_has(seen,key) || (d.kind!="tags" && arm.text!=key) { return Err(Fail) }
+        map_put(seen,key,1)
+        if d.kind=="tags" {
+          let index=num(mut c.t,number_text(ix))
+          test=two(mut c.t,"=",tag,index)
+        } else { test=if ix==0 then tag else unary(mut c.t,"not",tag) }
+        word_push(tests,test)
+        if p.params[d.first+ix].ty!="" {
+          if shared || arity(arm)!=3 { return Err(Fail) }
+          let name=child(p,arm,1)
+          if name.kind!="NAME" || map_has(local,name.text) { return Err(Fail) }
+          map_put(local,name.text,part(c.t,v,ix+1))
+        } else if arity(arm)!=2 { return Err(Fail) }
+      }
+      if word_len(tests)==0 { return Err(Fail) }
+      if word_len(tests)>1 { test=junction(mut c.t,"or",tests) }
+    }
+    let path=if s.path==0 then 0 else two(mut c.t,"and",s.path,test)
+    let inner=Scope(local,s.old,path,s.machine)
+    let expr=child(p,arm,arity(arm)-1)
+    let mut item=if s.machine then body(p,mut c,expr,inner,returns)? else typed_value(p,mut c,expr,inner,want)?
+    let ty=if n.ty=="" then c.t.owner.result else n.ty
+    if returns && item==0 {
+      if !s.machine { return Err(Fail) }
+      item=arbitrary(p,mut c,ty)?
+    }
+    word_push(branches,test)
+    word_push(branches,item)
+    for j in 0..map_len(s.env) { word_push(branches,map_get(local,map_key(s.env,j))) }
+  }
+  if d.kind!="record" && map_len(seen)!=d.count { return Err(Fail) }
+  let mut result=0
+  for i in 0..arity(n)-1 {
+    let offset=(arity(n)-2-i)*(map_len(s.env)+2)
+    let test=word_get(branches,offset)
+    let item=word_get(branches,offset+1)
+    if returns { result=if i==0 then item else select_value(mut c.t,test,item,result) }
+    if !s.machine { continue }
+    for j in 0..map_len(s.env) {
+      let key=map_key(s.env,j)
+      let changed=word_get(branches,offset+2+j)
+      map_put(s.env,key,if i==0 then changed else select_value(mut c.t,test,changed,map_get(s.env,key)))
+    }
+  }
+  Ok(result)
+}
+
+fn word_operand(in p:Program,mut c:Check,n:Syntax,s:Scope,ty:Bytes)->Result[usize,Fail] = {
+  if s.machine && n.ty!=ty { return Err(Fail) }
+  let v=value(p,mut c,n,s)?
+  if !scalar(c.t,v) || c.t.nodes[v].boolean { return Err(Fail) }
+  if !s.machine && !operation(p,n) { check_range(mut c.t,n.start,v,s.path,ty,p.bits)? }
+  Ok(v)
+}
+
+fn bitwise(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
+  if !integer(n.ty) || (n.kind=="complement" && arity(n)!=1) { return Err(Fail) }
+  let op=if n.kind=="complement" then "~" else child(p,n,1).text
+  let x=word_operand(p,mut c,child(p,n,0),s,n.ty)?
+  let mut y=0
+  if op=="<<" || op==">>" {
+    let rhs=child(p,n,2)
+    y=value(p,mut c,rhs,s)?
+    if !scalar(c.t,y) || c.t.nodes[y].boolean { return Err(Fail) }
+    let guard=active(mut c,s)
+    if guard!=0 {
+      let zero=num(mut c.t,"0")
+      let limit=num(mut c.t,number_text(width(n.ty,p.bits)))
+      let low=two(mut c.t,">=",y,zero)
+      let high=two(mut c.t,"<",y,limit)
+      let valid=two(mut c.t,"and",low,high)
+      let fact=guarded(mut c.t,rhs.start,guard,valid)?
+    }
+  } else if op!="~" { y=word_operand(p,mut c,child(p,n,2),s,n.ty)? }
+  let cache=c.bits
+  Ok(combine(mut c.t,cache,op,n.ty,p.bits,x,y))
+}
+
+fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,Fail] = {
   let k=n.kind
   let count=arity(n)
   if k=="yes" || k=="no" {
@@ -250,6 +474,46 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
     if key!="min" && key!="max" { return Err(Fail) }
     return Ok(num(mut c.t,bound(head.text,p.bits,key=="max")))
   }
+  if (k=="field" || k=="length" || k=="project") && count==2 {
+    let v=if k=="project" then value(p,mut c,head,s)? else lookup(p,c.t,s.env,head.text)?
+    return project(p,c.t,v,child(p,n,1).text)
+  }
+  if k=="try" && count==1 && s.machine {
+    let v=value(p,mut c,head,s)?
+    let src=layout(p,head.ty)?
+    let dst=layout(p,c.t.owner.result)?
+    if src.kind!="result" || dst.kind!="result" || !fits(c.t,v,src.ty) ||
+       p.params[src.first].ty!=n.ty || p.params[src.first+1].ty!=p.params[dst.first+1].ty {
+      return Err(Fail)
+    }
+    let guard=active(mut c,s)
+    let ok=part(c.t,v,0)
+    let bad=unary(mut c.t,"not",ok)
+    let failed=two(mut c.t,"and",guard,bad)
+    let absent=truth(mut c.t,false)
+    let fallback=part(c.t,c.fallback,1)
+    let error=part(c.t,v,2)
+    let early=outcome(mut c.t,dst.ty,absent,fallback,error)
+    leave(p,mut c,s.env,failed,early)
+    return Ok(part(c.t,v,1))
+  }
+  if k=="variable" || k=="function_ref" || k=="ok" || k=="err" || k=="call" {
+    if s.machine && map_has(p.types,n.ty) && (k=="function_ref" || !map_has(p.symbols,head.text)) {
+      return construct(p,mut c,n,s,layout(p,n.ty)?)
+    }
+    if !s.machine && !map_has(s.env,head.text) && head.text!="old" {
+      if k=="variable" && n.text!="" && map_has(p.types,want) && layout(p,want)?.kind=="static_callback" {
+        return construct(p,mut c,n,s,layout(p,want)?)
+      }
+      let ty=constructor(p,n,want)
+      if ty!="" {
+        let d=layout(p,ty)?
+        if want=="" && d.family!=d.ty { return Err(Fail) }
+        return construct(p,mut c,n,s,d)
+      }
+    }
+  }
+  if operation(p,n) { return bitwise(p,mut c,n,s) }
   if k=="minus" && count==1 {
     let x=value(p,mut c,head,s)?
     if head.kind=="number" {
@@ -267,31 +531,36 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
     let x=value(p,mut c,head,s)?
     return Ok(unary(mut c.t,"not",x))
   }
-  if k=="call" || k=="proof_call" { return call(p,mut c,n,s) }
-  if k=="match" { return match_result(p,mut c,n,s,true) }
+  if k=="call" || k=="proof_call" || k=="indirect_call" { return call(p,mut c,n,s) }
+  if k=="match" { return match_value(p,mut c,n,s,true,want) }
   if k=="branch" && count==3 {
     let test=value(p,mut c,head,s)?
-    let yes=guarded_value(p,mut c,child(p,n,1),s,test)?
+    let yes=guarded_value(p,mut c,child(p,n,1),s,test,want)?
     let opposite=unary(mut c.t,"not",test)
-    let no=guarded_value(p,mut c,child(p,n,2),s,opposite)?
+    let no=guarded_value(p,mut c,child(p,n,2),s,opposite,want)?
     return Ok(select_value(mut c.t,test,yes,no))
   }
   if ((k=="both" || k=="either") && count==2) ||
      (k=="binary" && count==3 && child(p,n,1).text=="==>" && !s.machine) {
     let left=value(p,mut c,head,s)?
     let test=if k=="either" then unary(mut c.t,"not",left) else left
-    let right=guarded_value(p,mut c,child(p,n,count-1),s,test)?
+    let right=guarded_value(p,mut c,child(p,n,count-1),s,test,"")?
     let op=if k=="both" then "and" else if k=="either" then "or" else "=>"
     return Ok(two(mut c.t,op,left,right))
   }
   if k=="compare" && count>=3 && count%2==1 {
-    let mut left=value(p,mut c,head,s)?
+    let op_text=child(p,n,1).text
+    let reverse=!s.machine && count==3 && (op_text=="==" || op_text=="!=") &&
+      (head.kind=="variable" || head.kind=="call") && arity(head)>0 &&
+      !map_has(s.env,child(p,head,0).text) && (head.text!="" || constructor(p,head,"")!="")
+    let mut left=value(p,mut c,if reverse then child(p,n,2) else head,s)?
     let facts=words(0)
     for i in 0..count/2 {
       let op=child(p,n,2*i+1)
       if op.kind!="CMP" { return Err(Fail) }
-      let right=value(p,mut c,child(p,n,2*i+2),s)?
-      word_push(facts,compare(mut c.t,op.text,left,right)?)
+      let hint=if scalar(c.t,left) then "" else c.t.nodes[left].atom
+      let right=typed_value(p,mut c,if reverse then head else child(p,n,2*i+2),s,hint)?
+      word_push(facts,relation(mut c.t,op.text,left,right)?)
       left=right
     }
     return Ok(conjunction(mut c.t,facts))
@@ -306,14 +575,147 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   Err(Fail)
 }
 
-fn value(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
-  if c.depth>=128 || c.steps>=65536 || c.t.invalid || c.t.serial>4096 { return Err(Fail) }
+fn value(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] =
+  typed_value(p,mut c,n,s,"")
+
+fn typed_value(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,Fail] = {
+  if c.depth>=128 || c.steps>=65536 || c.t.invalid || c.t.serial>4096 || c.t.nodes.len>262144 { return Err(Fail) }
   c.depth=c.depth+1
   c.steps=c.steps+1
-  let v=evaluate(p,mut c,n,s)?
+  let v=evaluate(p,mut c,n,s,want)?
   c.depth=c.depth-1
   if c.t.invalid { return Err(Fail) }
   Ok(v)
+}
+
+fn mutable_type(in c:Check,name ty:Bytes)->Unit = {
+  if !map_has(c.types,ty) { map_put(c.types,ty,map_len(c.types)) }
+  map_put(c.locals,name,map_get(c.types,ty))
+}
+
+fn loop_rules(in p:Program,mut c:Check,n:Syntax,first end:usize,env old:WordMap,guard:usize,assume:Bool)->Result[Unit,Fail] = {
+  for i in first..end {
+    let rule=child(p,n,i)
+    let condition=clause(p,mut c,rule,env,old,if assume then 0 else guard)?
+    if assume {
+      let fact=two(mut c.t,"=>",guard,condition)
+      word_push(c.t.facts,fact)
+    } else {
+      let checked=guarded(mut c.t,rule.start,guard,condition)?
+    }
+  }
+  Ok()
+}
+
+fn progress(mut t:Terms,site guard before after:usize)->Result[Unit,Fail] = {
+  let zero=num(mut t,"0")
+  let nonnegative=two(mut t,">=",after,zero)
+  let smaller=two(mut t,"<",after,before)
+  let valid=two(mut t,"and",nonnegative,smaller)
+  let fact=guarded(mut t,site,guard,valid)?
+  Ok()
+}
+
+fn iteration(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[Unit,Fail] = {
+  let ranged=n.kind=="range_loop"
+  let first=if ranged then 3 else 1
+  let mut end=first
+  while end<arity(n) && child(p,n,end).kind=="invariant" decreases arity(n)-end { end=end+1 }
+  let begin=if ranged then end else end+1
+  if arity(n)<begin { return Err(Fail) }
+  let guard=child(p,n,0)
+  let measure=if ranged then guard else child(p,n,end)
+  let modified=word_map()
+  let mut start=0
+  let mut stop=0
+  if ranged {
+    if guard.kind!="NAME" || map_has(s.env,guard.text) { return Err(Fail) }
+    start=value(p,mut c,child(p,n,1),s)?
+    stop=value(p,mut c,child(p,n,2),s)?
+    if !fits(c.t,start,"usize") || !fits(c.t,stop,"usize") { return Err(Fail) }
+  } else {
+    writes(p,guard,s.env,modified,true,false)?
+    writes(p,measure,s.env,modified,true,true)?
+  }
+  let initial=copy_env(s.env)
+  if ranged { map_put(initial,guard.text,start) }
+  let test_writes=map_len(modified)>0
+  let entry=active(mut c,s)
+  loop_rules(p,mut c,n,first,end,initial,s.old,entry,false)?
+  let head=copy_env(s.env)
+  let mut counter=0
+  let mut at_start=0
+  if ranged {
+    counter=fresh(mut c.t,"usize",p.bits)
+    let lower=two(mut c.t,"<=",start,counter)
+    let forward=two(mut c.t,"<=",start,stop)
+    let limit=choose(mut c.t,forward,stop,start)
+    let upper=two(mut c.t,"<=",counter,limit)
+    for i in 0..2 {
+      let bound=if i==0 then lower else upper
+      let fact=if entry==1 then bound else two(mut c.t,"=>",entry,bound)
+      word_push(c.t.facts,fact)
+    }
+    at_start=relation(mut c.t,"==",counter,start)?
+    map_put(head,guard.text,counter)
+  }
+  for i in begin..arity(n) { writes(p,child(p,n,i),s.env,modified,false,false)? }
+  let paths=ordered(modified)
+  for j in 0..word_len(paths) {
+    let path=map_key(modified,word_get(paths,j))
+    let ty=place_type(p,c.locals,c.types,path)?
+    let current=lookup(p,c.t,s.env,path)?
+    let any=arbitrary(p,mut c,ty)?
+    let v=if ranged then select_value(mut c.t,at_start,current,any) else any
+    update(p,mut c.t,head,path,v)?
+  }
+  loop_rules(p,mut c,n,first,end,head,s.old,entry,true)?
+  let test=if ranged then two(mut c.t,"<",counter,stop) else value(p,mut c,guard,Scope(head,s.old,entry,true))?
+  let taken=two(mut c.t,"and",entry,test)
+  let before=if ranged then 0 else value(p,mut c,measure,Scope(head,s.old,taken,true))?
+  let outer=c.jumps
+  let nested=c.looping
+  c.looping=true
+  c.has_loop=true
+  c.jumps=jumps(head)
+  let step=copy_env(head)
+  for i in begin..arity(n) {
+    let item=body(p,mut c,child(p,n,i),Scope(step,s.old,taken,true),false)?
+  }
+  let saved=c.jumps
+  c.jumps=outer
+  c.looping=nested
+  if word_len(saved.continues)>0 { c.live=resume(mut c.t,head,step,saved.continues,c.live) }
+  let back=active(mut c,Scope(step,s.old,taken,true))
+  if ranged {
+    let one=num(mut c.t,"1")
+    let next=two(mut c.t,"+",counter,one)
+    map_put(step,guard.text,next)
+    let grows=two(mut c.t,"<",counter,next)
+    let bounded=two(mut c.t,"<=",next,stop)
+    let safe=two(mut c.t,"and",grows,bounded)
+    let fact=guarded(mut c.t,n.start,back,safe)?
+  } else {
+    let after=value(p,mut c,measure,Scope(step,s.old,back,true))?
+    progress(mut c.t,measure.start,back,before,after)?
+  }
+  loop_rules(p,mut c,n,first,end,step,s.old,back,false)?
+  if test_writes {
+    let following=copy_env(step)
+    let again=value(p,mut c,guard,Scope(following,s.old,back,true))?
+    let continuing=two(mut c.t,"and",back,again)
+    let after=value(p,mut c,measure,Scope(following,s.old,continuing,true))?
+    progress(mut c.t,measure.start,continuing,before,after)?
+  }
+  // Only a false test or a break reaches the statement after the loop.
+  let done=unary(mut c.t,"not",back)
+  let exit=two(mut c.t,"and",c.live,done)
+  c.live=resume(mut c.t,head,head,saved.breaks,exit)
+  for i in 0..map_len(s.env) {
+    let key=map_key(s.env,i)
+    map_put(s.env,key,map_get(head,key))
+  }
+  Ok()
 }
 
 fn body(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fail] = {
@@ -332,21 +734,36 @@ fn body(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fa
     }
     return Ok(v)
   }
+  if k=="break" || k=="continue" {
+    if !c.looping || count!=0 { return Err(Fail) }
+    let taken=active(mut c,s)
+    freeze(c.jumps.head,s.env,if k=="break" then c.jumps.breaks else c.jumps.continues,taken)
+    let gone=unary(mut c.t,"not",taken)
+    c.live=two(mut c.t,"and",c.live,gone)
+    return Ok(0)
+  }
+  if (k=="loop" || k=="range_loop") && !returns {
+    iteration(p,mut c,n,s)?
+    return Ok(0)
+  }
   if k=="return" && count==1 {
     let want=c.t.owner.result!="Unit"
     let v=body(p,mut c,child(p,n,0),s,want)?
-    if want && !scalar(c.t,v) { return Err(Fail) }
+    if want && !fits(c.t,v,c.t.owner.result) { return Err(Fail) }
     let taken=active(mut c,s)
-    word_push(c.returns,taken)
-    word_push(c.returns,v)
-    let not_taken=unary(mut c.t,"not",taken)
-    c.live=two(mut c.t,"and",c.live,not_taken)
+    leave(p,mut c,s.env,taken,v)
+    return Ok(0)
+  }
+  if k=="store" && count==2 && !returns {
+    let target=place(p,child(p,n,0))?
+    let v=value(p,mut c,child(p,n,1),s)?
+    update(p,mut c.t,s.env,target,v)?
     return Ok(0)
   }
   if returns { return value(p,mut c,n,s) }
   if k=="unit" && count==0 { return Ok(0) }
-  if k=="match" { return match_result(p,mut c,n,s,false) }
-  if k=="call" {
+  if k=="match" { return match_value(p,mut c,n,s,false,"") }
+  if k=="call" || k=="indirect_call" {
     let v=call(p,mut c,n,s)?
     return Ok(0)
   }
@@ -377,24 +794,66 @@ fn body(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fa
   if ((k=="bind" || k=="mutable" || k=="assign" || k=="ghost") && count==2) ||
      ((k=="typed_bind" || k=="typed_mutable") && count==3) {
     let name=child(p,n,0)
-    if count==3 && child(p,n,1).kind!="NAME" { return Err(Fail) }
+    if count==3 && child(p,n,1).kind!="NAME" && child(p,n,1).kind!="type_apply" { return Err(Fail) }
     if name.kind!="NAME" || map_has(s.env,name.text)!=(k=="assign") { return Err(Fail) }
     let scope=if k=="ghost" then Scope(s.env,s.old,active(mut c,s),false) else s
     let v=value(p,mut c,child(p,n,count-1),scope)?
     if v==0 { return Err(Fail) }
     map_put(s.env,name.text,v)
+    if k=="mutable" || k=="typed_mutable" { mutable_type(c,name.text,n.ty) }
     return Ok(0)
   }
   Err(Fail)
 }
 
+fn mentions(in p:Program,n:Syntax,name:Bytes)->Bool = {
+  if n.kind=="NAME" && n.text==name { return true }
+  for i in 0..arity(n) { if mentions(p,child(p,n,i),name) { return true } }
+  false
+}
+
+// One witness per output. Changing only this slot of an actual exit
+// must break a clause that mentions it. This query has no source site.
+fn coverage(in p:Program,mut c:Check,after initial:WordMap,exits:usize)->Result[Unit,Fail] = {
+  let f=c.t.owner
+  if !f.exported || f.writes+(if f.result=="Unit" then 0 else 1)<2 { return Ok() }
+  for i in 0..f.count+1 {
+    if i==f.count && f.result=="Unit" { continue }
+    if i<f.count && p.params[f.first+i].mode!="exclusive" { continue }
+    let key=if i==f.count then "out" else p.params[f.first+i].name
+    let ty=if i==f.count then f.result else p.params[f.first+i].ty
+    let changed=copy_env(after)
+    map_put(changed,key,arbitrary(p,mut c,ty)?)
+    let rules=words(0)
+    for j in 0..f.post.len {
+      let rule=p.tree[at(p,f.post,j)]
+      if mentions(p,rule,key) { word_push(rules,clause(p,mut c,rule,changed,initial,0)?) }
+    }
+    if word_len(rules)==0 { return Err(Fail) }
+    let same=conjunction(mut c.t,rules)
+    let violates=unary(mut c.t,"not",same)
+    let test=two(mut c.t,"and",exits,violates)
+    ask(mut c.t,usize_max(),test,1)?
+  }
+  Ok()
+}
+
+fn check_rule(in p:Program,d:Layout,dst:Buffer,kinds:Words)->Result[Unit,Fail] = {
+  let empty=Span(0,0)
+  let owner=Function(d.ty,d.file,d.start,false,d.ty,0,0,0,empty,empty,0,0)
+  let mut c=start_check(owner,p.checker,dst,kinds,0,d.ty)
+  let witness=arbitrary(p,mut c,d.ty)?
+  ask(mut c.t,p.tree[d.rule].start,1,1)
+}
+
 fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,Fail] = {
   let f=p.funcs[index]
   let initial=word_map()
-  let mut c=Check(terms(f,p.checker,dst,kinds),index,1,words(0),0,0,0)
+  let mut c=start_check(f,p.checker,dst,kinds,index,"")
   for i in 0..f.count {
     let param=p.params[f.first+i]
-    map_put(initial,param.name,fresh(mut c.t,param.ty,p.bits))
+    map_put(initial,param.name,arbitrary(p,mut c,param.ty)?)
+    if param.mode=="exclusive" { mutable_type(c,param.name,param.ty) }
   }
   for i in 0..f.pre.len {
     let v=clause(p,mut c,p.tree[at(p,f.pre,i)],initial,word_map(),1)?
@@ -415,41 +874,58 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
     }
   }
 
-  let possible=copy_env(initial)
+  let possible=outputs(p,mut c,f,initial)?
   let want=f.result!="Unit"
-  let fallback=if want then fresh(mut c.t,f.result,p.bits) else 0
-  if want { map_put(possible,"out",fallback) }
+  if want { c.fallback=map_get(possible,"out") }
   let promises=words(0)
   for i in 0..f.post.len {
     let promise=clause(p,mut c,p.tree[at(p,f.post,i)],possible,initial,1)?
     word_push(promises,promise)
   }
-  if f.post.len!=0 && (want || f.symbol=="main") {
+  if f.post.len!=0 && (want || f.writes>0 || f.symbol=="main") {
     let contract=conjunction(mut c.t,promises)
     let violation=unary(mut c.t,"not",contract)
-    let required=f.exported && want
+    let required=f.exported && (want || f.writes>0)
     ask(mut c.t,p.tree[at(p,f.post,0)].start,violation,if required then 1 else 2)?
   }
 
   let scope=Scope(copy_env(initial),initial,1,true)
   let mut result=body(p,mut c,p.tree[f.body],scope,want)?
   let after=copy_env(initial)
+  let mut exits=c.live
+  if result==0 && want {
+    if word_len(c.returns)==0 { return Err(Fail) }
+    result=c.fallback
+  }
+  for i in 0..f.count {
+    let arg=p.params[f.first+i]
+    if arg.mode=="exclusive" { map_put(after,arg.name,map_get(scope.env,arg.name)) }
+  }
+  let stride=f.writes+2
+  for i in 0..word_len(c.returns)/stride {
+    let taken=word_get(c.returns,i*stride)
+    exits=two(mut c.t,"or",exits,taken)
+    if want { result=select_value(mut c.t,taken,word_get(c.returns,i*stride+1),result) }
+    let mut pos=i*stride+2
+    for j in 0..f.count {
+      let arg=p.params[f.first+j]
+      if arg.mode!="exclusive" { continue }
+      let v=select_value(mut c.t,taken,word_get(c.returns,pos),map_get(after,arg.name))
+      map_put(after,arg.name,v)
+      pos=pos+1
+    }
+  }
   if want {
-    if result==0 {
-      if word_len(c.returns)==0 { return Err(Fail) }
-      result=fallback
-    }
-    for i in 0..word_len(c.returns)/2 {
-      result=select_value(mut c.t,word_get(c.returns,2*i),word_get(c.returns,2*i+1),result)
-    }
-    if !scalar(c.t,result) || c.t.nodes[result].boolean!=(f.result=="Bool") { return Err(Fail) }
+    if !fits(c.t,result,f.result) { return Err(Fail) }
     map_put(after,"out",result)
   }
   for i in 0..f.post.len {
     let n=p.tree[at(p,f.post,i)]
     let promise=clause(p,mut c,n,after,initial,0)?
-    prove_goal(mut c.t,n.start,promise)?
+    let goal=if c.has_loop then two(mut c.t,"=>",exits,promise) else promise
+    prove_goal(mut c.t,n.start,goal)?
   }
+  coverage(p,mut c,after,initial,exits)?
   if c.t.invalid || c.t.serial>4096 { return Err(Fail) }
   Ok()
 }
@@ -459,11 +935,15 @@ pub type Encoded = {questions:Bytes,kinds:Words}
 pub fn encode_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Encoded,Fail] = {
   let mut p=read_unit(d,bp,target)?
   plan(mut p,target=="wasm32-wasi")?
+  annotate(mut p)?
   let dst=buffer()
   let kinds=words(0)
   buf_append(dst,"{\"unit\":")
   buf_append(dst,p.descriptor)
   buf_append(dst,",\"questions\":[")
+  for i in 0..word_len(p.rules) {
+    check_rule(p,p.layouts[word_get(p.rules,i)],dst,kinds)?
+  }
   for i in 0..word_len(p.order) {
     let mut ok=false
     scratch {

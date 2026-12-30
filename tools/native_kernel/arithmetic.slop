@@ -1,6 +1,6 @@
 use tools.native_kernel.bigint.{Fail}
-use tools.native_kernel.terms.{Terms,bound,guarded,limits,modulus,num,select_value,two,unary}
-use tools.native_kernel.unit.{Program,Syntax,arity,child,integer,literal}
+use tools.native_kernel.terms.{Terms,bound,bundle,outcome,guarded,limits,modulus,num,select_value,two,unary}
+use tools.native_kernel.unit.{Program,Syntax,arity,child,integer,layout,literal}
 
 pub fn digits(s:Bytes)->Result[Bytes,Fail] = {
   if s.len==0 { return Err(Fail) }
@@ -101,9 +101,13 @@ fn explicit(in p:Program,mut t:Terms,n:Syntax,policy:u8,value:usize)->Result[usi
   let ty=child(p,n,0).ty
   if !integer(ty) || ty!=child(p,n,2).ty { return Err(Fail) }
   if policy==63 {
-    if !map_has(p.overflow,n.ty) { return Err(Fail) }
+    let d=layout(p,n.ty)?
+    if d.kind!="result" || p.params[d.first].ty!=ty { return Err(Fail) }
+    let marker=p.params[d.first+1].ty
+    if layout(p,marker)?.kind!="marker" { return Err(Fail) }
+    let error=bundle(mut t,"marker",marker,words(0))
     let ok=limits(mut t,value,ty,p.bits)
-    return Ok(two(mut t,"result",ok,value))
+    return Ok(outcome(mut t,n.ty,ok,value,error))
   }
   if ty!=n.ty { return Err(Fail) }
   let lo=num(mut t,bound(ty,p.bits,false))

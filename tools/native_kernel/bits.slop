@@ -1,0 +1,290 @@
+// Exact word expressions in the scalar certificate language. A mask is
+// expanded by runs. Two variable operands use one Boolean per bit.
+use tools.native_kernel.terms.{Terms,bound,choose,modulus,num,two,unary}
+use tools.native_kernel.unit.{Program,Syntax,arity,child}
+
+pub type BitCache = {bits:WordMap,forms:WordMap,shared:WordMap,data:Words}
+
+pub fn bit_cache()->BitCache = BitCache(word_map(),word_map(),word_map(),words(0))
+
+pub fn operation(in p:Program,n:Syntax)->Bool = {
+  if n.kind=="complement" { return true }
+  if n.kind!="binary" || arity(n)!=3 { return false }
+  let op=child(p,n,1).text
+  op=="<<" || op==">>" || op=="|" || op=="^" || op=="&"
+}
+
+pub fn width(ty:Bytes,bits:usize)->usize = {
+  if ty=="isize" || ty=="usize" { return bits }
+  if ty=="i8" || ty=="u8" { return 8 }
+  if ty=="i16" || ty=="u16" { return 16 }
+  if ty=="i32" || ty=="u32" { return 32 }
+  64
+}
+
+fn power(i:usize)->u64 = u64(1)<<i
+fn mask(w:usize)->u64 = if w==64 then 18446744073709551615 else power(w)-1
+
+fn decimal(n:u64)->Bytes = {
+  if n<=u64(usize_max()) { return number_text(usize(n)) }
+  join_bytes(decimal(n/10),number_text(usize(n%10)))
+}
+
+fn raw(text:Bytes)->u64 = {
+  let neg=text[0]==45
+  let mut n:u64=0
+  for i in (if neg then 1 else 0)..text.len { n=n*10+u64(text[i]-48) }
+  if neg then 0 -% n else n
+}
+
+fn constant(mut t:Terms,n:u64,w:usize,signed:Bool)->usize = {
+  let value=n & mask(w)
+  if signed && value>=power(w-1) {
+    let mag=(0 -% value) & mask(w)
+    return num(mut t,join_bytes("-",decimal(mag)))
+  }
+  num(mut t,decimal(value))
+}
+
+fn key(ty:Bytes,id:usize)->Bytes = join_bytes(join_bytes(ty,":"),number_text(id))
+
+fn by(mut t:Terms,op ty:Bytes,bits x k:usize)->usize = {
+  let w=width(ty,bits)
+  let signed=ty[0]==105
+  if k>=w { return num(mut t,"0") }
+  if k==0 { return x }
+  if t.nodes[x].op=="int" {
+    let n=raw(t.nodes[x].atom)
+    if op=="<<" { return constant(mut t,n<<k,w,signed) }
+    let top=if signed && n>=power(63) then ~mask(64-k) else 0
+    return constant(mut t,(n>>k)|top,w,signed)
+  }
+  let scale=num(mut t,decimal(power(k)))
+  if op==">>" { return two(mut t,"div",x,scale) }
+  let lo=num(mut t,bound(ty,bits,false))
+  let size=num(mut t,modulus(ty,bits))
+  let product=two(mut t,"*",x,scale)
+  let delta=two(mut t,"-",product,lo)
+  let wrapped=two(mut t,"mod",delta,size)
+  two(mut t,"+",lo,wrapped)
+}
+
+fn shift(mut t:Terms,cache:BitCache,op ty:Bytes,bits x n:usize)->usize = {
+  let w=width(ty,bits)
+  if t.nodes[n].op=="int" {
+    let count=raw(t.nodes[n].atom)
+    return by(mut t,op,ty,bits,x,if count>=u64(w) then w else usize(count))
+  }
+  let mut result=num(mut t,"0")
+  let first=word_len(cache.data)
+  for i in 0..w { word_push(cache.data,0) }
+  for i in 0..w {
+    let k=w-1-i
+    let amount=num(mut t,number_text(k))
+    let test=two(mut t,"=",n,amount)
+    let shifted=by(mut t,op,ty,bits,x,k)
+    result=choose(mut t,test,shifted,result)
+    word_set(cache.data,first+k,test)
+  }
+  if op=="<<" && t.nodes[x].op=="int" && t.nodes[x].atom=="1" {
+    map_put(cache.bits,key(number_text(w),result),first)
+  }
+  result
+}
+
+fn unpack(mut t:Terms,cache:BitCache,x w:usize)->usize = {
+  let name=key(number_text(w),x)
+  if map_has(cache.bits,name) { return map_get(cache.bits,name) }
+  let first=word_len(cache.data)
+  let one=num(mut t,"1")
+  let two_bits=num(mut t,"2")
+  for i in 0..w {
+    let scale=num(mut t,decimal(power(i)))
+    let high=two(mut t,"div",x,scale)
+    let low=two(mut t,"mod",high,two_bits)
+    word_push(cache.data,two(mut t,"=",low,one))
+  }
+  map_put(cache.bits,name,first)
+  first
+}
+
+fn masked(mut t:Terms,x:usize,bits:u64,w:usize,signed:Bool)->usize = {
+  let mut result=num(mut t,"0")
+  let mut i=0
+  while i<w decreases w-i {
+    if (bits & power(i))==0 {
+      i=i+1
+      continue
+    }
+    let start=i
+    while i<w && (bits & power(i))!=0 decreases w-i { i=i+1 }
+    let scale=num(mut t,decimal(power(start)))
+    let mut term=if start==0 then x else two(mut t,"div",x,scale)
+    if !signed || i!=w {
+      let size=num(mut t,if i-start==64 then "18446744073709551616" else decimal(power(i-start)))
+      term=two(mut t,"mod",term,size)
+    }
+    let run=two(mut t,"*",term,scale)
+    result=two(mut t,"+",result,run)
+  }
+  result
+}
+
+fn expand(mut t:Terms,cache:BitCache,op ty:Bytes,bits left right:usize)->usize = {
+  let w=width(ty,bits)
+  let signed=ty[0]==105
+  let x=if t.nodes[left].op=="int" then right else left
+  let y=if x==left then right else left
+  if op!="~" && t.nodes[y].op=="int" {
+    let n=raw(t.nodes[y].atom) & mask(w)
+    let mut count=0
+    for j in 0..w { if (n & power(j))!=0 { count=count+1 } }
+    let mut both=0
+    if count>w/2 {
+      let inverse=masked(mut t,x,mask(w)^n,w,signed)
+      both=two(mut t,"-",x,inverse)
+    } else { both=masked(mut t,x,n,w,signed) }
+    if op=="&" { return both }
+    let sum=two(mut t,"+",x,y)
+    let factor=num(mut t,if op=="|" then "1" else "2")
+    let diff=two(mut t,"*",both,factor)
+    return two(mut t,"-",sum,diff)
+  }
+  let a=unpack(mut t,cache,x,w)
+  let b=if op=="~" then 0 else unpack(mut t,cache,y,w)
+  let first=word_len(cache.data)
+  let zero=num(mut t,"0")
+  let mut result=zero
+  if op=="~" {
+    let high=num(mut t,if signed then "-1" else bound(ty,bits,true))
+    result=two(mut t,"-",high,x)
+  }
+  for i in 0..w {
+    let lhs=word_get(cache.data,a+i)
+    if op=="~" {
+      word_push(cache.data,unary(mut t,"not",lhs))
+      continue
+    }
+    let rhs=word_get(cache.data,b+i)
+    let bit=two(mut t,if op=="&" then "and" else if op=="|" then "or" else "!=",lhs,rhs)
+    word_push(cache.data,bit)
+    let weight=constant(mut t,power(i),w,signed)
+    let term=choose(mut t,bit,weight,zero)
+    result=two(mut t,"+",result,term)
+  }
+  map_put(cache.bits,key(number_text(w),result),first)
+  result
+}
+
+// For a pointwise operation, evaluate all assignments of up to six
+// independent inputs. The rows carry one truth table for each bit.
+// Save u64 rows as two halves so a 32-bit verifier sees the same masks.
+type Table = {names:Words,rows:Words}
+
+fn append_word(rows:Words,n:u64)->Unit = {
+  word_push(rows,usize(n & 4294967295))
+  word_push(rows,usize(n>>32))
+}
+
+fn row(rows:Words,i:usize)->u64 =
+  u64(word_get(rows,2*i)) | (u64(word_get(rows,2*i+1))<<32)
+
+fn table(in t:Terms,cache:BitCache,ty:Bytes,v w:usize)->Table = {
+  let names=words(0)
+  let rows=words(0)
+  let k=key(ty,v)
+  if v==0 || t.nodes[v].op=="int" {
+    append_word(rows,if v==0 then 0 else raw(t.nodes[v].atom) & mask(w))
+  } else if map_has(cache.forms,k) {
+    let start=map_get(cache.forms,k)
+    let size=word_get(cache.data,start)
+    for i in 0..size { word_push(names,word_get(cache.data,start+1+i)) }
+    for i in 0..(2<<size) { word_push(rows,word_get(cache.data,start+1+size+i)) }
+  } else {
+    word_push(names,v)
+    append_word(rows,0)
+    append_word(rows,mask(w))
+  }
+  Table(names,rows)
+}
+
+fn include(names extra:Words)->Unit = {
+  for i in 0..word_len(extra) {
+    let v=word_get(extra,i)
+    let mut pos=word_len(names)
+    while pos>0 && word_get(names,pos-1)>v decreases pos { pos=pos-1 }
+    if pos>0 && word_get(names,pos-1)==v { continue }
+    word_push(names,v)
+    let mut j=word_len(names)-1
+    while j>pos decreases j {
+      word_set(names,j,word_get(names,j-1))
+      j=j-1
+    }
+    word_set(names,pos,v)
+  }
+}
+
+fn extend(form:Table,names:Words,i:usize)->u64 = {
+  let mut which=0
+  let mut j=0
+  for k in 0..word_len(names) {
+    if j<word_len(form.names) && word_get(names,k)==word_get(form.names,j) {
+      which=which | (((i>>k)&1)<<j)
+      j=j+1
+    }
+  }
+  row(form.rows,which)
+}
+
+pub fn combine(mut t:Terms,cache:BitCache,op ty:Bytes,bits x y:usize)->usize = {
+  if op=="<<" || op==">>" { return shift(mut t,cache,op,ty,bits,x,y) }
+  let w=width(ty,bits)
+  let left=table(t,cache,ty,x,w)
+  let right=table(t,cache,ty,y,w)
+  let names=words(0)
+  include(names,left.names)
+  include(names,right.names)
+  let size=word_len(names)
+  if size>6 { return expand(mut t,cache,op,ty,bits,x,y) }
+  let count=1<<size
+  let rows=words(0)
+  let mut fixed=true
+  let mut same_left=true
+  let mut same_right=true
+  for i in 0..count {
+    let a=extend(left,names,i)
+    let b=extend(right,names,i)
+    let v=if op=="~" then mask(w)^a else if op=="&" then a&b else if op=="|" then a|b else a^b
+    append_word(rows,v)
+    if v!=row(rows,0) { fixed=false }
+    if v!=a { same_left=false }
+    if v!=b { same_right=false }
+  }
+  if fixed { return constant(mut t,row(rows,0),w,ty[0]==105) }
+  if same_left { return x }
+  if same_right { return y }
+  for j in 0..size {
+    let mut matches=true
+    for i in 0..count {
+      let expected=if ((i>>j)&1)==0 then 0 else mask(w)
+      if row(rows,i)!=expected { matches=false }
+    }
+    if matches { return word_get(names,j) }
+  }
+  let dst=buffer()
+  buf_append(dst,key(ty,size))
+  let first=word_len(cache.data)
+  word_push(cache.data,size)
+  for i in 0..size+word_len(rows) {
+    let v=if i<size then word_get(names,i) else word_get(rows,i-size)
+    word_push(cache.data,v)
+    buf_push(dst,44)
+    buf_append(dst,number_text(v))
+  }
+  let signature=buf_take_bytes(dst)
+  if map_has(cache.shared,signature) { return map_get(cache.shared,signature) }
+  let result=expand(mut t,cache,op,ty,bits,x,y)
+  map_put(cache.shared,signature,result)
+  map_put(cache.forms,key(ty,result),first)
+  result
+}

@@ -3,19 +3,24 @@
 use std.option.{Option}
 use tools.native_kernel.ast.{j_arr,j_bool,j_str,j_usize}
 use tools.native_kernel.bigint.{BigPool,Fail}
-use tools.native_kernel.json.{JsonDoc,obj_get}
+use tools.native_kernel.json.{JsonDoc,JVal,obj_get}
 use tools.native_kernel.sha256.{sha256}
 
 pub type Span = {first:usize,len:usize}
-pub type Syntax = {kind:Bytes,start:usize,ty:Bytes,text:Bytes,args:Span}
-pub type Param = {name:Bytes,ty:Bytes}
+pub type Syntax = {kind:Bytes,file:usize,start:usize,ty:Bytes,text:Bytes,args:Span}
+pub type Param = {name:Bytes,ty:Bytes,mode:Bytes}
+pub type Layout = {
+  ty:Bytes,family:Bytes,kind:Bytes,file:usize,start:usize,hidden:Bool,rule:usize,
+  first:usize,count:usize,providers:Span
+}
 pub type Function = {
   symbol:Bytes,file:usize,start:usize,exported:Bool,result:Bytes,
-  first:usize,count:usize,pre:Span,post:Span,measure:usize,body:usize
+  first:usize,count:usize,writes:usize,pre:Span,post:Span,measure:usize,body:usize
 }
 pub type Program = {
   tree:Vec[Syntax],refs:Words,params:Vec[Param],funcs:Vec[Function],symbols:WordMap,
-  bits:usize,entry:Bytes,descriptor:Bytes,checker:Bytes,overflow:WordMap,
+  bits:usize,entry:Bytes,descriptor:Bytes,checker:Bytes,
+  types:WordMap,layouts:Vec[Layout],rules:Words,visible:WordMap,
   order:Words,groups:Words,recursive:Words,frames:usize
 }
 
@@ -50,7 +55,7 @@ fn save(refs items:Words)->Span = {
   Span(start,word_len(items))
 }
 
-fn read_node(in d:JsonDoc,in bp:BigPool,id size:usize,refs:Words,mut tree:Vec[Syntax])->Result[usize,Fail] = {
+fn read_node(in d:JsonDoc,in bp:BigPool,id size file:usize,refs:Words,mut tree:Vec[Syntax])->Result[usize,Fail] = {
   let row=j_arr(d,id)?
   if row.len<5 { return Err(Fail) }
   let i=row.start
@@ -66,11 +71,11 @@ fn read_node(in d:JsonDoc,in bp:BigPool,id size:usize,refs:Words,mut tree:Vec[Sy
   let first=word_len(refs)
   for j in 5..row.len { word_push(refs,0) }
   for j in 5..row.len {
-    let kid=read_node(d,bp,d.items[i+j],size,refs,mut tree)?
+    let kid=read_node(d,bp,d.items[i+j],size,file,refs,mut tree)?
     word_set(refs,first+j-5,kid)
   }
   if tree.len>=65536 { return Err(Fail) }
-  tree.push(Syntax(k,start,ty,text,Span(first,row.len-5)))
+  tree.push(Syntax(k,file,start,ty,text,Span(first,row.len-5)))
   Ok(tree.len-1)
 }
 
@@ -111,29 +116,45 @@ fn profile(mut p:Program)->Bytes = {
   else if p.checker=="ranges" then "slop-bytes-1" else "slop-integer-1"
 }
 
-fn read_function(mut p:Program,n:Syntax,file:usize,visible:Bool)->Result[Unit,Fail] = {
+pub fn declared(in p:Program,ty:Bytes)->Bool = integer(ty) || ty=="Bool" || map_has(p.types,ty)
+
+pub fn layout(in p:Program,ty:Bytes)->Result[Layout,Fail] = {
+  if !map_has(p.types,ty) { return Err(Fail) }
+  Ok(p.layouts[map_get(p.types,ty)])
+}
+
+pub fn member(in p:Program,d:Layout,key:Bytes)->Result[usize,Fail] = {
+  for i in 0..d.count {
+    if p.params[d.first+i].name==key { return Ok(i) }
+  }
+  Err(Fail)
+}
+
+fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result[Unit,Fail] = {
   if n.kind!="function" || arity(n)<4 { return Err(Fail) }
   let head=child(p,n,0)
   let symbol=head.text
   let groups=child(p,n,1)
   let result=child(p,n,2)
   let prefix=join_bytes(number_text(file),"_")
-  if head.kind!="NAME" || groups.kind!="params" || result.kind!="NAME" ||
-     (symbol!="main" && (symbol.len<=prefix.len || symbol[0..prefix.len]!=prefix)) ||
+  if head.kind!="NAME" || groups.kind!="params" || (result.kind!="NAME" && result.kind!="type_apply") ||
+     (symbol!="main" && !generic && (symbol.len<=prefix.len || symbol[0..prefix.len]!=prefix)) ||
      (symbol=="main" && file!=0) || map_has(p.symbols,symbol) ||
-     (!integer(result.text) && result.text!="Bool" && result.text!="Unit") { return Err(Fail) }
+     map_has(p.types,symbol) { return Err(Fail) }
   let first=p.params.len
   let seen=word_map()
+  let mut writes=0
   for i in 0..arity(groups) {
     let g=child(p,groups,i)
-    if g.kind!="values" || arity(g)<2 { return Err(Fail) }
+    if (g.kind!="values" && g.kind!="exclusive" && g.kind!="shared") || arity(g)<2 { return Err(Fail) }
     let ty=child(p,g,arity(g)-1)
-    if ty.kind!="NAME" || (!integer(ty.text) && ty.text!="Bool") { return Err(Fail) }
+    if ty.kind!="NAME" && ty.kind!="type_apply" { return Err(Fail) }
     for j in 0..arity(g)-1 {
       let v=child(p,g,j)
       if v.kind!="NAME" || v.text=="out" || map_has(seen,v.text) { return Err(Fail) }
       map_put(seen,v.text,1)
-      p.params.push(Param(v.text,ty.text))
+      if g.kind=="exclusive" { writes=writes+1 }
+      p.params.push(Param(v.text,ty.text,g.kind))
     }
   }
   let pre=words(0)
@@ -141,7 +162,10 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible:Bool)->Result[Unit,Fa
   let mut measure=0
   for i in 3..arity(n)-1 {
     let c=child(p,n,i)
-    if c.kind=="effects" && i==3 && arity(c)==0 { continue }
+    if c.kind=="effects" && i==3 {
+      if arity(c)>1 || (arity(c)==1 && child(p,c,0).text!="state") { return Err(Fail) }
+      continue
+    }
     if arity(c)!=1 { return Err(Fail) }
     if c.kind=="requires" then word_push(pre,arg_at(p,n,i))
     else if c.kind=="ensures" then word_push(post,arg_at(p,n,i))
@@ -151,46 +175,216 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible:Bool)->Result[Unit,Fa
   let exported=visible || symbol=="main"
   if symbol=="main" && (p.params.len!=first || word_len(pre)!=0 ||
       (result.text!="usize" && result.text!="Unit")) { return Err(Fail) }
-  if word_len(post)==0 && ((exported && result.text!="Unit") ||
+  if word_len(post)==0 && ((exported && (result.text!="Unit" || writes!=0)) ||
       (symbol==p.entry && symbol!="main")) { return Err(Fail) }
   map_put(p.symbols,symbol,p.funcs.len)
-  p.funcs.push(Function(symbol,file,n.start,exported,result.text,first,p.params.len-first,
+  p.funcs.push(Function(symbol,file,n.start,exported,result.text,first,p.params.len-first,writes,
                         save(p.refs,pre),save(p.refs,post),measure,arg_at(p,n,arity(n)-1)))
   Ok()
 }
 
-fn check_marker(in p:Program,n:Syntax,file:usize)->Result[Bytes,Fail] = {
-  let name=join_bytes(number_text(file),"_Overflow")
-  if arity(n)!=2 || child(p,n,0).text!=name { return Err(Fail) }
-  let v=child(p,n,1)
-  if v.kind!="variant" || arity(v)!=1 || child(p,v,0).text!=name { return Err(Fail) }
-  Ok(name)
+fn register(mut p:Program,d:Layout)->Result[Unit,Fail] = {
+  if !identifier(d.ty) || integer(d.ty) || d.ty=="Bool" || d.ty=="Unit" ||
+     map_has(p.types,d.ty) || map_has(p.symbols,d.ty) || p.layouts.len>=256 { return Err(Fail) }
+  map_put(p.types,d.ty,p.layouts.len)
+  p.layouts.push(d)
+  Ok()
 }
 
-fn read_results(in p:Program,in d:JsonDoc,markers:WordMap)->Result[Unit,Fail] = {
-  for i in 1..p.tree.len {
-    let n=p.tree[i]
-    if n.kind!="binary" || arity(n)!=3 { continue }
-    let op=child(p,n,1).text
-    if op!="+?" && op!="-?" && op!="*?" { continue }
-    let results=field(d,d.root,"result_types")?
-    let pair=j_arr(d,field(d,results,n.ty)?)?
-    if pair.len!=2 { return Err(Fail) }
-    let ty=j_str(d,d.items[pair.start])?
-    let marker=j_str(d,d.items[pair.start+1])?
-    if !map_has(markers,marker) || !integer(ty) || child(p,n,0).ty!=ty || child(p,n,2).ty!=ty {
-      return Err(Fail)
+// Store fields and payloads in declaration order. A payload-free case
+// keeps its slot so its ordinal is also its index in the symbolic value.
+fn read_layout(mut p:Program,n:Syntax,file:usize,hidden tagged:Bool,family:Bytes)->Result[Unit,Fail] = {
+  if arity(n)<2 || child(p,n,0).kind!="NAME" { return Err(Fail) }
+  let ty=child(p,n,0).text
+  let prefix=join_bytes(number_text(file),"_")
+  if family.len<=prefix.len || family[0..prefix.len]!=prefix { return Err(Fail) }
+  let first=p.params.len
+  let mut kind=n.kind
+  let mut rule=0
+  if kind=="static_callback" {
+    if arity(n)!=4 || child(p,n,1).kind!="callback_args" || child(p,n,3).kind!="effects" ||
+       arity(child(p,n,3))!=0 { return Err(Fail) }
+    let args=child(p,n,1)
+    for i in 0..arity(args) { p.params.push(Param("",child(p,args,i).text,"")) }
+    p.params.push(Param("out",child(p,n,2).text,""))
+  } else if kind=="tags" && !tagged {
+    let v=child(p,n,1)
+    if arity(n)!=2 || ty!=join_bytes(prefix,"Overflow") || v.kind!="variant" ||
+       arity(v)!=1 || child(p,v,0).text!=ty { return Err(Fail) }
+    kind="marker"
+  } else {
+    if kind!="record" && kind!="tags" { return Err(Fail) }
+    let seen=word_map()
+    for i in 1..arity(n) {
+      let part=child(p,n,i)
+      if part.kind=="where" && kind=="record" && hidden && i+1==arity(n) && arity(part)==1 {
+        rule=arg_at(p,n,i)
+        continue
+      }
+      if arity(part)==0 || arity(part)>2 || child(p,part,0).kind!="NAME" { return Err(Fail) }
+      let mut key=child(p,part,0).text
+      if kind=="tags" {
+        if part.kind!="variant" || key.len<=prefix.len || key[0..prefix.len]!=prefix { return Err(Fail) }
+        key=key[prefix.len..key.len]
+      } else if part.kind!="field_decl" || arity(part)!=2 { return Err(Fail) }
+      if map_has(seen,key) { return Err(Fail) }
+      map_put(seen,key,1)
+      let field_ty=if arity(part)==2 then child(p,part,1).text else ""
+      if arity(part)==2 && field_ty=="" { return Err(Fail) }
+      p.params.push(Param(key,field_ty,""))
     }
-    map_put(p.overflow,n.ty,1)
+    if first==p.params.len { return Err(Fail) }
+  }
+  let count=p.params.len-first
+  register(mut p,Layout(ty,family,kind,file,n.start,hidden,rule,first,count,Span(0,0)))
+}
+
+fn read_pairs(mut p:Program,in d:JsonDoc,key:Bytes,option:Bool,modules:usize)->Result[Unit,Fail] = {
+  if !has(d,d.root,key) { return Ok() }
+  let fields=match d.vals[field(d,d.root,key)?] {
+    JObj(span)=>span, JNull=>{ return Err(Fail) }, JNum(x)=>{ return Err(Fail) },
+    JBool(x)=>{ return Err(Fail) }, JStr(x)=>{ return Err(Fail) }, JArr(x)=>{ return Err(Fail) }
+  }
+  for i in 0..fields.len {
+    let item=d.fields[fields.start+i]
+    let pair=j_arr(d,item.val)?
+    if pair.len!=2 { return Err(Fail) }
+    let a=j_str(d,d.items[pair.start])?
+    let b=j_str(d,d.items[pair.start+1])?
+    let first=p.params.len
+    let mut file=0
+    if option {
+      if !starts_with(item.key,0,"0G") { return Err(Fail) }
+      file=modules
+      for j in 0..modules {
+        if a==join_bytes(number_text(j),"_Option") { file=j }
+      }
+      if file==modules || b=="" || !map_has(p.visible,qualified(file,a)) { return Err(Fail) }
+      p.params.push(Param("Some",b,""))
+      p.params.push(Param("None","",""))
+    } else {
+      if !starts_with(item.key,0,"0R") || a=="" || b=="" { return Err(Fail) }
+      p.params.push(Param("Ok",a,""))
+      p.params.push(Param("Err",b,""))
+    }
+    let kind=if option then "option" else "result"
+    register(mut p,Layout(item.key,if option then a else "",kind,file,0,false,0,first,2,Span(0,0)))?
   }
   Ok()
+}
+
+// Reject recursive layouts even if no function happens to construct one.
+// Visit ready declarations in batches before checking dependent rules.
+fn validate(mut p:Program)->Result[Unit,Fail] = {
+  for i in 0..p.funcs.len {
+    let f=p.funcs[i]
+    if f.result!="Unit" && !declared(p,f.result) { return Err(Fail) }
+    for j in 0..f.count {
+      let arg=p.params[f.first+j]
+      if !declared(p,arg.ty) { return Err(Fail) }
+      if arg.mode=="shared" && layout(p,arg.ty)?.kind!="record" { return Err(Fail) }
+    }
+  }
+  let n=p.layouts.len
+  let pending=words(n)
+  let ready=words(0)
+  for i in 0..n {
+    let d=p.layouts[i]
+    for j in 0..d.count {
+      let ty=p.params[d.first+j].ty
+      if ty=="" { continue }
+      if !declared(p,ty) { return Err(Fail) }
+      if map_has(p.types,ty) { word_set(pending,i,word_get(pending,i)+1) }
+    }
+    if word_get(pending,i)==0 { word_push(ready,i) }
+  }
+  for i in 0..n {
+    if i>=word_len(ready) { return Err(Fail) }
+    let index=word_get(ready,i)
+    let base=p.layouts[index]
+    if base.rule!=0 { word_push(p.rules,index) }
+    for j in 0..n {
+      if word_get(pending,j)==0 { continue }
+      let d=p.layouts[j]
+      for k in 0..d.count {
+        if p.params[d.first+k].ty==base.ty { word_set(pending,j,word_get(pending,j)-1) }
+      }
+      if word_get(pending,j)==0 { word_push(ready,j) }
+    }
+  }
+  Ok()
+}
+
+// Runtime types are already specialized. A proof can still name an
+// integer type parameter in a bound such as T.max.
+fn specialize(mut p:Program,in d:JsonDoc,id file first:usize,n:Syntax)->Result[Unit,Fail] = {
+  let prefix=join_bytes(number_text(file),"_")
+  let args=j_arr(d,field(d,id,"substitution")?)?
+  if arity(n)==0 || !starts_with(child(p,n,0).text,0,"0G") ||
+     !starts_with(j_str(d,field(d,id,"template")?)?,0,prefix) || args.len==0 { return Err(Fail) }
+  let names=word_map()
+  for i in 0..args.len {
+    let triple=j_arr(d,d.items[args.start+i])?
+    if triple.len!=3 { return Err(Fail) }
+    let name=j_str(d,d.items[triple.start])?
+    let ty=j_str(d,d.items[triple.start+1])?
+    if !identifier(name) || !identifier(ty) || map_has(names,name) { return Err(Fail) }
+    map_put(names,name,triple.start+1)
+  }
+  for i in first..p.tree.len {
+    let node=p.tree[i]
+    if node.kind!="field" || arity(node)!=2 { continue }
+    let head=child(p,node,0)
+    let key=child(p,node,1).text
+    if (key=="min" || key=="max") && map_has(names,head.text) {
+      let ty=j_str(d,d.items[map_get(names,head.text)])?
+      let idx=arg_at(p,node,0)
+      p.tree.set(idx,Syntax(head.kind,file,head.start,head.ty,ty,head.args))
+    }
+  }
+  Ok()
+}
+
+fn qualified(file:usize,name:Bytes)->Bytes = join_bytes(join_bytes(number_text(file),":"),name)
+
+fn scope(in d:JsonDoc,id file:usize,visible:WordMap,key:Bytes)->Result[Unit,Fail] = {
+  if !has(d,id,key) { return Ok() }
+  let list=j_arr(d,field(d,id,key)?)?
+  for i in 0..list.len {
+    let name=j_str(d,d.items[list.start+i])?
+    map_put(visible,qualified(file,name),1)
+  }
+  Ok()
+}
+
+pub fn visible_in(in p:Program,d:Layout,file:usize)->Bool =
+  map_has(p.visible,qualified(file,d.family))
+
+// Logical constructors keep their source spellings. Resolve those in
+// the defining module, even when a caller substitutes the contract.
+pub fn constructor(in p:Program,n:Syntax,want:Bytes)->Bytes = {
+  if (n.kind!="call" && n.kind!="variable") || arity(n)==0 { return "" }
+  let head=child(p,n,0)
+  if head.kind!="NAME" { return "" }
+  for i in 0..p.layouts.len {
+    let d=p.layouts[i]
+    if want!="" && want!=d.ty { continue }
+    if d.kind!="record" && d.kind!="tags" && d.kind!="option" { continue }
+    if !visible_in(p,d,n.file) { continue }
+    if d.kind=="record" {
+      if n.kind=="call" && d.family==join_bytes(join_bytes(number_text(d.file),"_"),head.text) { return d.ty }
+    } else {
+      for j in 0..d.count { if p.params[d.first+j].name==head.text { return d.ty } }
+    }
+  }
+  ""
 }
 
 pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] = {
   let r=d.root
   if j_usize(d,bp,field(d,r,"proof_ir")?)?!=1 || j_arr(d,field(d,r,"edits")?)?.len!=0 ||
      !has(d,r,"module_map") || j_str(d,field(d,r,"candidate_c")?)?=="" ||
-     has(d,r,"packages") || has(d,r,"option_types") || has(d,r,"effect_modules") { return Err(Fail) }
+     has(d,r,"packages") || has(d,r,"effect_modules") { return Err(Fail) }
   let entry=j_str(d,field(d,r,"target")?)?
   let name=j_str(d,field(d,r,"name")?)?
   let bits=j_usize(d,bp,field(d,r,"usize_bits")?)?
@@ -198,10 +392,19 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
      entry!=(if name=="main" then name else join_bytes("0_",name)) { return Err(Fail) }
   let modules=j_arr(d,field(d,r,"modules")?)?
   let sizes=words(0)
+  let visible_types=word_map()
   let dst=buffer()
   buf_append(dst,"{\"modules\":[")
   for i in 0..modules.len {
-    let src=j_str(d,field(d,d.items[modules.start+i],"source")?)?
+    let id=d.items[modules.start+i]
+    let src=j_str(d,field(d,id,"source")?)?
+    scope(d,id,i,visible_types,"named_types")?
+    scope(d,id,i,visible_types,"unions")?
+    scope(d,id,i,visible_types,"union_templates")?
+    if has(d,id,"option") {
+      let owner=j_str(d,field(d,id,"option")?)?
+      map_put(visible_types,qualified(i,owner),1)
+    }
     word_push(sizes,src.len)
     if i>0 { buf_push(dst,44) }
     buf_push(dst,34)
@@ -209,29 +412,37 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
     buf_push(dst,34)
   }
   let mut p=Program(Vec[Syntax](),words(0),Vec[Param](),Vec[Function](),word_map(),bits,entry,"","scalar",
-                    word_map(),words(0),words(0),words(0),0)
-  p.tree.push(Syntax("",0,"","",Span(0,0)))
+                    word_map(),Vec[Layout](),words(0),visible_types,words(0),words(0),words(0),0)
+  p.tree.push(Syntax("",0,0,"","",Span(0,0)))
   let defs=j_arr(d,field(d,r,"definitions")?)?
   if defs.len==0 || defs.len>128 { return Err(Fail) }
-  let markers=word_map()
+
   for i in 0..defs.len {
     let id=d.items[defs.start+i]
     let file=j_usize(d,bp,field(d,id,"file")?)?
     let visible=j_bool(d,field(d,id,"public")?)?
-    if file>=modules.len || has(d,id,"template") || has(d,id,"union") ||
-       j_arr(d,field(d,id,"effects")?)?.len!=0 { return Err(Fail) }
-    let idx=read_node(d,bp,field(d,id,"node")?,word_get(sizes,file),p.refs,mut p.tree)?
+    let effects=j_arr(d,field(d,id,"effects")?)?
+    if file>=modules.len || effects.len>1 ||
+       (effects.len==1 && j_str(d,d.items[effects.start])?!="state") { return Err(Fail) }
+    let first=p.tree.len
+    let idx=read_node(d,bp,field(d,id,"node")?,word_get(sizes,file),file,p.refs,mut p.tree)?
     let n=p.tree[idx]
-    if n.kind=="tags" {
-      let marker=check_marker(p,n,file)?
-      if map_has(markers,marker) { return Err(Fail) }
-      map_put(markers,marker,1)
+    let generic=has(d,id,"template")
+    if generic { specialize(mut p,d,id,file,first,n)? }
+    if n.kind=="function" {
+      read_function(mut p,n,file,visible,generic)?
     } else {
-      read_function(mut p,n,file,visible)?
+      let hidden=has(d,id,"private_constructor") && j_bool(d,field(d,id,"private_constructor")?)?
+      let tagged=has(d,id,"union") && j_bool(d,field(d,id,"union")?)?
+      if arity(n)==0 { return Err(Fail) }
+      let family=if generic then j_str(d,field(d,id,"template")?)? else child(p,n,0).text
+      read_layout(mut p,n,file,hidden,tagged,family)?
     }
   }
   if !map_has(p.symbols,entry) { return Err(Fail) }
-  read_results(p,d,markers)?
+  read_pairs(mut p,d,"result_types",false,modules.len)?
+  read_pairs(mut p,d,"option_types",true,modules.len)?
+  validate(mut p)?
   let format=profile(mut p)
   buf_append(dst,"],\"format\":\"")
   buf_append(dst,format)

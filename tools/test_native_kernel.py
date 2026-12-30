@@ -670,6 +670,35 @@ class KernelRulesMutationParityTests(NativeKernelBase):
         self.assert_parity(cases, label="kernel-mutations")
 
 
+SCALAR_LOOP = """type Pair = {at:usize,left:usize}
+pub fn run(n:usize)->usize !{} requires n<100 ensures out==n = {
+  let mut p=Pair(0,n)
+  for i in 0..n invariant p.at==i {
+    p.at=p.at+1
+    if i==2 { continue }
+    if i==7 { return n }
+  }
+  while p.left>0 invariant p.left<=n decreases p.left {
+    p.left=p.left-1
+    if p.left==3 { break }
+  }
+  p.at
+}
+pub fn count(n:usize)->usize !{} requires n<100 ensures out==n = {
+  let mut i=n
+  let mut done=0
+  while i>0 invariant i+done==n decreases i {
+    i=i-1
+    done=done+1
+    if i==8 { continue }
+    if done==n { break }
+  }
+  done
+}
+fn main()->usize !{} ensures out==0 = 0
+"""
+
+
 class ScalarEncoderTests(NativeKernelBase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -695,7 +724,7 @@ class ScalarEncoderTests(NativeKernelBase):
         self.cert.write_bytes(evidence.original or evidence.serialize())
         args = ["--target", target]
         got = json.loads(self.native(*args, "--encode-unit", "-", data=tree).stdout)
-        self.assertEqual(got["unit"], evidence.document["unit"])
+        self.assertEqual(certificates.packed(got["unit"]), certificates.packed(evidence.document["unit"]))
         self.assertEqual(certificates.packed(got["questions"]), certificates.packed(evidence.asked))
         result = self.native(*args, "--verify-unit", "-", self.cert, data=tree)
         self.assertEqual(result.stdout, f"{len(evidence.asked)} accepted, 0 rejected\n".encode())
@@ -730,18 +759,130 @@ class ScalarEncoderTests(NativeKernelBase):
                 if run.returncode:
                     self.assertEqual((run.returncode, run.stdout, run.stderr),
                                      (2, b"", b"unsupported_native_encode\n"))
+                    rejected = self.native("--target", target, "--verify-unit", "-", proof, data=tree.stdout, code=2)
+                    self.assertEqual(rejected.stderr, run.stderr)
                     continue
                 evidence = native_kernel.Questions(proof.read_bytes())
                 rows += self.compare(cmd, tree.stdout, evidence, target, library=library is not None)
                 checked.add(proof.name)
         # Pin coverage so an encoder that starts declining a supported unit fails CI.
-        expected = {"increment.proof", "positions.proof", "bounds-64.proof"}
+        expected = {
+            "increment.proof", "positions.proof", "bounds-64.proof", "offsets-64.proof",
+            "byte_window-wasm.proof", "split-wasm.proof", "service.proof", "validated.proof",
+        }
         expected.update(f"{name}-{target}.proof" for target in ("native", "wasm")
-                        for name in ("area", "divide_or", "midpoint", "reserve", "retries", "scale", "weeks"))
+                        for name in ("after_transfer", "area", "cursor", "divide_or", "flags", "midpoint",
+                                     "reserve", "retries", "scale", "steps", "wait_seconds", "weeks"))
         if bits == 32:
             expected = {name for name in expected if name.endswith("-wasm.proof")}
-        self.assertFalse(expected - checked, expected - checked)
+        self.assertEqual(expected, checked)
         self.check_lean(rows)
+
+    def test_seeded_words(self):
+        rng = random.Random(51001)
+        rows = []
+        for ty in ("u8", "i8", "u16", "i32", "u64", "i64", "usize", "isize"):
+            for op in ("&", "|", "^", "~", "<<", ">>"):
+                other = rng.randrange(1, 8) if op in ("<<", ">>") else rng.randrange(1, 128)
+                expr = "~x" if op == "~" else f"x {op} {other}"
+                target = rng.choice(("native", "wasm32-wasi"))
+                with self.subTest(ty=ty, expr=expr, target=target):
+                    cmd, tree = self.export(f"""pub fn f(x:{ty})->{ty} !{{}} ensures out=={expr} = {expr}
+fn main()->usize !{{}} ensures out==0 = 0
+""", target)
+                    rows += self.compare(cmd, tree, native_kernel.Questions(no_z3=True), target)
+        self.check_lean(rows)
+
+    def test_typed_constructors_and_bit_expressions(self):
+        source = """type Pair = {x:u8,y:u8}
+type Box[T] = {value:T}
+type Option[T] = None | Some(T)
+fn pair(n:u8)->Pair !{} ensures Pair(n,n)==out = Pair(n,n)
+fn make[T:Copy](n:T)->Box[T] !{} ensures out==Box(n) = Box(n)
+fn option(b:Bool)->Option[u8] !{}
+  ensures out==(if b then Some(255<<1) else None)
+= if b then Some(254) else None
+fn shift(x:i8,bit:u8)->i8 !{} requires bit<8 ensures out==x>>bit = x>>bit
+fn flip(x y:u8)->u8 !{} ensures out==(x^y)^y = x
+fn main()->usize !{} ensures out==0 = if make(u8(3)).value==3 then 0 else 1
+"""
+        cmd, tree = self.export(source)
+        rows = self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.check_lean(rows)
+        # A record-shaped comparison alone cannot select an unrelated constructor.
+        _, invalid = self.export(source.replace("Pair(n,n)==out", "Other(n,n)==out"))
+        rejected = self.native("--verify-unit", "-", self.cert, data=invalid, code=2)
+        self.assertEqual(rejected.stderr, b"unsupported_native_encode\n")
+
+    def test_seeded_data_and_loops(self):
+        rng = random.Random(51002)
+        rows = []
+        for index in range(6):
+            ty = rng.choice(("u8", "u16", "usize"))
+            target = rng.choice(("native", "wasm32-wasi"))
+            code = SCALAR_LOOP.replace("i==2", f"i=={rng.randrange(6)}").replace(
+                "i==7", f"i=={rng.randrange(6, 18)}").replace("left==3", f"left=={rng.randrange(8)}")
+            source = f"""pub type Cell = {{a:{ty},b:{ty}}}
+fn swap(mut a b:{ty})->Unit !{{state}} ensures a==old(b) && b==old(a) = {{
+  let saved=a
+  a=b
+  b=saved
+}}
+pub fn exchange(mut p:Cell)->{ty} !{{state}}
+  ensures p.a==old(p.b) && p.b==old(p.a) && out==old(p.a)
+= {{
+  swap(mut p.a,mut p.b)
+  p.b
+}}
+{code}"""
+            with self.subTest(index=index, ty=ty, target=target):
+                cmd, tree = self.export(source, target)
+                rows += self.compare(cmd, tree, native_kernel.Questions(no_z3=True), target)
+        # Distinct specializations of a union and its generic function,
+        # shared arms, a type parameter bound and a wrapping increment.
+        source = (ROOT / "examples/contracts/readings.slop").read_text()
+        cmd, tree = self.export(source)
+        rows += self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.check_lean(rows)
+
+    def test_mutated_data_words_and_control_flow(self):
+        main = "fn main()->usize !{} ensures out==0 = 0\n"
+        for source, before, after in (
+            ("""type Small = private {code:u8} where code<10
+fn wrap(n:u8)->Small !{} requires n<10 ensures out.code==n = Small(n)
+""" + main, "code<10", "code<9"),
+            ("pub fn mask(n:u8)->u8 !{} ensures out==n & 7 = n & 7\n" + main, "= n & 7", "= n & 3"),
+            ("""pub type Color = Red | Tan
+pub fn color(b:Bool)->Color !{} ensures out==(if b then Red else Tan) = if b then Red else Tan
+""" + main, "= if b then Red", "= if b then Tan"),
+            (SCALAR_LOOP, "invariant p.at==i", "invariant p.at!=i"),
+        ):
+            with self.subTest(before=before):
+                cmd, tree = self.export(source)
+                rows = self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+                self.check_lean(rows)
+                _, changed = self.export(source.replace(before, after))
+                self.reject_forgery(changed)
+
+    def test_forged_record_witness_and_width(self):
+        source = """type Span = private {n:usize} where n>=1
+fn span(x:usize)->Span !{} requires x>0 ensures out.n==x = Span(x)
+fn main()->usize !{} ensures out==0 = 0
+"""
+        cmd, tree = self.export(source, "wasm32-wasi")
+        rows = self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "wasm32-wasi")
+        self.check_lean(rows)
+        original = self.cert.read_bytes()
+        forged = json.loads(original)
+        self.assertGreaterEqual(forged["questions"][0]["witness"][0], 1)
+        forged["questions"][0]["witness"][0] = 0
+        self.cert.write_bytes(certificates.packed(forged))
+        self.native("--target", "wasm32-wasi", "--verify-unit", "-", self.cert, data=tree, code=1)
+        self.cert.write_bytes(original)
+        wide = certificates.packed(dict(json.loads(tree), usize_bits=64))
+        mismatch = self.native("--target", "wasm32-wasi", "--verify-unit", "-", self.cert, data=wide, code=2)
+        self.assertEqual(mismatch.stderr, b"unsupported_native_encode\n")
+        self.reject_forgery(wide)
 
     def test_seeded_programs(self):
         rng = random.Random(102742)
@@ -908,11 +1049,12 @@ fn main()->usize !{} ensures out==0 =
         self.native("--verify-unit", "-", "-", data=tree, code=2)
         self.native("--target", "other", "--encode-unit", "-", data=tree, code=2)
         for field, replacement in (("proof_ir", 2), ("usize_bits", 16), ("definitions", []),
-                                   ("edits", [1]), ("modules", [])):
+                                   ("edits", [1]), ("modules", []), ("packages", []), ("effect_modules", [])):
             unit = dict(json.loads(tree), **{field: replacement})
             self.native("--encode-unit", "-", data=certificates.packed(unit), code=2)
         for body in ("fn f(in data:[u8])->usize = data.len",
-                     "fn f(n:u8)->u8 = n & 1", "fn f()->Unit = print_line(\"unknown\")",
+                     "fn f(n:usize)->usize ensures all(0,n,|i| i<n) = n",
+                     "fn f(data:Bytes)->usize = data.len", "fn f()->Unit = print_line(\"unknown\")",
                      "fn f()->Unit = { let mut xs=Vec[u8]()\n xs.push(1) }"):
             with self.subTest(body=body):
                 _, unsupported = self.export(f"fn main()->usize !{{}} ensures out==0 = 0\n{body}\n")
@@ -1329,14 +1471,23 @@ class SanitizerCleanTests(unittest.TestCase):
             v_saved = run_native_batch(san_bin, all_rows, work, env=san_env)
             self.assertEqual(v_saved, ["accept"] * len(all_rows))
 
-            for name in ("scale-wasm", "divide_or-wasm"):
+            for name in ("scale-wasm", "divide_or-wasm", "byte_window-wasm", "split-wasm", "flags-wasm",
+                         "steps-wasm", "cursor-wasm", "wait_seconds-wasm"):
                 proof = by_rel[f"examples/contracts/{name}.proof"]
-                source, target, _, _ = replay_proofs.locate(proof, sources)
-                cmd = verified.command_for(SLOPC, ROOT, source, target=target)
-                tree = subprocess.check_output([*cmd, "--proof-unit"], timeout=30)
+                source, target, _, library = replay_proofs.locate(proof, sources)
+                cmd = verified.command_for(SLOPC, ROOT, source, target=target, subject=library or "main")
+                tree = subprocess.check_output([*cmd, "--proof-library" if library else "--proof-unit"], timeout=30)
                 result = subprocess.run([san_bin, "--target", target, "--verify-unit", "-", proof],
                                         input=tree, env=san_env, capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr[:1024])
+
+            loop = work / "loop.slop"
+            loop.write_text(SCALAR_LOOP)
+            cmd = verified.command_for(SLOPC, ROOT, loop)
+            tree = subprocess.check_output([*cmd, "--proof-unit"], timeout=30)
+            result = subprocess.run([san_bin, "--encode-unit", "-"], input=tree, env=san_env,
+                                    capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr[:1024])
 
             # 3. Oversized 2000-digit integer witness rejected cleanly (and --parse-cert handles it without leak/UB).
             huge_num = int("9" * 2000)
