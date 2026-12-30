@@ -4,6 +4,7 @@
 
 | Start here | What to try |
 | --- | --- |
+| [Next release: v0.5.0 · 0.5-M1 to 0.5-M10](#next-release-v050) | Delivered on `main` for `v0.5.0`: full native-kernel checking, an independent Slop scalar question encoder, language uniformity and `std.sort`, transitive `slop.packages` and `slop pkg`, certified Wasm packages and binary-only component reuse, wider `--partial` proofs, compositional `V40` effects, Linux x86-64/ARM64 ELF slice libraries with `--header`, richer LSP/MCP workflows, and multi-seed `-O2`/ASan differential fuzzing. |
 | [Shipped in v0.4.0 · 0.4-M1 to 0.4-M10](#shipped-in-v040) | Delivered in `v0.4.0`: CLI and macOS QoL, runtime speedups, default native-kernel checking, effect proofs, Wasm and ARM64 parity, owned map values, local packages, blind trials, and automated releases. |
 | [Shipped in v0.3.0](#shipped-in-v030) | Upgrade a project, move an owned payload, or check a proof on Apple Silicon. |
 | [V32a onward · Put the proofs to work](#put-the-proofs-to-work) | Time a proved loop without its overflow checks, then see what shipped for `--partial`. |
@@ -12,6 +13,44 @@
 | [M13–M21 · Pipelines and edits](#pipelines-and-edits) | Borrow a slice, pass a callback, and keep the first failing row. Compare three complete repairs. |
 | [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and catch a misclassified payload. |
 | [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link, and validate UTF-8 across read boundaries. |
+
+## Next release: v0.5.0
+
+All ten `v0.5.0` milestones (`0.5-M1` through `0.5-M10`) are delivered on `main` and ready for the `v0.5.0` release cut.
+
+```mermaid
+flowchart LR
+    M1["0.5-M1 · Complete native-kernel checks & --no-z3 lift"]
+    M2["0.5-M2 · Independent Slop scalar encoder"]
+    M3["0.5-M3 · Language uniformity, map borrows & sort_by"]
+    M4["0.5-M4 · Transitive packages, slop pkg & tooling"]
+    M5["0.5-M5 · Certified Wasm packages & binary components"]
+    M6["0.5-M6 · Wider --partial proofs & native baseline"]
+    M7["0.5-M7 · Compositional V40 file & worker effects"]
+    M8["0.5-M8 · Linux x86-64/ARM64 ELF proofs & --header"]
+    M9["0.5-M9 · LSP completions/fixes/inlays & MCP upgrades"]
+    M10["0.5-M10 · Multi-seed -O2/ASan fuzzing & crash sim"]
+    M1 --> M2
+    M1 --> M8
+    M3 --> M4
+    M5 --> M4
+    M9 --> M4
+    M3 --> M10
+    M2 --> M10
+```
+
+| Milestone | Status | What shipped on `main` |
+| --- | --- | --- |
+| 0.5-M1 · Native-kernel completeness and `--no-z3` lift | Delivered on `main` | Routed source proofs through `build/slop-verify` across `slop lib`, regular `slop wasm` builds and rechecks, and `slop certify --recheck`, failing closed on forged witnesses or altered questions after Python checking. Extended `--no-z3` range search to lift the Bend homework set from 10/20 to 13/20 on both default and `--no-z3` routes, with every generated question accepted by both `build/slop-verify` and the Lean-proved kernel. See [verification docs](../docs/verification.md). |
+| 0.5-M2 · Independent Slop scalar question encoder | Delivered on `main` | Added `--encode-unit` and `--verify-unit` to [`build/slop-verify`](../tools/native_kernel/main.slop) so scalar proof units (fixed/word integers, `Bool`, checked arithmetic, casts, division/remainder, overflow `Result` matches, contracts, and scalar recursion) can be encoded and verified directly in Slop without Python or Z3. It matches all 285 questions across the 17 supported saved proofs and fails closed with `unsupported_native_encode` for anything outside that scope. |
+| 0.5-M3 · Language uniformity, owned map views, and `sort_by` | Delivered on `main` | Accepted `Ok(_)` on `Result[Unit,E]`, added local `ByteVec` methods, and added borrowing map lookups (`find`, `find_by`, `slot_at`, `contains`, `contains_by`) in `std.map`. Also allowed consuming and copyable record patterns (`match move(p) { P(a,b) => ... }`), extended disjoint slice loans to mixed read/write and row-strided slices, and added stable [`std.sort.sort_by`](../std/sort.slop) along with a refreshed bootstrap seed. |
+| 0.5-M4 · Package-first tooling, transitive manifests, and `slop pkg` | Delivered on `main` | Added compiler support for transitive per-package `slop.packages` manifests—framing direct dependency digests into `package_digest`, enforcing strict per-manifest visibility, and failing closed on `package_undeclared`, `package_conflict`, and `package_cycle` (with a refreshed bootstrap seed). Added `slop pkg` (`digest`, `lock`, `check`), fixed `slop holes` on record and `_` patterns, and wired locked packages through `slop refs`, `slop holes`, `slop changes`, `slop cover`, `slop test` pass-cache invalidation, `slop lsp`, `slop mcp`, and certified Wasm bundles while refusing edits to locked packages. See [local packages](../docs/packages.md). |
+| 0.5-M5 · Certified Wasm packages and binary-only component reuse | Delivered on `main` | Embedded locked package names, digests, canonical module IDs, and full `.slop` source trees inside `--certified` WebAssembly bundles, so `slop verify` can replay sibling and vendored package projects offline without original sources, Zig, or Z3. Also allowed `--component` callers to reuse verified certified components without keeping dependency sources on disk. See [libraries](../docs/libraries.md) and [local packages](../docs/packages.md#ship-a-package-in-a-certified-library). |
+| 0.5-M6 · Wider `--partial` proofs and native kernel baseline refresh | Delivered on `main` | Extended `--partial` check elision to handle-using functions (`Words`, `Buffer`, and `WordMap`, while keeping helper checks), disjoint writable slices, and closed recursive groups. This raised `sts` from 44 to 51 proved functions (335 to 528 of 861 checks removed) and the 48-program cohort from 175 proved functions (3,575 checks removed) to 184 (3,947 of 8,103 checks removed). Refreshed the `--no-verify` and `--partial` native instruction baselines, keeping them separate from saved token counts, editing costs, and blind trials. See [kernel benchmarks](../benchmarks/kernels/README.md). |
+| 0.5-M7 · Compositional `V40` file and worker effects | Delivered on `main` | Tracked `NewFile` ownership, borrowing, and sticky errors across helper functions, and verified symbolic-length `std.workers` chunk folds with inductive receipt accounting. Backed by runnable [staged file helper](../examples/contracts/effects/staged_helpers.slop) and [streaming worker fold](../examples/contracts/effects/worker_stream.slop) examples, plus native fault-injection and damaged-proof tests. |
+| 0.5-M8 · Linux x86-64/ARM64 ELF slice libraries and `slop lib --header` | Delivered on `main` | Extended Linux x86-64 and cross-compiled/native Linux ARM64 ELF library proofs to cover borrowed byte slices, loops, helper calls, and up to eight slice ABI words, matching Apple Silicon Mach-O parity on `byte_search.slop` and `buffers.slop`. Added `slop lib --header FILE` to emit strict C11 headers with the library SHA-256 digest only after proofs succeed, verified with real C11 callers on x86-64, QEMU AArch64, and Apple Silicon. See [libraries](../docs/libraries.md). |
+| 0.5-M9 · LSP completion, quick fixes, inlay hints, and MCP upgrades | Delivered on `main` | Added prefix, dot, `use` import, and `_` hole completions, structured `quickfix` code actions, and inlay hints to [`slop lsp`](../tools/lsp.md) with macOS support. For [`slop mcp`](../tools/mcp.md), added `affected` test/caller mapping in `slop_changes` and `fmt` formatting in `slop_edit`, while keeping the MCP tool schema under 3,800 characters. |
+| 0.5-M10 · Continuous multi-seed `-O2`/ASan differential fuzzing and crash simulation | Delivered on `main` | Extended [`lab/test_encoder_fuzz.py`](../lab/test_encoder_fuzz.py) to configurable multi-seed differential testing across `-O0`, `-O2`, ASan/UBSan, Z3, `--no-z3`, and `build/slop-verify --verify-unit` (covering `0.5-M2` and `0.5-M3`). Added deterministic `std.sim` crash-recovery and sanitizer stress suites for owned maps and disjoint writable slices (including a fix for macOS arm64 ASan leak-detection gating), added the scheduled [differential fuzzing workflow](../.github/workflows/fuzz.yml), hardened CI `apt-get` retries, and enabled `tools.test_lsp` on `macos-15`. |
 
 ## Shipped in v0.4.0
 
