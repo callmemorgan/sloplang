@@ -24,7 +24,7 @@ python3 -m venv .venv
 
 **Verification is on by default.** The [proof rules](design/verification.md#what-focus-proves-today) only cover part of the language today. When a program goes outside them, pass `--partial` to [prove the functions it can](docs/verification.md#speed-up-one-part-of-a-program), or `--no-verify` to skip proofs while keeping the compiler's type, ownership, and effect checks.
 
-> These docs follow `main`. The latest release is [v0.5.0](https://github.com/callmemorgan/sloplang/releases/tag/v0.5.0) (`slop 0.5.0`). See [what changed](CHANGELOG.md) or read the [tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.5.0/GUIDE.md).
+> These docs follow `main`. The latest release is [v0.5.1](https://github.com/callmemorgan/sloplang/releases/tag/v0.5.1) (`slop 0.5.1`). See [what changed](CHANGELOG.md) or read the [tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.5.1/GUIDE.md).
 
 To use Slop outside this checkout, [install it](docs/development.md#install-slop-outside-a-checkout) with `make install PREFIX="$HOME/.local"` or [build release archives](docs/development.md#build-release-archives) with `make dist`. If you're upgrading from v0.4.0, [run `slop migrate`](UPGRADE.md) to find code to review.
 
@@ -44,7 +44,7 @@ Change the call to `add_one(255)`, and verification fails before the C compiler 
 - **Try without Z3:** `./slop run examples/contracts/increment.slop --no-z3` builds and checks a proof in memory using only the native compiler and Python's standard library.
 - **Check the contract suite without Z3:** `make check-no-z3` proves all 43 contract programs and runs all 51 test cases with third-party Python packages disabled.
 - **Replay saved proofs:** `make check-certificate` creates fresh proofs for the status filter, binary search, and the [TypeScript UTF-8 reader](apps/ts/README.md#what-the-reader-proves), then replays every saved `.proof` file in the repository.
-- **Try the [native Slop kernel](docs/verification.md#replay-saved-proofs-with-the-native-slop-kernel).** `make check-native-kernel` builds `build/slop-verify` and runs `tools/replay_proofs.py --native-kernel`. Python rebuilds the questions from source, and the binary checks the evidence without Python or Z3.
+- **Try the [native Slop verifier](docs/verification.md#replay-saved-proofs-with-the-native-slop-kernel).** `make build/slop-verify && ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof` rebuilds the questions and checks the certificate without Python or Z3. `make check-native-kernel` runs `tools/replay_proofs.py --strict-native-encode` across the saved proofs (51 on 64-bit, or all 52 proofs and 2,079 questions with `build/slopc32`) with zero Python fallback.
 - **Ship verified libraries.** Build [native shared libraries or WebAssembly modules](docs/libraries.md) whose exported functions are checked against their contracts and source for every allowed input. Add `--certified` to a Wasm library so anyone can verify it offline with `./slop verify`, or [combine two certified libraries](examples/contracts/README.md#combine-two-certified-libraries).
 - **Inspect contract strength:** Use `--outcomes` to [see what a contract leaves open](docs/verification.md#see-what-a-contract-leaves-open), `--baseline` to [catch weaker promises](docs/verification.md#keep-the-promises-of-an-older-version), or `--expect` to [hold a program to your own contracts](docs/verification.md#check-a-program-against-your-own-promises).
 

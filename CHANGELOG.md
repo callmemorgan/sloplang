@@ -4,9 +4,19 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 ## Unreleased on `main`
 
-No changes since `v0.5.0` yet.
+No changes since `v0.5.1` yet.
 
-[Compare `v0.5.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.5.0...main)
+[Compare `v0.5.1` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.5.1...main)
+
+## v0.5.1
+
+The [first patch release for v0.5](https://github.com/callmemorgan/sloplang/releases/tag/v0.5.1) at tag `v0.5.1` (`slop 0.5.1`, 5 commits after `v0.5.0`) brings **100% Python-free source proof verification** to all 52 saved proofs (2,079 questions) in `build/slop-verify`, adds a zero-Python fast path to `slop check FILE --proof CERT`, and fixes macOS Python discovery in `tools/receipt.py`. There are no language changes, breaking API changes, bootstrap seed changes, or new migration rules.
+
+[Read the guide at v0.5.1](https://github.com/callmemorgan/sloplang/blob/v0.5.1/GUIDE.md) · [Compare `v0.5.0` with `v0.5.1`](https://github.com/callmemorgan/sloplang/compare/v0.5.0...v0.5.1)
+
+- **[Encode and verify all 52 saved proofs directly in `build/slop-verify`](design/proof-kernel.md#what-it-leaves-to-others).** Extends `build/slop-verify --encode-unit` and `--verify-unit` from 17/52 scalar proofs to all **52/52 saved proofs (2,079/2,079 questions)**. It adds support for records and `where` invariants, tagged unions/`Option`/`Result`, `old(...)` snapshots, bitwise operators, scalar/slice/quantified `for`/`while` loops, borrowed slices and `Bytes` (including both 376-question 32-bit and 64-bit TypeScript UTF-8 readers), byte counts (`prefix`), sequential stdout/stderr output, integer `Vec` owners, parallel/supervised chunk folds with paired runtime model questions, and locked `slop.packages` unit metadata. Every question matches Python's canonical DAG byte for byte and passes the pinned Lean checker, while unsupported forms (`std.fs`/`std.workers` effect contracts, writable slices) continue to fail closed with `unsupported_native_encode`.
+- **[Run `slop check FILE --proof CERT` without Python or Z3](docs/verification.md#replay-saved-proofs-with-the-native-slop-kernel).** Adds a POSIX-safe fast path in `slop` that pipes `slopc --proof-unit` (or `--proof-library`) directly into `build/slop-verify --verify-unit` before looking for Python, including for locked-package projects and installed prefixes. It checks for exact `<N> accepted, 0 rejected` output, fails closed on any tampered proof or source mismatch without falling back, and falls back to Python only on exact `unsupported_native_encode` (or effect-contract headers). Also adds `--native-encode` and `--strict-native-encode` to `tools/replay_proofs.py` and switches `make check-native-kernel` to `--strict-native-encode` (51 proofs on 64-bit + `utf8-32` on 32-bit, zero fallbacks).
+- **Propagate `PYTHON` in `tools/receipt.py` and polish release docs.** `Receipt.slop()` now passes `sys.executable` as `PYTHON` whenever `PYTHON` is unset or empty (keeping explicit overrides and isolation intact), fixing macOS Apple Silicon LSP `--contracts` timeouts when Python 3.12+ runs without `.venv` or an exported `PYTHON`. Also updates the release-rehearsal tag example in [docs/development.md](docs/development.md#build-release-archives).
 
 ## v0.5.0
 
