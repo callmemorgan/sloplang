@@ -326,10 +326,25 @@ fn check_map(in m:Map[Bytes,usize],in nums:Map[usize,usize])->usize
         self.assertTrue(any("slop receipt" in m for m in messages))
         self.assertTrue(any("build/slop-verify" in m for m in messages))
 
+    def test_shipped_050_notes_flag_contracts_and_chain_from_020(self):
+        before = "fn check(n:usize)->usize\n  ensures out==n\n= n\n"
+        self.source.write_text(before)
+        data = json.loads(self.tool("--from", "0.4.0", "--to", "0.5.0", "--json", "--check", shipped=True, status=1))
+        self.assertEqual([(n["path"], n["symbol"]) for n in data["notes"]], [("client.slop", "@contract")])
+        self.assertEqual(data["edits"], [])
+        self.tool("--from", "0.4.0", "--to", "0.5.0", "--apply", shipped=True)
+        self.assertEqual(self.source.read_text(), before)
+        chained = json.loads(self.tool("--from", "0.2.0", "--to", "0.5.0", "--json", "--check", shipped=True, status=1))
+        messages = [n["message"] for n in chained["notes"] if n["symbol"] == "@contract"]
+        self.assertTrue(any("slop receipt" in m for m in messages))
+        self.assertTrue(any("trusting Z3 alone" in m for m in messages))
+        self.assertTrue(any("slop certify --recheck" in m for m in messages))
+
     def test_upgrade_example_passes_the_compiler_ownership_checks(self):
         parts = (ROOT/"UPGRADE.md").read_text().split("```slop\n")[1:]
         examples = [part.partition("```")[0] for part in parts]
-        self.assertGreaterEqual(len(examples), 2)
+        self.assertGreaterEqual(len(examples), 3)
+        self.assertTrue(any("find(" in ex for ex in examples))
         self.assertTrue(any("remove(" in ex for ex in examples))
         self.assertTrue(any("write_chunk(" in ex for ex in examples))
         for example in examples:

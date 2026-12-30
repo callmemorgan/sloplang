@@ -1,4 +1,57 @@
-# Upgrade from Slop 0.3.0 to 0.4.0
+# Upgrade from Slop 0.4.0 to 0.5.0
+
+In a fresh Slop checkout, run `make ready` to build `build/slopc` and `build/slop-verify`, then scan your project (replacing `path/to/project` with your directory):
+
+```sh
+./slop migrate --from 0.4.0 --to 0.5.0 path/to/project
+```
+
+If you have an installed toolchain, run `slop migrate --from 0.4.0 --to 0.5.0` inside your project directory. Upgrading from an earlier release? Pass `--from 0.2.0 --to 0.5.0` or `--from 0.3.0 --to 0.5.0` to run the rule sets in order. These rules only flag places to review—even `--apply` leaves your files untouched. Pass `--json` for byte ranges, or `--check` to exit with status 1 if any notes remain.
+
+## Relock packages that have their own `slop.packages`
+
+In `v0.5.0`, packages can declare their own dependencies in a nested `slop.packages` file, and `package_digest` now covers those dependency names and digests.
+
+- Packages without a `slop.packages` file (or with an empty manifest) keep the exact same digest as in `v0.4.0`.
+- If a locked package already has a `slop.packages` with entries (which `v0.4.0` ignored), run `slop pkg check` to see the updated digest, then run `slop pkg lock` bottom-up to relock it.
+- Importing a transitive package that is not declared in the importing project's or package's own `slop.packages` now fails with `package_undeclared`.
+
+## Native-kernel checks on libraries, Wasm, and certificate rechecks
+
+`slop lib`, ordinary `slop wasm` builds and rechecks, and `slop certify --recheck` now verify fresh source proofs with `build/slop-verify`, just like `slop check` and `slop build`. Make sure `build/slop-verify` is built (`make ready`) and recheck your libraries and saved certificates.
+
+## Borrow owned map values in place
+
+You no longer need to `remove` an owned value from a `std.map.Map` just to inspect or update it. Call `find` or `find_by` to get the entry slot, then read or mutate `m.entries[slot].value` directly:
+
+```slop
+use std.map.{empty,put,find}
+use std.option.{Option}
+
+fn main()->usize = {
+  let mut m=empty[Bytes,Vec[usize]]()
+  let mut ids=Vec[usize]()
+  ids.push(17)
+  put(mut m,"ids",move(ids))
+  match find(m,"ids") {
+    Some(slot) => {
+      m.entries[slot].value.push(23)
+      m.entries[slot].value.len
+    },
+    None => 0
+  }
+}
+```
+
+## Reproduce the API diff
+
+In a Git checkout with the `v0.4.0` tag and a built compiler, you can compare public standard library signatures and CLI options with:
+
+```sh
+python3 -I -S tools/api_diff.py git-diff --from v0.4.0 --to HEAD
+```
+
+## Earlier: upgrade from Slop 0.3.0 to 0.4.0
 
 In a fresh Slop checkout, run `make ready` to build both `build/slopc` and `build/slop-verify`, then scan your project (replacing `path/to/project` with your directory):
 
@@ -8,12 +61,12 @@ In a fresh Slop checkout, run `make ready` to build both `build/slopc` and `buil
 
 With an installed toolchain, run `slop migrate --from 0.3.0 --to 0.4.0` inside your project directory. If you are upgrading from `0.2.0`, pass `--from 0.2.0 --to 0.4.0` to run both rule sets in order. These rules only flag places to review—even `--apply` leaves your files untouched. Pass `--json` for byte ranges, or `--check` to exit with status 1 if any notes remain.
 
-## Python 3.12+ and the native proof kernel
+### Python 3.12+ and the native proof kernel
 
 - Verification and developer tools now require **Python 3.12 or later** (up from 3.11+). Run `slop doctor` to check your Python, Z3, C compiler, `slopc`, `slop-verify`, and pass-cache setup.
 - `slop check`, `slop build`, and `slop verify` now check proof certificates with `build/slop-verify` by default instead of trusting Z3 alone. The shared proof cache version moved to `sloplang/v2`, so older Z3-only cache entries are skipped automatically. If a contract that used to rely on Z3 alone hits bounded certificate search limits, simplify the step or add a lemma.
 
-## Update `std.map` calls for owned values
+### Update `std.map` calls for owned values
 
 `std.map.Map[K:Copy, V]` can now hold owned values (`Vec`, `ByteVec`, and owning records or unions), while keys stay `K:Copy`. Because `lookup`, `lookup_by`, and `entry_at` return a copy of the stored value, they now require `V:Copy`. To take an owned value out of a map, call `remove` or `remove_by`.
 
@@ -31,14 +84,6 @@ fn main()->usize = {
     None => 0
   }
 }
-```
-
-## Reproduce the API diff
-
-In a Git checkout with the `v0.3.0` tag and a built compiler, you can compare public standard library signatures and CLI options with:
-
-```sh
-python3 -I -S tools/api_diff.py git-diff --from v0.3.0 --to HEAD
 ```
 
 ## Earlier: upgrade from Slop 0.2.0 to 0.3.0
