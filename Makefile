@@ -283,9 +283,9 @@ build/slop-verify: $(NATIVE_KERNEL_SOURCES) $(SEED_RUNTIME) $(SOURCES) $(wildcar
 	$(call BUILD,tools/native_kernel/main.slop)
 
 check-native-kernel: build/slop-verify
-	SLOPC="$(SLOPC)" SLOP_VERIFY="build/slop-verify" $(PYTHON) -I -S tools/replay_proofs.py --native-kernel
+	SLOPC="$(SLOPC)" SLOP_VERIFY="build/slop-verify" $(PYTHON) -I -S tools/replay_proofs.py --strict-native-encode
 	@if [ -x build/slopc32 ]; then \
-	    SLOPC="build/slopc32" SLOP_VERIFY="build/slop-verify" $(PYTHON) -I -S tools/replay_proofs.py --native-kernel apps/ts; \
+	    SLOPC="build/slopc32" SLOP_VERIFY="build/slop-verify" $(PYTHON) -I -S tools/replay_proofs.py --strict-native-encode apps/ts; \
 	fi
 
 # Check the proof of the kernel's rules in proofs/kernel. Then let the proved

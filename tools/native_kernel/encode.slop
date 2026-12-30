@@ -4,26 +4,31 @@
 use tools.native_kernel.arithmetic.{arithmetic,check_range,compare,digits,divide}
 use tools.native_kernel.bits.{BitCache,bit_cache,combine,operation,width}
 use tools.native_kernel.bigint.{BigPool,Fail,big_pool,num_cmp,num_parse_decimal,num_sign}
-use tools.native_kernel.byte_logic.{concat,predicate,runtime_predicate,string_value}
+use tools.native_kernel.byte_logic.{concat,count_byte,predicate,runtime_predicate,string_value}
+use tools.native_kernel.chunk_model.{chunk_model}
+use tools.native_kernel.chunks.{failure,reduce,window}
+use tools.native_kernel.supervision.{receipts,workers}
 use tools.native_kernel.flow.{Jumps,freeze,jumps,ordered,place_type,resume,writes}
 use tools.native_kernel.json.{JsonDoc}
 use tools.native_kernel.order.{plan}
-use tools.native_kernel.terms.{Terms,ask,binder,bound,bundle,choose,conjunction,fresh,fresh_tag,guarded,junction,named,num,outcome,part,prove_goal,scalar,select_value,terms,truth,two,unary}
-use tools.native_kernel.unit.{Function,Layout,Program,Span,Syntax,arity,at,child,constructor,integer,layout,literal,member,read_unit,visible_in}
+use tools.native_kernel.output.{append,render,streams,trace,write}
+use tools.native_kernel.terms.{Terms,ask,binder,bound,bundle,choose,conjunction,fresh,fresh_tag,guarded,junction,named,num,outcome,part,prove_goal,read_cell,scalar,select_value,terms,truth,two,unary,view}
+use tools.native_kernel.unit.{Function,Layout,Program,Span,Syntax,arity,at,channel,child,constructor,element,fold_kind,integer,layout,literal,member,read_unit,stream,visible_in}
 use tools.native_kernel.values.{copy_env,fields,fits,join_env,lookup,place,project,relation,update}
-use tools.native_kernel.views.{access,argument,borrowed}
+use tools.native_kernel.views.{access,argument,borrowed,change,empty_vector}
+use tools.native_kernel.vector_model.{vector_model}
 use tools.native_kernel.word_types.{annotate}
 
 type Scope = {env:WordMap,old:WordMap,path:usize,machine:Bool}
 type Check = {
   t:Terms,index:usize,live:usize,returns:Words,rank:usize,
   depth:usize,steps:usize,fallback:usize,defining:Bytes,bits:BitCache,
-  locals:WordMap,types:WordMap,looping:Bool,has_loop:Bool,jumps:Jumps
+  locals:WordMap,types:WordMap,looping:Bool,has_loop:Bool,jumps:Jumps,precondition:Bool
 }
 
 fn start_check(f:Function,checker:Bytes,dst:Buffer,kinds:Words,index:usize,defining:Bytes)->Check =
   Check(terms(f,checker,dst,kinds),index,1,words(0),0,0,0,0,defining,bit_cache(),
-        word_map(),word_map(),false,false,jumps(word_map()))
+        word_map(),word_map(),false,false,jumps(word_map()),false)
 
 // Fresh values allocate scalar leaves in the same order as the source
 // declaration. Inactive payloads still have their declared type and bounds.
@@ -31,7 +36,8 @@ fn arbitrary(in p:Program,mut c:Check,ty:Bytes)->Result[usize,Fail] = {
   if c.t.serial>=4096 || c.steps>=65536 { return Err(Fail) }
   c.steps=c.steps+1
   if integer(ty) || ty=="Bool" { return Ok(fresh(mut c.t,ty,p.bits)) }
-  if ty=="Bytes" { return Ok(borrowed(mut c.t,"u8",p.bits)) }
+  if ty=="Bytes" { return Ok(borrowed(mut c.t,"u8",p.bits,false)) }
+  if element(ty)!="" { return Ok(borrowed(mut c.t,element(ty),p.bits,true)) }
   let d=layout(p,ty)?
   let items=words(0)
   if d.kind=="marker" {
@@ -60,13 +66,14 @@ fn arbitrary(in p:Program,mut c:Check,ty:Bytes)->Result[usize,Fail] = {
   Ok(v)
 }
 
-fn outputs(in p:Program,mut c:Check,f:Function,args:WordMap)->Result[WordMap,Fail] = {
+fn outputs(in p:Program,mut c:Check,f:Function,args:WordMap,possible:Bool)->Result[WordMap,Fail] = {
   let after=copy_env(args)
   for i in 0..f.count {
     let param=p.params[f.first+i]
     if param.mode=="exclusive" { map_put(after,param.name,arbitrary(p,mut c,param.ty)?) }
   }
   if f.result!="Unit" { map_put(after,"out",arbitrary(p,mut c,f.result)?) }
+  streams(mut c.t,f,after,if possible then f.streams else f.emits)?
   Ok(after)
 }
 
@@ -77,6 +84,9 @@ fn leave(in p:Program,mut c:Check,env:WordMap,taken v:usize)->Unit = {
   for i in 0..f.count {
     let param=p.params[f.first+i]
     if param.mode=="exclusive" { word_push(c.returns,map_get(env,param.name)) }
+  }
+  for i in 0..2 {
+    if (f.streams & (1<<i))!=0 { word_push(c.returns,map_get(env,stream(i))) }
   }
   let not_taken=unary(mut c.t,"not",taken)
   c.live=two(mut c.t,"and",c.live,not_taken)
@@ -149,7 +159,7 @@ fn equation(in p:Program,f:Function)->Result[Syntax,Fail] = {
 // Proof calls substitute an equation after proving the arguments fit.
 fn invoke(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool)->Result[usize,Fail] = {
   let f=p.funcs[index]
-  if f.symbol=="main" || arity(n)!=f.count+1 || (!s.machine && f.writes!=0) ||
+  if f.symbol=="main" || arity(n)!=f.count+1 || (!s.machine && (f.writes!=0 || f.emits!=0)) ||
      (lemma && (f.result!="Unit" || f.post.len==0)) {
     return Err(Fail)
   }
@@ -189,7 +199,7 @@ fn apply_call(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool,a
     let expr=equation(p,f)?
     return value(p,mut c,expr,Scope(args,args,0,false))
   }
-  let after=outputs(p,mut c,f,args)?
+  let after=outputs(p,mut c,f,args,false)?
   for i in 0..f.post.len {
     let claim=clause(p,mut c,p.tree[at(p,f.post,i)],after,args,0)?
     let promise=two(mut c.t,"=>",path,claim)
@@ -200,6 +210,11 @@ fn apply_call(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool,a
     if param.mode=="exclusive" {
       let path_name=place(p,child(p,n,i+1))?
       update(p,mut c.t,s.env,path_name,map_get(after,param.name))?
+    }
+  }
+  for i in 0..2 {
+    if (f.emits & (1<<i))!=0 {
+      append(mut c.t,s.env,stream(i),map_get(after,stream(i)))?
     }
   }
   Ok(if f.result=="Unit" then 0 else map_get(after,"out"))
@@ -280,6 +295,67 @@ fn quantify(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   Ok(binder(mut c.t,"forall",i,claim))
 }
 
+// Recognize only summaries whose evidence order we can determine from
+// the worker contract. The summary itself is proved for an arbitrary
+// chunk. No result or choice of worker is taken from the certificate.
+fn fold(in p:Program,mut c:Check,n:Syntax,s:Scope,supervised:Bool)->Result[usize,Fail] = {
+  if arity(n)!=6 { return Err(Fail) }
+  let ref=child(p,n,5)
+  if ref.kind!="variable" || arity(ref)!=1 { return Err(Fail) }
+  let name=child(p,ref,0).text
+  if !map_has(p.symbols,name) { return Err(Fail) }
+  let index=map_get(p.symbols,name)
+  let f=p.funcs[index]
+  if f.count!=3 || f.result!="usize" || f.emits>1 || f.folds!=0 ||
+     (supervised && (f.effects!=0 || f.emits!=0)) { return Err(Fail) }
+  let context=p.params[f.first]
+  let chunk=p.params[f.first+1]
+  let base=p.params[f.first+2]
+  if context.mode!="values" || chunk.mode!="values" || base.mode!="values" ||
+     chunk.ty!="Bytes" || base.ty!="usize" || element(context.ty)!="" { return Err(Fail) }
+  let source=value(p,mut c,child(p,n,1),s)?
+  let delimiter=value(p,mut c,child(p,n,2),s)?
+  let jobs=value(p,mut c,child(p,n,3),s)?
+  let actual=value(p,mut c,child(p,n,4),s)?
+  if !fits(c.t,actual,context.ty) || !fits(c.t,delimiter,"u8") || !fits(c.t,jobs,"usize") { return Err(Fail) }
+  let path=active(mut c,s)
+  let w=window(mut c.t,source,delimiter,path,p.bits)?
+  let args=word_map()
+  map_put(args,context.name,actual)
+  map_put(args,chunk.name,w.part)
+  map_put(args,base.name,w.lo)
+  for i in 0..f.pre.len {
+    let pre=clause(p,mut c,p.tree[at(p,f.pre,i)],args,word_map(),0)?
+    let safe=guarded(mut c.t,n.start,w.possible,pre)?
+  }
+  induction(p,mut c,index,n.start,args,w.possible)?
+  let after=outputs(p,mut c,f,args,false)?
+  for i in 0..f.post.len {
+    let claim=clause(p,mut c,p.tree[at(p,f.post,i)],after,args,0)?
+    let promise=two(mut c.t,"=>",w.possible,claim)
+    word_push(c.t.facts,promise)
+  }
+  let result=equation(p,f)?
+  let mut needle=0
+  if result.kind=="call" && arity(result)==3 && child(p,result,0).text=="count_byte" {
+    if context.ty!="u8" || place(p,child(p,result,1))?!=chunk.name ||
+       place(p,child(p,result,2))?!=context.name { return Err(Fail) }
+    needle=actual
+  } else if result.kind!="length" || arity(result)!=2 || child(p,result,0).text!=chunk.name {
+    return Err(Fail)
+  }
+  let written=if f.emits==1 then map_get(after,"stdout") else 0
+  let total=reduce(mut c.t,w,n.start,p.bits,map_get(after,"out"),written,needle,s.env)?
+  if !supervised { return Ok(total) }
+  let d=layout(p,n.ty)?
+  if d.kind!="result" || p.params[d.first].ty!="usize" || p.params[d.first+1].ty!="usize" { return Err(Fail) }
+  let outcome_slot=arbitrary(p,mut c,n.ty)?
+  let ok=part(c.t,outcome_slot,0)
+  let offset=part(c.t,outcome_slot,2)
+  failure(mut c.t,w,path,ok,offset)?
+  Ok(outcome(mut c.t,n.ty,ok,total,offset))
+}
+
 fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   if arity(n)==0 || child(p,n,0).kind!="NAME" { return Err(Fail) }
   let name=child(p,n,0).text
@@ -292,6 +368,27 @@ fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   }
   if s.machine && map_has(p.symbols,name) {
     return invoke(p,mut c,n,s,map_get(p.symbols,name),false)
+  }
+  if s.machine && fold_kind(name)!=0 { return fold(p,mut c,n,s,name=="try_sum_chunks") }
+  if s.machine && name=="move" && arity(n)==2 && element(n.ty)!="" {
+    return value(p,mut c,child(p,n,1),s)
+  }
+  if s.machine && channel(name)!=0 && arity(n)==(if name=="report_error" then 3 else 2) {
+    let arg=value(p,mut c,child(p,n,1),s)?
+    let at=if name=="report_error" then value(p,mut c,child(p,n,2),s)? else 0
+    write(mut c.t,s.env,name,channel(name),arg,at)?
+    return Ok(0)
+  }
+  if !s.machine && (name=="decimal" || name=="byte") && arity(n)==2 {
+    let arg=value(p,mut c,child(p,n,1),s)?
+    return render(mut c.t,arg,name=="byte",n.start,s.path)
+  }
+  if !s.machine && name=="count_byte" && arity(n)==3 {
+    if c.precondition || c.defining!="" { return Err(Fail) }
+    let src=value(p,mut c,child(p,n,1),s)?
+    let byte=value(p,mut c,child(p,n,2),s)?
+    check_range(mut c.t,n.start,byte,s.path,"u8",p.bits)?
+    return count_byte(mut c.t,src,byte)
   }
   if !s.machine && name=="all" { return quantify(p,mut c,n,s) }
   if !s.machine && name=="concat" && arity(n)>=3 {
@@ -528,6 +625,28 @@ fn bitwise(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   Ok(combine(mut c.t,cache,op,n.ty,p.bits,x,y))
 }
 
+fn method(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
+  if !s.machine || arity(n)<2 { return Err(Fail) }
+  let receiver=child(p,n,0)
+  let name=child(p,n,1).text
+  let ty=element(receiver.ty)
+  if ty=="" { return Err(Fail) }
+  if name=="view" && arity(n)==2 { return value(p,mut c,receiver,s) }
+  if receiver.kind!="borrow_mut" || !((name=="push" && arity(n)==3) || (name=="pop" && arity(n)==2)) {
+    return Err(Fail)
+  }
+  let path=place(p,receiver)?
+  let arg=if name=="push" then value(p,mut c,child(p,n,2),s)? else 0
+  let before=lookup(p,c.t,s.env,path)?
+  if !fits(c.t,before,receiver.ty) || (name=="push" && !fits(c.t,arg,ty)) { return Err(Fail) }
+  let guard=active(mut c,s)
+  let after=change(mut c.t,before,arg,guard,n.start,p.bits)?
+  update(p,mut c.t,s.env,path,after)?
+  if name=="push" { return Ok(0) }
+  let v=view(c.t,after)?
+  Ok(read_cell(mut c.t,v.data,v.len))
+}
+
 fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,Fail] = {
   let k=n.kind
   let count=arity(n)
@@ -537,6 +656,11 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,
   }
   if count==0 { return Err(Fail) }
   let head=child(p,n,0)
+  if k=="method" { return method(p,mut c,n,s) }
+  if s.machine && k=="call" && count==1 && head.kind=="type_apply" &&
+     element(n.ty)!="" && head.text==n.ty {
+    return Ok(empty_vector(mut c.t,element(n.ty)))
+  }
   if k=="number" && count==1 && head.kind=="NUMBER" {
     return Ok(num(mut c.t,digits(head.text)?))
   }
@@ -584,6 +708,7 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,
     return Ok(part(c.t,v,1))
   }
   if k=="variable" || k=="function_ref" || k=="ok" || k=="err" || k=="call" {
+    if s.machine && k=="call" && fold_kind(head.text)!=0 { return call(p,mut c,n,s) }
     if s.machine && map_has(p.types,n.ty) && (k=="function_ref" || !map_has(p.symbols,head.text)) {
       return construct(p,mut c,n,s,layout(p,n.ty)?)
     }
@@ -756,9 +881,11 @@ fn iteration(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[Unit,Fail] = {
   let paths=ordered(modified)
   for j in 0..word_len(paths) {
     let path=map_key(modified,word_get(paths,j))
-    let ty=place_type(p,c.locals,c.types,path)?
     let current=lookup(p,c.t,s.env,path)?
-    let any=arbitrary(p,mut c,ty)?
+    let output=(path=="stdout" && (c.t.owner.streams & 1)!=0) ||
+               (path=="stderr" && (c.t.owner.streams & 2)!=0)
+    let ty=if output then "" else place_type(p,c.locals,c.types,path)?
+    let any=if output then trace(mut c.t) else arbitrary(p,mut c,ty)?
     let v=if ranged then select_value(mut c.t,at_start,current,any) else any
     update(p,mut c.t,head,path,v)?
   }
@@ -856,6 +983,7 @@ fn body(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fa
   if returns { return value(p,mut c,n,s) }
   if k=="unit" && count==0 { return Ok(0) }
   if k=="match" { return match_value(p,mut c,n,s,false,"") }
+  if k=="method" { return method(p,mut c,n,s) }
   if k=="call" || k=="indirect_call" {
     let v=call(p,mut c,n,s)?
     return Ok(0)
@@ -905,18 +1033,41 @@ fn mentions(in p:Program,n:Syntax,name:Bytes)->Bool = {
   false
 }
 
+// A stream equated to an independent expression is already constrained.
+fn defines(in p:Program,f:Function,key:Bytes)->Bool = {
+  for i in 0..f.post.len {
+    let term=child(p,p.tree[at(p,f.post,i)],0)
+    if term.kind!="compare" || arity(term)!=3 || child(p,term,1).text!="==" { continue }
+    for j in 0..2 {
+      let side=child(p,term,2*j)
+      if side.kind=="variable" && arity(side)==1 && child(p,side,0).text==key &&
+         !mentions(p,child(p,term,2-2*j),key) { return true }
+    }
+  }
+  false
+}
+
 // One witness per output. Changing only this slot of an actual exit
 // must break a clause that mentions it. This query has no source site.
 fn coverage(in p:Program,mut c:Check,after initial:WordMap,exits:usize)->Result[Unit,Fail] = {
   let f=c.t.owner
-  if !f.exported || f.writes+(if f.result=="Unit" then 0 else 1)<2 { return Ok() }
-  for i in 0..f.count+1 {
-    if i==f.count && f.result=="Unit" { continue }
-    if i<f.count && p.params[f.first+i].mode!="exclusive" { continue }
-    let key=if i==f.count then "out" else p.params[f.first+i].name
-    let ty=if i==f.count then f.result else p.params[f.first+i].ty
+  if f.streams==0 && (!f.exported || f.writes+(if f.result=="Unit" then 0 else 1)<2) { return Ok() }
+  for slot in 0..f.count+3 {
+    let mut key=""
     let changed=copy_env(after)
-    map_put(changed,key,arbitrary(p,mut c,ty)?)
+    if slot<2 {
+      if (f.emits & (1<<slot))==0 { continue }
+      key=stream(slot)
+      if defines(p,f,key) { continue }
+      map_put(changed,key,trace(mut c.t))
+    } else {
+      let i=slot-2
+      if !f.exported || (i==f.count && f.result=="Unit") { continue }
+      if i<f.count && p.params[f.first+i].mode!="exclusive" { continue }
+      key=if i==f.count then "out" else p.params[f.first+i].name
+      let ty=if i==f.count then f.result else p.params[f.first+i].ty
+      map_put(changed,key,arbitrary(p,mut c,ty)?)
+    }
     let rules=words(0)
     for j in 0..f.post.len {
       let rule=p.tree[at(p,f.post,j)]
@@ -933,7 +1084,7 @@ fn coverage(in p:Program,mut c:Check,after initial:WordMap,exits:usize)->Result[
 
 fn check_rule(in p:Program,d:Layout,dst:Buffer,kinds:Words)->Result[Unit,Fail] = {
   let empty=Span(0,0)
-  let owner=Function(d.ty,d.file,d.start,false,d.ty,0,0,0,empty,empty,0,0)
+  let owner=Function(d.ty,d.file,d.start,false,d.ty,0,0,0,empty,empty,0,0,0,0,0,0)
   let mut c=start_check(owner,p.checker,dst,kinds,0,d.ty)
   let witness=arbitrary(p,mut c,d.ty)?
   ask(mut c.t,p.tree[d.rule].start,1,1)
@@ -945,14 +1096,16 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
   let mut c=start_check(f,p.checker,dst,kinds,index,"")
   for i in 0..f.count {
     let param=p.params[f.first+i]
-    let arg=if param.mode=="borrowed" then borrowed(mut c.t,param.ty,p.bits) else arbitrary(p,mut c,param.ty)?
+    let arg=if param.mode=="borrowed" then borrowed(mut c.t,param.ty,p.bits,false) else arbitrary(p,mut c,param.ty)?
     map_put(initial,param.name,arg)
     if param.mode=="exclusive" { mutable_type(c,param.name,param.ty) }
   }
+  c.precondition=true
   for i in 0..f.pre.len {
     let v=clause(p,mut c,p.tree[at(p,f.pre,i)],initial,word_map(),1)?
     word_push(c.t.facts,v)
   }
+  c.precondition=false
   ask(mut c.t,f.start,1,1)?
   if f.measure!=0 {
     let rank=measure(p,mut c,f,initial,1)?
@@ -968,7 +1121,7 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
     }
   }
 
-  let possible=outputs(p,mut c,f,initial)?
+  let possible=outputs(p,mut c,f,initial,true)?
   let want=f.result!="Unit"
   if want { c.fallback=map_get(possible,"out") }
   let promises=words(0)
@@ -976,14 +1129,15 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
     let promise=clause(p,mut c,p.tree[at(p,f.post,i)],possible,initial,1)?
     word_push(promises,promise)
   }
-  if f.post.len!=0 && (want || f.writes>0 || f.symbol=="main") {
+  if f.post.len!=0 && (want || f.writes>0 || f.streams!=0 || f.symbol=="main") {
     let contract=conjunction(mut c.t,promises)
     let violation=unary(mut c.t,"not",contract)
-    let required=f.exported && (want || f.writes>0)
+    let required=f.exported && (want || f.writes>0 || f.emits!=0)
     ask(mut c.t,p.tree[at(p,f.post,0)].start,violation,if required then 1 else 2)?
   }
 
   let scope=Scope(copy_env(initial),initial,1,true)
+  streams(mut c.t,f,scope.env,0)?
   let mut result=body(p,mut c,p.tree[f.body],scope,want)?
   let after=copy_env(initial)
   let mut exits=c.live
@@ -995,7 +1149,12 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
     let arg=p.params[f.first+i]
     if arg.mode=="exclusive" { map_put(after,arg.name,map_get(scope.env,arg.name)) }
   }
-  let stride=f.writes+2
+  let mut stride=f.writes+2
+  for i in 0..2 {
+    if (f.streams & (1<<i))==0 { continue }
+    map_put(after,stream(i),map_get(scope.env,stream(i)))
+    stride=stride+1
+  }
   for i in 0..word_len(c.returns)/stride {
     let taken=word_get(c.returns,i*stride)
     exits=two(mut c.t,"or",exits,taken)
@@ -1006,6 +1165,13 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
       if arg.mode!="exclusive" { continue }
       let v=select_value(mut c.t,taken,word_get(c.returns,pos),map_get(after,arg.name))
       map_put(after,arg.name,v)
+      pos=pos+1
+    }
+    for j in 0..2 {
+      if (f.streams & (1<<j))==0 { continue }
+      let key=stream(j)
+      let v=select_value(mut c.t,taken,word_get(c.returns,pos),map_get(after,key))
+      map_put(after,key,v)
       pos=pos+1
     }
   }
@@ -1035,6 +1201,15 @@ pub fn encode_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Encoded,Fail
   buf_append(dst,"{\"unit\":")
   buf_append(dst,p.descriptor)
   buf_append(dst,",\"questions\":[")
+  if p.folds!=0 {
+    if p.vectors || target!="native" { return Err(Fail) }
+    chunk_model(p.funcs[0],dst,kinds,p.bits)?
+    if (p.folds & fold_kind("try_sum_chunks"))!=0 {
+      workers(p.funcs[0],dst,kinds,p.bits)?
+      receipts(p.funcs[0],dst,kinds,p.bits)?
+    }
+  }
+  if p.vectors { vector_model(p.funcs[0],dst,kinds,p.bits)? }
   for i in 0..word_len(p.rules) {
     check_rule(p,p.layouts[word_get(p.rules,i)],dst,kinds)?
   }

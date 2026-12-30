@@ -1,0 +1,78 @@
+// Arithmetic for the runtime helpers, written in prefix notation to make
+// grouping and operand order explicit. Only literals in these modules are
+// read here. No model expression or variable name comes from the proof.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.terms.{Terms,bound,choose,junction,model_goal,num,terms,two,unary,variable}
+use tools.native_kernel.unit.{Function}
+
+pub type Model = {helper:Bytes,t:Terms,names:WordMap}
+
+pub fn model(owner:Function,dst:Buffer,kinds:Words,helper:Bytes,bits:usize)->Model = {
+  let mut m=Model(helper,terms(owner,"model",dst,kinds),word_map())
+  map_put(m.names,"MAX",num(mut m.t,bound("usize",bits,true)))
+  map_put(m.names,"PTR",num(mut m.t,bound("isize",bits,true)))
+  map_put(m.names,"true",1)
+  move(m)
+}
+
+pub fn variables(mut m:Model,list:Bytes,sort:Bytes)->Unit = {
+  let mut pos=0
+  while pos<list.len decreases list.len-pos {
+    let end=find_byte(list,pos,32)
+    let key=list[pos..end]
+    map_put(m.names,key,variable(mut m.t,sort,key))
+    pos=end+1
+  }
+}
+
+fn apply_op(mut t:Terms,op:Bytes,args:Words)->Result[usize,Fail] = {
+  let count=word_len(args)
+  if op=="and" || op=="or" { return Ok(junction(mut t,op,args)) }
+  if count==1 && op=="not" { return Ok(unary(mut t,op,word_get(args,0))) }
+  if count==3 && op=="if" { return Ok(choose(mut t,word_get(args,0),word_get(args,1),word_get(args,2))) }
+  if count!=2 || (op!="+" && op!="-" && op!="*" && op!="div" && op!="mod" && op!="=>" &&
+      op!="=" && op!="!=" && op!="<" && op!=">" && op!="<=" && op!=">=") { return Err(Fail) }
+  Ok(two(mut t,op,word_get(args,0),word_get(args,1)))
+}
+
+fn parse(mut m:Model,text:Bytes,mut pos:usize)->Result[usize,Fail] = {
+  if pos>=text.len { return Err(Fail) }
+  if text[pos]!=40 {
+    let start=pos
+    pos=find_any(text,start," )")
+    let key=text[start..pos]
+    if map_has(m.names,key) { return Ok(map_get(m.names,key)) }
+    if key=="" || skip_any(key,0,"0123456789")!=key.len { return Err(Fail) }
+    return Ok(num(mut m.t,key))
+  }
+  let start=pos+1
+  pos=find_byte(text,start,32)
+  let op=text[start..pos]
+  let args=words(0)
+  while pos<text.len && text[pos]==32 decreases text.len-pos {
+    pos=pos+1
+    word_push(args,parse(mut m,text,mut pos)?)
+  }
+  if pos>=text.len || text[pos]!=41 { return Err(Fail) }
+  pos=pos+1
+  apply_op(mut m.t,op,args)
+}
+
+fn expression(mut m:Model,text:Bytes)->Result[usize,Fail] = {
+  let mut pos=0
+  let id=parse(mut m,text,mut pos)?
+  if pos!=text.len { return Err(Fail) }
+  Ok(id)
+}
+
+pub fn define(mut m:Model,key text:Bytes)->Result[Unit,Fail] = {
+  let id=expression(mut m,text)?
+  map_put(m.names,key,id)
+  Ok()
+}
+
+pub fn goal(mut m:Model,name path claim:Bytes)->Result[Unit,Fail] = {
+  let a=expression(mut m,path)?
+  let b=expression(mut m,claim)?
+  model_goal(mut m.t,m.helper,name,a,b)
+}

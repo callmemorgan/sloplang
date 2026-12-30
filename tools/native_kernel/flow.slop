@@ -3,7 +3,7 @@
 use tools.native_kernel.bigint.{Fail}
 use tools.native_kernel.order.{before}
 use tools.native_kernel.terms.{Terms,junction,select_value}
-use tools.native_kernel.unit.{Program,Syntax,arity,child,layout,member}
+use tools.native_kernel.unit.{Program,Syntax,arity,channel,child,fold_kind,layout,member,stream}
 use tools.native_kernel.values.{place,root}
 
 pub type Jumps = {head:WordMap,breaks:Words,continues:Words}
@@ -37,6 +37,17 @@ pub fn writes(in p:Program,n:Syntax,env modified:WordMap,header measure:Bool)->R
                 k=="range_loop" || k=="break" || k=="continue") { return Err(Fail) }
   if measure && (k=="borrow_mut" || k=="indirect_call" ||
      (k=="call" && arity(n)>0 && map_has(p.symbols,child(p,n,0).text))) { return Err(Fail) }
+  if header && k=="method" && (arity(n)<2 || child(p,n,1).text!="view") { return Err(Fail) }
+  // A loop can change a stream through a helper as well as a direct write.
+  if k=="call" && arity(n)>0 {
+    let symbol=child(p,n,0).text
+    if fold_kind(symbol)!=0 { return Err(Fail) }
+    let mask=if map_has(p.symbols,symbol) then p.funcs[map_get(p.symbols,symbol)].emits else channel(symbol)
+    if header && mask!=0 { return Err(Fail) }
+    for i in 0..2 {
+      if (mask & (1<<i))!=0 { map_put(modified,stream(i),1) }
+    }
+  }
   if k=="assign" || k=="store" || k=="borrow_mut" {
     if arity(n)==0 { return Err(Fail) }
     let path=place(p,if k=="borrow_mut" then n else child(p,n,0))?

@@ -1,7 +1,7 @@
 // A runtime cycle needs decreasing measures. A proof call must instead
 // depend on a completed proof, even when the runtime graph is acyclic.
 use tools.native_kernel.bigint.{Fail}
-use tools.native_kernel.unit.{Program,Span,Syntax,arity,at,child,layout}
+use tools.native_kernel.unit.{Function,Program,Span,Syntax,arity,at,child,effect,fold_kind,layout}
 
 type Graph = {edges:Words,links:Words}
 
@@ -20,7 +20,14 @@ fn edge(in p:Program,caller:usize,n:Syntax,runtime logical:Graph)->Result[Unit,F
     for i in 0..d.providers.len { connect(runtime,caller*p.funcs.len,at(p,d.providers,i)) }
   } else if n.kind=="call" && arity(n)>0 {
     let name=child(p,n,0).text
-    if map_has(p.symbols,name) {
+    if fold_kind(name)!=0 {
+      if arity(n)!=6 { return Err(Fail) }
+      let worker=child(p,n,5)
+      if worker.kind!="variable" || arity(worker)!=1 { return Err(Fail) }
+      let symbol=child(p,worker,0).text
+      if !map_has(p.symbols,symbol) { return Err(Fail) }
+      connect(runtime,caller*p.funcs.len,map_get(p.symbols,symbol))
+    } else if map_has(p.symbols,name) {
       connect(runtime,caller*p.funcs.len,map_get(p.symbols,name))
     } else if n.ty=="" {
       // A logical call through a parameter needs every provider's
@@ -113,6 +120,18 @@ fn providers(mut p:Program)->Result[Unit,Fail] = {
   Ok()
 }
 
+fn check_effects(f:Function,vectors:Bool)->Result[Unit,Fail] = {
+  let input=f.symbol=="main" && f.count==1
+  let supervised=(f.folds & fold_kind("try_sum_chunks"))!=0
+  let mut allowed=effect("state")?
+  if input || f.streams!=0 || supervised { allowed=allowed | effect("io")? }
+  if input || vectors || f.folds!=0 { allowed=allowed | effect("alloc")? }
+  if f.folds!=0 { allowed=allowed | effect("parallel")? }
+  if supervised { allowed=allowed | effect("process")? | effect("clock")? }
+  if (allowed & f.effects)!=f.effects { return Err(Fail) }
+  Ok()
+}
+
 pub fn plan(mut p:Program,wasm:Bool)->Result[Unit,Fail] = {
   providers(mut p)?
   let n=p.funcs.len
@@ -142,6 +161,19 @@ pub fn plan(mut p:Program,wasm:Bool)->Result[Unit,Fail] = {
         if word_get(reach,k*n+j)!=0 { word_set(reach,i*n+j,1) }
       }
     }
+  }
+  // Propagate writes through the complete call graph, including cycles
+  // and worker callbacks. Every emitted channel needs a postcondition.
+  for i in 0..n {
+    let mut f=p.funcs[i]
+    for j in 0..n {
+      if word_get(reach,i*n+j)==0 { continue }
+      f.emits=f.emits | p.funcs[j].emits
+      f.folds=f.folds | p.funcs[j].folds
+    }
+    if (f.emits & f.streams)!=f.emits { return Err(Fail) }
+    check_effects(f,p.vectors)?
+    p.funcs.set(i,f)
   }
   let mut has_cycles=false
   for i in 0..n {

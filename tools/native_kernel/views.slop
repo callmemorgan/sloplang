@@ -3,16 +3,20 @@
 use tools.native_kernel.arithmetic.{compare}
 use tools.native_kernel.bigint.{Fail}
 use tools.native_kernel.bits.{decimal,width}
-use tools.native_kernel.terms.{Terms,View,binder,bound,conjunction,fresh,guarded,limits,named,num,read_cell,scalar,slice_value,two,view}
+use tools.native_kernel.terms.{Terms,View,binder,bound,conjunction,fill,fresh,guarded,limits,make_view,named,num,read_cell,scalar,slice_value,store_cell,two,view}
 
 fn limit(element:Bytes,bits:usize)->Bytes = {
   if element=="u8" { return bound("usize",bits,true) }
+  allocation_limit(element,bits)
+}
+
+fn allocation_limit(element:Bytes,bits:usize)->Bytes = {
   // Typed storage has at most PTRDIFF_MAX bytes.
   let max:u64=if bits==32 then 2147483647 else 9223372036854775807
   decimal(max/u64(width(element,bits)/8))
 }
 
-pub fn borrowed(mut t:Terms,element:Bytes,bits:usize)->usize = {
+pub fn borrowed(mut t:Terms,element:Bytes,bits:usize,owner:Bool)->usize = {
   let size=fresh(mut t,"usize",bits)
   let serial=t.serial
   let start=named(mut t,"Int","start",serial)
@@ -20,8 +24,8 @@ pub fn borrowed(mut t:Terms,element:Bytes,bits:usize)->usize = {
   let zero=num(mut t,"0")
   let origin=two(mut t,"=",start,zero)
   word_push(t.facts,origin)
-  if element!="u8" {
-    let max=num(mut t,limit(element,bits))
+  if element!="u8" || owner {
+    let max=num(mut t,allocation_limit(element,bits))
     let fits=two(mut t,"<=",size,max)
     word_push(t.facts,fits)
   }
@@ -32,7 +36,35 @@ pub fn borrowed(mut t:Terms,element:Bytes,bits:usize)->usize = {
     let typed=binder(mut t,"forall",index,valid)
     word_push(t.facts,typed)
   }
-  slice_value(mut t,View(element,data,start,size,"","",0,0))
+  slice_value(mut t,make_view(element,data,start,size,"","",0,0))
+}
+
+pub fn empty_vector(mut t:Terms,element:Bytes)->usize = {
+  let zero=num(mut t,"0")
+  let data=fill(mut t,zero)
+  slice_value(mut t,make_view(element,data,zero,zero,"","",0,0))
+}
+
+// A push produces a new array term. Earlier terms remain available for
+// old(...), and a pop only shortens the live prefix.
+pub fn change(mut t:Terms,id value guard site bits:usize)->Result[usize,Fail] = {
+  let mut v=view(t,id)?
+  let one=num(mut t,"1")
+  if value!=0 {
+    if !scalar(t,value) || t.nodes[value].boolean { return Err(Fail) }
+    let size=two(mut t,"+",v.len,one)
+    let max=num(mut t,allocation_limit(v.element,bits))
+    let fits=two(mut t,"<=",size,max)
+    let fact=guarded(mut t,site,guard,fits)?
+    v.data=store_cell(mut t,v.data,v.len,value)
+    v.len=size
+  } else {
+    let zero=num(mut t,"0")
+    let nonempty=two(mut t,">",v.len,zero)
+    let fact=guarded(mut t,site,guard,nonempty)?
+    v.len=two(mut t,"-",v.len,one)
+  }
+  Ok(slice_value(mut t,v))
 }
 
 // A logical argument can be longer than a runtime value (e.g. concat).
@@ -77,7 +109,7 @@ pub fn access(mut t:Terms,id lo hi site guard bits:usize)->Result[usize,Fail] = 
   if hi!=0 {
     let start=two(mut t,"+",v.start,lo)
     let size=two(mut t,"-",hi,lo)
-    return Ok(slice_value(mut t,View(v.element,v.data,start,size,"","",0,0)))
+    return Ok(slice_value(mut t,make_view(v.element,v.data,start,size,"","",0,0)))
   }
   let cell=item(mut t,v,lo)
   // Without quantifiers the slice checker only needs bounds at the

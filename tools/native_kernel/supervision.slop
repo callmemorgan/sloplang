@@ -1,0 +1,83 @@
+// The slot and confirmation guards in lab/prove_workers.py, followed by
+// the two-offset receipt consumer in lab/prove_receipts.py.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.models.{define,goal,model,variables}
+use tools.native_kernel.unit.{Function}
+
+fn last_id(bits:usize)->Bytes = if bits==32 then "4294967293" else "18446744073709551613"
+
+pub fn workers(owner:Function,dst:Buffer,kinds:Words,bits:usize)->Result[Unit,Fail] = {
+  let mut m=model(owner,dst,kinds,"workers",bits)
+  variables(mut m,"slots issued next drafts token stamp number packet width count index","Int")
+  variables(mut m,"published ack filter success","Bool")
+  define(mut m,"LAST",last_id(bits))?
+  define(mut m,"limit","(and (> slots 0) (<= slots 32))")?
+  define(mut m,"pending_count","(- issued next)")?
+  define(mut m,"inv","(and limit (>= next 0) (<= next issued) (<= issued LAST) (>= drafts 0) (<= (+ pending_count drafts) slots))")?
+  goal(mut m,"empty team queue","limit","(and limit true true true true (>= slots 0))")?
+  goal(mut m,"reserve within the slot bound","(and inv (< (+ pending_count drafts) slots))",
+       "(and limit (>= next 0) (<= next issued) (<= issued LAST) (>= (+ drafts 1) 0) (<= (+ pending_count (+ drafts 1)) slots))")?
+  goal(mut m,"abandoning a draft releases a slot","(and inv (> drafts 0))",
+       "(and limit (>= next 0) (<= next issued) (<= issued LAST) (>= (- drafts 1) 0) (<= (+ pending_count (- drafts 1)) slots))")?
+  goal(mut m,"an old ticket cannot name a new batch","(and (>= token 1) (< token stamp) (<= stamp MAX))",
+       "(not (= stamp token))")?
+  goal(mut m,"a live ticket names its own batch","(and (>= token 1) (<= token MAX))","(= token token)")?
+  define(mut m,"send","(and inv (> drafts 0) (< issued LAST))")?
+  goal(mut m,"admission excludes each reserved error number","send","(< issued LAST)")?
+  define(mut m,"more","(+ issued 1)")?
+  define(mut m,"admitted","(and limit (>= next 0) (<= next more) (<= more LAST) (>= (- drafts 1) 0) (<= (+ (- more next) (- drafts 1)) slots))")?
+  goal(mut m,"admission converts one draft into one pending job","send","(and admitted (>= issued next))")?
+  define(mut m,"pending","(and inv (<= next number) (< number issued))")?
+  goal(mut m,"only the oldest pending number can retire","pending","(= (not (!= number next)) (= number next))")?
+  define(mut m,"after","(+ next 1)")?
+  define(mut m,"retired","(and limit (>= after 0) (<= after issued) (<= issued LAST) (>= drafts 0) (<= (+ (- issued after) drafts) slots))")?
+  goal(mut m,"any receipt advances once and excludes reissue","(and pending (not (!= number next)))",
+       "(and retired (= after (+ number 1)) (< number after))")?
+  goal(mut m,"each later number remains pending","(and pending (> number next))","(and (<= after number) (< number issued))")?
+  goal(mut m,"only a matching publication is accepted","(and inv (< next issued) (>= packet 0) (<= packet MAX))",
+       "(= (= packet next) (= packet next))")?
+  define(mut m,"confirmed","(and published ack)")?
+  goal(mut m,"confirmation requires publication and acknowledgement","true","(= confirmed (and published ack))")?
+  define(mut m,"code","(if confirmed 1 (if published 2 3))")?
+  goal(mut m,"lost acknowledgement preserves an uncertain publication","(and published (not ack))","(= code 2)")?
+  goal(mut m,"no publication gives an unknown outcome","(not published)","(= code 3)")?
+  goal(mut m,"only confirmed selections reach the caller","true","(= (and confirmed filter success) (and (= code 1) filter success))")?
+  define(mut m,"capacity",if bits==32 then "268435455" else "576460752303423487")?
+  define(mut m,"valid","(and (>= width 1) (<= width capacity) (>= count 0) (<= count width))")?
+  goal(mut m,"append guard exactly covers unused rows","valid","(= (>= count width) (= count width))")?
+  goal(mut m,"every selection bit fits its mapped array","(and valid (>= index 0) (< index count))",
+       "(and (<= (+ width 7) MAX) (>= (div index 8) 0) (< (div index 8) (div (+ width 7) 8)) (>= (mod index 8) 0) (< (mod index 8) 8))")
+}
+
+pub fn receipts(owner:Function,dst:Buffer,kinds:Words,bits:usize)->Result[Unit,Fail] = {
+  let mut m=model(owner,dst,kinds,"receipts",bits)
+  variables(mut m,"issued next number jobs code slot rows success pos end filled size value total","Int")
+  define(mut m,"LAST",last_id(bits))?
+  define(mut m,"queue","(and (>= next 0) (<= next issued) (<= issued LAST) (>= jobs 1) (<= jobs 32) (<= (- issued next) jobs))")?
+  goal(mut m,"accept only the next admitted sequence","(and queue (>= number 0) (<= number MAX))",
+       "(= (not (or (!= number issued) (>= number LAST))) (and (= number issued) (< number LAST)))")?
+  define(mut m,"pair_bytes",number_text(bits/4))?
+  define(mut m,"word_bytes",number_text(bits/8))?
+  goal(mut m,"the two offsets and slot table fit on the target","queue",
+       "(and (<= (* (* jobs 2) pair_bytes) PTR) (<= (* jobs word_bytes) PTR))")?
+  define(mut m,"fields","(and (>= number 0) (<= number MAX) (>= code 0) (<= code 4) (>= slot 0) (<= slot MAX) (>= rows 0) (<= rows MAX) (>= success 0) (<= success 1))")?
+  define(mut m,"ready","(not (or (= next issued) (!= code 1)))")?
+  goal(mut m,"a pending job needs confirmation","(and queue fields)","(= ready (and (< next issued) (= code 1)))")?
+  goal(mut m,"lost acknowledgement cannot update the sum","(and queue fields (< next issued) (= code 2))","(not ready)")?
+  define(mut m,"accept","(and ready (not (or (!= number next) (>= slot jobs) (!= rows 2) (!= success 1))))")?
+  goal(mut m,"the next successful two-offset receipt selects a live slot","(and queue fields)",
+       "(= accept (and ready (= number next) (< slot jobs) (= rows 2) (= success 1)))")?
+  goal(mut m,"acceptance advances once without reissue","(and queue fields accept)",
+       "(and (<= (+ next 1) issued) (> (+ next 1) number) (< (+ next 1) MAX))")?
+  define(mut m,"state","(and (>= pos 0) (< pos size) (<= pos filled) (<= filled size) (<= size MAX) (>= total 0) (<= total pos) (>= value 0) (<= value MAX) (>= end 0) (<= end MAX))")?
+  define(mut m,"take","(not (or (<= end pos) (> end filled) (> value (- end pos))))")?
+  goal(mut m,"a receipt covers a nonempty admitted range with a bounded contribution","state",
+       "(= take (and (< pos end) (<= end filled) (<= value (- end pos))))")?
+  goal(mut m,"commit preserves the prefix sum bound","(and state take)",
+       "(and (<= (+ total value) end) (<= end size) (<= (+ total value) MAX))")?
+  goal(mut m,"commit shortens the unconfirmed suffix","(and state take)","(and (>= (- size end) 0) (< (- size end) (- size pos)))")?
+  define(mut m,"final","(and (>= pos 0) (<= pos size) (<= size MAX) (>= total 0) (<= total pos))")?
+  goal(mut m,"only the complete sum is public","final","(= (= pos size) (= pos size))")?
+  goal(mut m,"a failed fold reports the first unconfirmed offset","(and final (not (= pos size)))",
+       "(and (>= pos 0) (< pos size))")
+}

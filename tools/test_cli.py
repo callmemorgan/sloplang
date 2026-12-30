@@ -468,6 +468,30 @@ exit 23
                     args.insert(0, "--xargs")
                 self.assertEqual(output.decode().splitlines(), args)
 
+    def test_check_locked_package_proof_without_python(self):
+        from bootstrap.test_packages import digest
+        from tools import certify
+        from tools.test_native_kernel import locked_program
+
+        source = locked_program(self.work)
+        proof = self.work / "locked.proof"
+        certify.certify(source, compiler=ROOT / "build/slopc", output=proof, no_z3=True)
+        env = dict(self.env, PYTHON="/nonexistent", SLOP_VERIFY=str(ROOT / "build/slop-verify"))
+        command = [SLOP, "check", source, "--proof", proof]
+        result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Replayed ", result.stdout)
+        # A new lock for an unimported file changes no source questions.
+        # The verifier still has to reject the old descriptor.
+        package = self.work / "math"
+        (package / "other.slop").write_text("// changed\n")
+        (source.parent / "slop.packages").write_text(f"math ../math {digest(package)}\n")
+        stale = subprocess.run(command, cwd=self.work, env=env, capture_output=True, timeout=30)
+        self.assertEqual(stale.returncode, 1, stale.stderr)
+        self.assertIn(b"does not match", stale.stderr)
+        self.assertFalse(stale.stdout)
+        self.assertFalse(list(self.tmp.iterdir()))
+
     def test_check_proof_fast_path_without_python_and_fail_closed(self):
         verifier = ROOT / "build/slop-verify"
         if not verifier.is_file():
@@ -587,14 +611,17 @@ exit 23
         self.assertTrue(comp_fail.stderr)
         self.assertFalse(py_marker.exists())
 
-        # 9. Out-of-scope proof falls back cleanly to Python when available.
+        # 9. Saved native parallel proofs also run with Python disabled.
         if sys.maxsize > 2**32:
-            newline_ok = run_check(
-                ROOT / "examples/contracts/newline.slop", "--proof", ROOT / "examples/contracts/newline-native.proof",
-                env_override={"PYTHON": sys.executable},
-            )
-            self.assertEqual(newline_ok.stderr, b"")
-            self.assertIn(b"Replayed ", newline_ok.stdout)
+            for name in ("newline", "parallel_count", "parallel_echo", "supervised_count"):
+                with self.subTest(name=name):
+                    checked = run_check(
+                        ROOT / f"examples/contracts/{name}.slop", "--proof",
+                        ROOT / f"examples/contracts/{name}-native.proof",
+                        env_override={"PYTHON": "/nonexistent"},
+                    )
+                    self.assertEqual(checked.stderr, b"")
+                    self.assertIn(b"Replayed ", checked.stdout)
 
         # Deterministic fallback check via exact `unsupported_native_encode` stderr + exit 2.
         stub_unsupported = self.write(

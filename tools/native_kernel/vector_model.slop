@@ -1,0 +1,81 @@
+// Allocation and byte offset lemmas, followed by the target-width storage
+// model. See lab/prove_vector.py byte_arithmetic and check_width.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.models.{Model,define,goal,model,variables}
+use tools.native_kernel.unit.{Function}
+
+fn growth(mut m:Model,amount:Bytes)->Result[Unit,Fail] = {
+  define(mut m,"need",amount)?
+  define(mut m,"initial","(if (= cap 0) 16 cap)")?
+  define(mut m,"changed","(if (and (< initial need) (<= initial (div slots 2))) (* initial 2) initial)")?
+  define(mut m,"new","(if (< changed need) need changed)")
+}
+
+pub fn vector_model(owner:Function,dst:Buffer,kinds:Words,bits:usize)->Result[Unit,Fail] = {
+  let mut m=model(owner,dst,kinds,"vector",bits)
+  variables(mut m,"width maximum slots remainder cap i lo hi length j k extra header","Int")
+  define(mut m,"division","(and (> width 0) (>= slots 0) (= maximum (+ (* slots width) remainder)) (>= remainder 0) (< remainder width))")?
+  goal(mut m,"allocation fits ptrdiff","(and division (>= cap 0) (<= cap slots))",
+       "(and (<= slots maximum) (>= (* cap width) 0) (<= (* cap width) maximum))")?
+  goal(mut m,"larger allocations exceed ptrdiff","(and division (> cap slots))","(> (* cap width) maximum)")?
+  define(mut m,"end","(+ (* i width) width)")?
+  goal(mut m,"complete element fits allocation","(and (> width 0) (>= i 0) (< i cap) (<= (* cap width) maximum))",
+       "(and (>= (* i width) 0) (<= end (* cap width)) (<= end maximum))")?
+  define(mut m,"offset","(* lo width)")?
+  define(mut m,"size","(* (- hi lo) width)")?
+  goal(mut m,"nonempty slice offset and byte span fit the allocation",
+       "(and (> width 0) (>= lo 0) (< lo hi) (<= hi cap) (<= (* cap width) maximum))",
+       "(and (>= offset 0) (> size 0) (= (+ offset size) (* hi width)) (<= (+ offset size) (* cap width)) (<= (+ offset size) maximum))")?
+
+  define(mut m,"valid","(and (>= length 0) (<= length cap) (<= cap slots) (<= slots PTR))")?
+  growth(mut m,"(+ length 1)")?
+  define(mut m,"growing","(and valid (> need cap))")?
+  goal(mut m,"checked successor fits usize","valid","(and (< length need) (<= need MAX))")?
+  goal(mut m,"reuse reaches next free slot","(and valid (<= need cap))","(< length cap)")?
+  goal(mut m,"growth arithmetic fits usize","growing","(and (< cap new) (<= new MAX))")?
+  goal(mut m,"successful push preserves length and capacity","(and growing (<= new slots))",
+       "(and (< length new) (<= need new) (<= new PTR))")?
+  goal(mut m,"insufficient space fails the allocation guard","(and growing (> need slots))","(> new slots)")?
+  goal(mut m,"growth with room for the minimum fits","(and growing (<= need slots) (>= slots 16))","(<= new slots)")?
+  goal(mut m,"read and replacement use a live slot","(and valid (>= i 0) (<= i MAX) (< i length))",
+       "(and (< i length) (< i cap))")?
+  goal(mut m,"end and unused capacity rejected","(and valid (<= length i) (<= i MAX))","(not (< i length))")?
+  goal(mut m,"zero length rejects pop","(and valid (= length 0))","(not (> length 0))")?
+  define(mut m,"last","(- length 1)")?
+  goal(mut m,"pop reads the last live element","(and valid (> length 0))",
+       "(and (>= last 0) (< last cap) (= (+ last 1) length))")?
+
+  define(mut m,"bounds","(and valid (>= lo 0) (<= lo MAX) (>= hi 0) (<= hi MAX))")?
+  define(mut m,"accepted","(and (<= lo hi) (<= hi length))")?
+  define(mut m,"count","(- hi lo)")?
+  goal(mut m,"slice rejects a reversed or past-end range","(and bounds (or (> lo hi) (> hi length)))","(not accepted)")?
+  goal(mut m,"slice admits the full range and every subrange","(and bounds (<= lo hi) (<= hi length))",
+       "(and accepted (>= count 0) (<= count length) (= (+ lo count) hi))")?
+  goal(mut m,"empty slice has no valid index","(and bounds accepted (= lo hi) (>= i 0))","(not (< i count))")?
+  goal(mut m,"slice index selects a live original slot","(and bounds accepted (>= i 0) (< i count))",
+       "(and (<= lo (+ lo i)) (< (+ lo i) hi) (< (+ lo i) length) (< (+ lo i) cap))")?
+  define(mut m,"start","(+ lo j)")?
+  define(mut m,"stop","(+ lo k)")?
+  goal(mut m,"nested slice lies in the original interval",
+       "(and bounds accepted (>= j 0) (>= k 0) (and (<= j k) (<= k count)))",
+       "(and (<= lo start) (<= start stop) (<= stop hi) (<= stop MAX) (and (<= start stop) (<= stop length)) (= (- stop start) (- k j)))")?
+  goal(mut m,"reset step stays in bounds and decreases","(and valid (> length 0))",
+       "(and (>= last 0) (< last length) (< last cap))")?
+  goal(mut m,"reset removes exactly the last live index","(and valid (> length 0) (>= i 0) (< i length))",
+       "(!= (< i last) (= i last))")?
+  goal(mut m,"cleared or moved owner has no live slot","(and valid (>= i 0) (<= i MAX))","(not (< i 0))")?
+
+  growth(mut m,"(+ length extra)")?
+  define(mut m,"extending","(and valid (= slots PTR) (>= extra 0) (<= need PTR))")?
+  define(mut m,"reserved","(if (<= need cap) cap new)")?
+  goal(mut m,"byte extension has room for the complete suffix","extending",
+       "(and (<= length need) (<= need reserved) (<= reserved PTR))")?
+  goal(mut m,"a byte extension writes after the old prefix","(and extending (>= i 0) (< i extra))",
+       "(and (<= length (+ length i)) (< (+ length i) reserved) (< (+ length i) need))")?
+  define(mut m,"header_bound",number_text(3*(bits/8)))?
+  define(mut m,"room",if bits==32 then "2147483635" else "9223372036854775783")?
+  define(mut m,"block","(if (> length 4096) length 16384)")?
+  goal(mut m,"a snapshot fits its arena block and header",
+       "(and (>= header 0) (<= header header_bound) (>= length 0) (<= length room))",
+       "(and (<= length block) (<= (+ block header) PTR))")
+}

@@ -15,13 +15,16 @@ pub type Layout = {
 }
 pub type Function = {
   symbol:Bytes,file:usize,start:usize,exported:Bool,result:Bytes,
-  first:usize,count:usize,writes:usize,pre:Span,post:Span,measure:usize,body:usize
+  first:usize,count:usize,writes:usize,pre:Span,post:Span,measure:usize,body:usize,
+  // Streams named in contracts and channels actually written are separate
+  // masks. stdout is bit 0 and stderr is bit 1.
+  effects:usize,streams:usize,emits:usize,folds:usize
 }
 pub type Program = {
   tree:Vec[Syntax],refs:Words,params:Vec[Param],funcs:Vec[Function],symbols:WordMap,
   bits:usize,entry:Bytes,descriptor:Bytes,checker:Bytes,
   types:WordMap,layouts:Vec[Layout],rules:Words,visible:WordMap,
-  order:Words,groups:Words,recursive:Words,frames:usize
+  order:Words,groups:Words,recursive:Words,frames:usize,vectors:Bool,folds:usize
 }
 
 pub fn at(in p:Program,span:Span,i:usize)->usize = word_get(p.refs,span.first+i)
@@ -94,6 +97,20 @@ fn closed(in p:Program,n:Syntax)->Bool = {
   literal(p,n)
 }
 
+pub fn element(ty:Bytes)->Bytes = {
+  if ty.len>2 && starts_with(ty,0,"0V") && integer(ty[2..ty.len]) { return ty[2..ty.len] }
+  ""
+}
+
+pub fn stream(i:usize)->Bytes = if i==0 then "stdout" else "stderr"
+pub fn channel(name:Bytes)->usize =
+  if name=="print_bytes" || name=="print_line" || name=="print_num" ||
+     name=="write_num" || name=="write_byte" then 1
+  else if name=="err_bytes" || name=="err_line" || name=="report_error" then 2 else 0
+
+pub fn fold_kind(name:Bytes)->usize =
+  if name=="sum_chunks" then 1 else if name=="try_sum_chunks" then 2 else 0
+
 fn profile(mut p:Program)->Bytes = {
   let mut product=false
   let mut division=false
@@ -101,22 +118,30 @@ fn profile(mut p:Program)->Bytes = {
   let mut ranges=false
   let mut bytes=false
   let mut output=false
+  let mut counts=false
+  for i in 0..p.funcs.len {
+    let f=p.funcs[i]
+    if f.streams!=0 { output=true }
+    if element(f.result)!="" { p.vectors=true }
+    p.folds=p.folds | f.folds
+  }
   for i in 0..p.params.len {
     let arg=p.params[i]
     if arg.mode=="borrowed" {
       if arg.ty=="u8" then { bytes=true } else { slices=true }
     }
     if arg.ty=="Bytes" { bytes=true }
+    if element(arg.ty)!="" { p.vectors=true }
   }
   for i in 1..p.tree.len {
     let n=p.tree[i]
     if n.kind=="string" || n.ty=="Bytes" || (n.kind=="NAME" && n.text=="Bytes") { bytes=true }
     if n.kind=="call" && arity(n)>0 {
       let name=child(p,n,0).text
+      if name=="count_byte" { counts=true }
       if name=="all" { ranges=true }
-      // Even a pure concat expression selects the output format. Calls
-      // which actually write a stream still require a separate model.
-      if name=="concat" { output=true }
+      if element(name)!="" { p.vectors=true }
+      if name=="concat" || name=="byte" || name=="decimal" { output=true }
     }
     if arity(n)!=3 || (n.kind!="binary" && n.kind!="call") { continue }
     let op=child(p,n,if n.kind=="binary" then 1 else 0).text
@@ -128,16 +153,19 @@ fn profile(mut p:Program)->Bytes = {
       product=true
     }
   }
-  // Arithmetic takes precedence in the descriptor. The checker still
-  // has to account for every array and quantifier in the unit.
-  if ranges || bytes || output { p.checker="ranges" } else if slices { p.checker="slices" }
-  if division then "slop-division-1" else if product then "slop-product-1"
+  // The checker accounts for every array and quantifier, even when
+  // the descriptor is selected by a fold or nonlinear arithmetic.
+  if ranges || bytes || output || counts || p.vectors || p.folds!=0 { p.checker="ranges" } else if slices { p.checker="slices" }
+  if p.folds!=0 then "slop-parallel-1"
+  else if division then "slop-division-1" else if product then "slop-product-1"
+  else if counts then "slop-count-1"
+  else if p.vectors then "slop-vector-1"
   else if output then "slop-output-1"
   else if bytes then "slop-bytes-1" else if ranges then "slop-range-1"
   else if slices then "slop-slice-1" else "slop-integer-1"
 }
 
-pub fn declared(in p:Program,ty:Bytes)->Bool = integer(ty) || ty=="Bool" || ty=="Bytes" || map_has(p.types,ty)
+pub fn declared(in p:Program,ty:Bytes)->Bool = integer(ty) || ty=="Bool" || ty=="Bytes" || element(ty)!="" || map_has(p.types,ty)
 
 pub fn layout(in p:Program,ty:Bytes)->Result[Layout,Fail] = {
   if !map_has(p.types,ty) { return Err(Fail) }
@@ -151,8 +179,31 @@ pub fn member(in p:Program,d:Layout,key:Bytes)->Result[usize,Fail] = {
   Err(Fail)
 }
 
-fn allowed_effect(name:Bytes,stdin:Bool)->Bool =
-  name=="state" || (stdin && (name=="io" || name=="alloc"))
+pub fn effect(name:Bytes)->Result[usize,Fail] =
+  if name=="state" then Ok(1) else if name=="io" then Ok(2) else if name=="alloc" then Ok(4)
+  else if name=="parallel" then Ok(8) else if name=="process" then Ok(16)
+  else if name=="clock" then Ok(32) else Err(Fail)
+
+fn stream_refs(in p:Program,n:Syntax)->usize = {
+  let mut mask=0
+  if (n.kind=="variable" || n.kind=="field" || n.kind=="length" || n.kind=="slice" ||
+      n.kind=="index") && arity(n)>0 {
+    let name=child(p,n,0).text
+    if name=="stdout" { mask=1 }
+    if name=="stderr" { mask=2 }
+  }
+  for i in 0..arity(n) { mask=mask | stream_refs(p,child(p,n,i)) }
+  mask
+}
+
+fn body_effects(in p:Program,n:Syntax,mut f:Function)->Unit = {
+  if n.kind=="call" && arity(n)>0 {
+    let name=child(p,n,0).text
+    f.emits=f.emits | channel(name)
+    f.folds=f.folds | fold_kind(name)
+  }
+  for i in 0..arity(n) { body_effects(p,child(p,n,i),mut f) }
+}
 
 fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result[Unit,Fail] = {
   if n.kind!="function" || arity(n)<4 { return Err(Fail) }
@@ -187,12 +238,13 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result
   let post=words(0)
   let stdin=symbol=="main" && p.params.len==first+1 &&
             p.params[first].mode=="borrowed" && p.params[first].ty=="u8"
+  let mut effects=0
   let mut measure=0
   for i in 3..arity(n)-1 {
     let c=child(p,n,i)
     if c.kind=="effects" && i==3 {
       for j in 0..arity(c) {
-        if !allowed_effect(child(p,c,j).text,stdin) { return Err(Fail) }
+        effects=effects | effect(child(p,c,j).text)?
       }
       continue
     }
@@ -208,8 +260,15 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result
   if word_len(post)==0 && ((exported && (result.text!="Unit" || writes!=0)) ||
       (symbol==p.entry && symbol!="main")) { return Err(Fail) }
   map_put(p.symbols,symbol,p.funcs.len)
-  p.funcs.push(Function(symbol,file,n.start,exported,result.text,first,p.params.len-first,writes,
-                        save(p.refs,pre),save(p.refs,post),measure,arg_at(p,n,arity(n)-1)))
+  let mut streams=0
+  for j in 0..word_len(post) { streams=streams | stream_refs(p,p.tree[word_get(post,j)]) }
+  for i in 0..2 {
+    if map_has(seen,stream(i)) { streams=streams & (3-(1<<i)) }
+  }
+  let mut f=Function(symbol,file,n.start,exported,result.text,first,p.params.len-first,writes,
+                     save(p.refs,pre),save(p.refs,post),measure,arg_at(p,n,arity(n)-1),effects,streams,0,0)
+  body_effects(p,p.tree[f.body],mut f)
+  p.funcs.push(f)
   Ok()
 }
 
@@ -323,7 +382,7 @@ fn validate(mut p:Program)->Result[Unit,Fail] = {
     for j in 0..d.count {
       let ty=p.params[d.first+j].ty
       if ty=="" { continue }
-      if !declared(p,ty) { return Err(Fail) }
+      if !declared(p,ty) || element(ty)!="" { return Err(Fail) }
       if map_has(p.types,ty) { word_set(pending,i,word_get(pending,i)+1) }
     }
     if word_get(pending,i)==0 { word_push(ready,i) }
@@ -410,11 +469,52 @@ pub fn constructor(in p:Program,n:Syntax,want:Bytes)->Bytes = {
   ""
 }
 
+// Locks bind every package source, including files outside the import graph.
+// Ordered module labels distinguish equal bytes imported under different names.
+fn locks(in d:JsonDoc,dst:Buffer)->Result[Unit,Fail] = {
+  let fields=match d.vals[field(d,d.root,"packages")?] {
+    JObj(span)=>span, JNull=>{ return Err(Fail) }, JNum(x)=>{ return Err(Fail) },
+    JBool(x)=>{ return Err(Fail) }, JStr(x)=>{ return Err(Fail) }, JArr(x)=>{ return Err(Fail) }
+  }
+  if fields.len==0 { return Err(Fail) }
+  buf_append(dst,",\"packages\":{")
+  for i in 0..fields.len {
+    let entry=d.fields[fields.start+i]
+    let digest=j_str(d,entry.val)?
+    if !identifier(entry.key) || digest.len!=64 || skip_any(digest,0,"0123456789abcdef")!=64 {
+      return Err(Fail)
+    }
+    if i!=0 { buf_push(dst,44) }
+    buf_push(dst,34)
+    buf_append(dst,entry.key)
+    buf_append(dst,"\":\"")
+    buf_append(dst,digest)
+    buf_push(dst,34)
+  }
+  buf_append(dst,"},\"module_ids\":[")
+  let modules=j_arr(d,field(d,d.root,"modules")?)?
+  for i in 0..modules.len {
+    let label=j_str(d,field(d,d.items[modules.start+i],"id")?)?
+    if label.len==0 { return Err(Fail) }
+    if i!=0 { buf_push(dst,44) }
+    buf_push(dst,34)
+    for j in 0..label.len {
+      let c=label[j]
+      if c<32 { return Err(Fail) }
+      if c==34 || c==92 { buf_push(dst,92) }
+      buf_push(dst,c)
+    }
+    buf_push(dst,34)
+  }
+  buf_push(dst,93)
+  Ok()
+}
+
 pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] = {
   let r=d.root
   if j_usize(d,bp,field(d,r,"proof_ir")?)?!=1 || j_arr(d,field(d,r,"edits")?)?.len!=0 ||
      !has(d,r,"module_map") || j_str(d,field(d,r,"candidate_c")?)?=="" ||
-     has(d,r,"packages") || has(d,r,"effect_modules") { return Err(Fail) }
+     has(d,r,"effect_modules") { return Err(Fail) }
   let entry=j_str(d,field(d,r,"target")?)?
   let name=j_str(d,field(d,r,"name")?)?
   let bits=j_usize(d,bp,field(d,r,"usize_bits")?)?
@@ -427,6 +527,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
   buf_append(dst,"{\"modules\":[")
   for i in 0..modules.len {
     let id=d.items[modules.start+i]
+    if has(d,id,"id")!=has(d,r,"packages") { return Err(Fail) }
     let src=j_str(d,field(d,id,"source")?)?
     scope(d,id,i,visible_types,"named_types")?
     scope(d,id,i,visible_types,"unions")?
@@ -442,7 +543,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
     buf_push(dst,34)
   }
   let mut p=Program(Vec[Syntax](),words(0),Vec[Param](),Vec[Function](),word_map(),bits,entry,"","scalar",
-                    word_map(),Vec[Layout](),words(0),visible_types,words(0),words(0),words(0),0)
+                    word_map(),Vec[Layout](),words(0),visible_types,words(0),words(0),words(0),0,false,0)
   p.tree.push(Syntax("",0,0,"","",Span(0,0),""))
   let defs=j_arr(d,field(d,r,"definitions")?)?
   if defs.len==0 || defs.len>128 { return Err(Fail) }
@@ -460,11 +561,11 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
     if generic { specialize(mut p,d,id,file,first,n)? }
     if n.kind=="function" {
       read_function(mut p,n,file,visible,generic)?
-      let f=p.funcs[p.funcs.len-1]
-      let stdin=f.symbol=="main" && f.count==1
+      let mut f=p.funcs[p.funcs.len-1]
       for j in 0..effects.len {
-        if !allowed_effect(j_str(d,d.items[effects.start+j])?,stdin) { return Err(Fail) }
+        f.effects=f.effects | effect(j_str(d,d.items[effects.start+j])?)?
       }
+      p.funcs.set(p.funcs.len-1,f)
     } else {
       if effects.len!=0 { return Err(Fail) }
       let hidden=has(d,id,"private_constructor") && j_bool(d,field(d,id,"private_constructor")?)?
@@ -489,6 +590,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
   buf_append(dst,if name=="main" then "false" else "true")
   buf_append(dst,",\"usize_bits\":")
   buf_append(dst,number_text(bits))
+  if has(d,r,"packages") { locks(d,dst)? }
   buf_push(dst,125)
   p.descriptor=buf_take_bytes(dst)
   Ok(move(p))

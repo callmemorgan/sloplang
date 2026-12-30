@@ -9,7 +9,12 @@ use tools.native_kernel.unit.{Function}
 pub type Term = {op:Bytes,atom:Bytes,first:usize,count:usize,boolean:Bool}
 // A slice is a value, not an array expression in the certificate. Keep
 // the data, start and length together until a read or projection uses them.
-pub type View = {element:Bytes,data:usize,start:usize,len:usize,kind:Bytes,raw:Bytes,left:usize,right:usize}
+pub type View = {element:Bytes,data:usize,start:usize,len:usize,kind:Bytes,raw:Bytes,left:usize,right:usize,
+                 number:usize,before:Bytes,after:Bytes}
+
+pub fn make_view(element:Bytes,data start len:usize,kind raw:Bytes,left right:usize)->View =
+  View(element,data,start,len,kind,raw,left,right,0,"","")
+
 pub type Terms = {
   nodes:Vec[Term],args:Words,facts:Words,serial:usize,
   owner:Function,checker:Bytes,output:Buffer,kinds:Words,invalid:Bool,
@@ -72,8 +77,11 @@ pub fn slice_value(mut t:Terms,v:View)->usize = {
   t.nodes.len-1
 }
 
-pub fn named(mut t:Terms,op prefix:Bytes,serial:usize)->usize = {
-  let name=join_bytes(join_bytes(join_bytes("\"",prefix),number_text(serial)),"\"")
+pub fn named(mut t:Terms,op prefix:Bytes,serial:usize)->usize =
+  variable(mut t,op,join_bytes(prefix,number_text(serial)))
+
+pub fn variable(mut t:Terms,op key:Bytes)->usize = {
+  let name=join_bytes(join_bytes("\"",key),"\"")
   add(mut t,op,name,0,op=="Bool")
 }
 
@@ -161,6 +169,13 @@ pub fn choose(mut t:Terms,test yes no:usize)->usize = {
   add(mut t,"if","",3,boolean)
 }
 
+pub fn array_choice(mut t:Terms,test yes no:usize)->usize = {
+  word_push(t.args,test)
+  word_push(t.args,yes)
+  word_push(t.args,no)
+  add(mut t,"array_if","",3,false)
+}
+
 pub fn select_value(mut t:Terms,test yes no:usize)->usize = {
   if yes==no { return yes }
   if scalar(t,yes) { return choose(mut t,test,yes,no) }
@@ -174,14 +189,12 @@ pub fn select_value(mut t:Terms,test yes no:usize)->usize = {
   if a.op=="slice" {
     let x=t.views[a.first]
     let y=t.views[b.first]
-    word_push(t.args,test)
-    word_push(t.args,x.data)
-    word_push(t.args,y.data)
-    let data=add(mut t,"array_if","",3,false)
+    let data=array_choice(mut t,test,x.data,y.data)
     let start=choose(mut t,test,x.start,y.start)
     let size=choose(mut t,test,x.len,y.len)
-    let kind=if x.kind=="literal" && y.kind=="literal" then "choice" else ""
-    return slice_value(mut t,View(x.element,data,start,size,kind,"",yes,no))
+    let simple=(x.kind=="literal" || x.number!=0) && (y.kind=="literal" || y.number!=0)
+    let kind=if simple then "choice" else ""
+    return slice_value(mut t,make_view(x.element,data,start,size,kind,"",yes,no))
   }
   let items=words(0)
   for i in 0..a.count {
@@ -286,14 +299,37 @@ fn visit(in t:Terms,id depth level:usize,rows:Rows,local:WordMap)->Result[usize,
   Ok(index)
 }
 
-fn write_question(in t:Terms,root site:usize)->Result[Unit,Fail] = {
+// Number both expressions in the same table to compare their structure
+// with the same binder and sharing rules used in the final question.
+pub fn identical_terms(in t:Terms,a b:usize)->Result[Bool,Fail] = {
+  if a==b { return Ok(true) }
+  let mut left=0
+  let mut right=0
+  scratch {
+    let rows=Rows(words(t.nodes.len),word_map(),buffer(),words(max_depth()+1),words(1))
+    left=match visit(t,a,0,0,rows,word_map()) { Ok(i) => i+1, Err(e) => 0 }
+    right=match visit(t,b,0,0,rows,word_map()) { Ok(i) => i+1, Err(e) => 0 }
+  }
+  if left==0 || right==0 { return Err(Fail) }
+  Ok(left==right)
+}
+
+fn write_question(in t:Terms,root site:usize,helper goal:Bytes)->Result[Unit,Fail] = {
   let dst=buffer()
   buf_append(dst,"[[")
-  buf_append(dst,number_text(t.owner.file))
-  buf_push(dst,44)
-  buf_append(dst,number_text(t.owner.start))
-  buf_push(dst,44)
-  buf_append(dst,if site==usize_max() then "null" else number_text(site))
+  if helper!="" {
+    buf_append(dst,"\"runtime\",\"")
+    buf_append(dst,helper)
+    buf_append(dst,"\",\"")
+    buf_append(dst,goal)
+    buf_push(dst,34)
+  } else {
+    buf_append(dst,number_text(t.owner.file))
+    buf_push(dst,44)
+    buf_append(dst,number_text(t.owner.start))
+    buf_push(dst,44)
+    buf_append(dst,if site==usize_max() then "null" else number_text(site))
+  }
   buf_append(dst,"],")
   let start=buf_size(dst)
   buf_push(dst,91)
@@ -314,20 +350,41 @@ fn write_question(in t:Terms,root site:usize)->Result[Unit,Fail] = {
 
 // Direction 0 requires a refutation, 1 an example. Direction 2 is used
 // only to report whether a private helper's postcondition is vacuous.
-pub fn ask(mut t:Terms,site test direction:usize)->Result[Unit,Fail] = {
+pub fn ask(mut t:Terms,site test direction:usize)->Result[Unit,Fail] =
+  ask_under(mut t,site,test,direction,0)
+
+pub fn ask_under(mut t:Terms,site test direction assumption:usize)->Result[Unit,Fail] = {
   if t.invalid || !t.nodes[test].boolean || t.serial>4096 || word_len(t.kinds)>=max_cert_questions() ||
      word_len(t.facts)>max_nodes() { return Err(Fail) }
   for i in 0..word_len(t.facts) { word_push(t.args,word_get(t.facts,i)) }
   word_push(t.args,test)
-  let count=word_len(t.facts)+1
+  if assumption!=0 { word_push(t.args,assumption) }
+  let count=word_len(t.facts)+(if assumption==0 then 1 else 2)
   let root=add(mut t,"and","",count,true)
+  submit(t,root,site,direction,"","")
+}
+
+fn submit(in t:Terms,root site direction:usize,helper goal:Bytes)->Result[Unit,Fail] = {
   let mut ok=false
   scratch {
-    ok=match write_question(t,root,site) { Ok() => true, Err(e) => false }
+    ok=match write_question(t,root,site,helper,goal) { Ok() => true, Err(e) => false }
   }
   if !ok || buf_size(t.output)>67108864 { return Err(Fail) }
   word_push(t.kinds,direction)
   Ok()
+}
+
+// Each model obligation has two questions. A witness shows the premises
+// are reachable. A refutation rules out a violation under those premises.
+pub fn model_goal(mut t:Terms,helper goal:Bytes,path claim:usize)->Result[Unit,Fail] = {
+  if t.invalid || !t.nodes[path].boolean || !t.nodes[claim].boolean ||
+     word_len(t.kinds)+2>max_cert_questions() { return Err(Fail) }
+  word_push(t.args,path)
+  let reachable=add(mut t,"and","",1,true)
+  submit(t,reachable,0,1,helper,goal)?
+  let violation=unary(mut t,"not",claim)
+  let root=two(mut t,"and",path,violation)
+  submit(t,root,0,0,helper,goal)
 }
 
 pub fn prove_goal(mut t:Terms,site condition:usize)->Result[Unit,Fail] = {

@@ -1,0 +1,64 @@
+// The reviewed chunk partition and ordered publication rules in
+// lab/prove_chunks.py. Delimiter search may return any hit or the end.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.models.{define,goal,model,variables}
+use tools.native_kernel.unit.{Function}
+
+pub fn chunk_model(owner:Function,dst:Buffer,kinds:Words,bits:usize)->Result[Unit,Fail] = {
+  let mut m=model(owner,dst,kinds,"chunks",bits)
+  variables(mut m,"size base hit prior_end position first request cores launched turn next_start waiting","Int")
+  variables(mut m,"total contribution amount at_start at_end initial index cap used extra","Int")
+  variables(mut m,"hit_cell","Bool")
+  define(mut m,"CHUNK","262144")?
+  define(mut m,"active","(and (>= base 0) (< base size) (<= size MAX))")?
+  define(mut m,"search","(- (+ base CHUNK) 1)")?
+  goal(mut m,"the delimiter search begins inside the input","(and active (> (- size base) CHUNK))",
+       "(and (<= base search) (< search size) (<= search MAX))")?
+  define(mut m,"claim","(and active (=> (> (- size base) CHUNK) (and (<= search hit) (<= hit size))))")?
+  define(mut m,"end","(if (<= (- size base) CHUNK) size (if (< hit size) (+ hit 1) size))")?
+  goal(mut m,"each claim consumes a nonempty in-bounds interval","claim","(and (< base end) (<= end size))")?
+  goal(mut m,"claiming the next interval makes progress","claim","(and (>= (- size end) 0) (< (- size end) (- size base)))")?
+  goal(mut m,"an interior boundary includes the delimiter","(and claim (< end size))",
+       "(and (= end (+ hit 1)) (>= (- end base) CHUNK) (< hit size))")?
+  goal(mut m,"the tail ends exactly at the input length","(and active (<= (- size base) CHUNK))","(= end size)")?
+  goal(mut m,"a later worker cannot claim an earlier byte",
+       "(and claim (>= prior_end 0) (<= prior_end base) (<= base position) (< position end))",
+       "(and (<= prior_end position) (< position size))")?
+
+  define(mut m,"enough","(and (> first 0) (<= first size) (<= size MAX) (>= request 0) (<= request MAX))")?
+  define(mut m,"possible","(if (= first size) 1 (+ 2 (div (- (- size first) 1) CHUNK)))")?
+  goal(mut m,"the worker estimate fits usize","enough","(and (>= possible 1) (<= possible MAX))")?
+  define(mut m,"auto","(if (<= cores 0) 1 (if (> cores 8) 8 cores))")?
+  define(mut m,"chosen","(if (= request 0) auto request)")?
+  define(mut m,"capped","(if (> chosen 32) 32 chosen)")?
+  define(mut m,"count","(if (> capped possible) possible capped)")?
+  goal(mut m,"the caller participates and the thread table fits","enough","(and (>= count 1) (<= count 32) (<= count possible))")?
+  goal(mut m,"every thread start has a free handle","(and enough (>= launched 0) (< (+ launched 1) count))",
+       "(and (< launched 31) (< (+ launched 1) MAX))")?
+
+  define(mut m,"state","(and claim (>= turn 0) (<= turn base) (<= end next_start) (<= next_start size))")?
+  define(mut m,"allowed","(and state (= turn base))")?
+  goal(mut m,"only the next contiguous interval can publish","state","(= (= turn base) (= turn base))")?
+  goal(mut m,"publication advances the prefix exactly once","allowed",
+       "(and (< turn end) (<= end next_start) (not (= end base)))")?
+  goal(mut m,"the waiting counter cannot wrap","(and enough (>= waiting 0) (< waiting count))","(<= (+ waiting 1) MAX)")?
+  define(mut m,"bounded","(and allowed (>= total 0) (<= total turn) (>= contribution 0) (<= contribution (- end base)))")?
+  define(mut m,"sum","(+ total contribution)")?
+  goal(mut m,"bounded contributions have no partial sum overflow","bounded","(and (>= sum 0) (<= sum end) (<= sum MAX))")?
+  goal(mut m,"length contributions give the exact prefix length",
+       "(and bounded (= total turn) (= contribution (- end base)))","(= sum end)")?
+  define(mut m,"after","(+ amount (if hit_cell 1 0))")?
+  goal(mut m,"one more byte changes its count by zero or one","(and (>= amount 0) (<= amount base) active)",
+       "(and (<= amount after) (<= after (+ amount 1)) (<= after size) (<= after MAX))")?
+  goal(mut m,"byte counts telescope over adjacent intervals",
+       "(and bounded (= total (- at_start initial)) (= contribution (- at_end at_start)))","(= sum (- at_end initial))")?
+  goal(mut m,"ordered copies cover every output index once","(and allowed (>= index 0) (< index end))",
+       "(!= (< index turn) (and (>= (- index base) 0) (< (- index base) (- end base))))")?
+  define(mut m,"buffer_limit",buffer_limit(bits))?
+  define(mut m,"room","(and (>= used 0) (>= extra 0) (<= (+ used extra) buffer_limit))")?
+  goal(mut m,"worker output length fits usize","room","(<= (+ used extra) MAX)")?
+  goal(mut m,"doubling a smaller output buffer is safe","(and room (> cap 0) (< cap (+ used extra)))",
+       "(and (< cap (* cap 2)) (<= (* cap 2) PTR))")
+}
+
+pub fn buffer_limit(bits:usize)->Bytes = if bits==32 then "1073741824" else "4611686018427387904"

@@ -1,0 +1,91 @@
+// Consider every nonempty delimiter-aligned window, including the tail.
+// No assertion about the requested job count or scheduling is needed.
+use tools.native_kernel.arithmetic.{compare}
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.byte_logic.{byte_equal,count_byte}
+use tools.native_kernel.chunk_model.{buffer_limit}
+use tools.native_kernel.output.{append}
+use tools.native_kernel.terms.{Terms,View,ask_under,conjunction,fresh,guarded,make_view,num,read_cell,slice_value,two,unary,view}
+
+pub type Window = {source:usize,delimiter:usize,lo:usize,part:usize,possible:usize}
+
+fn boundary(mut t:Terms,src:View,delimiter pos extent:usize)->Result[usize,Fail] = {
+  let minimum=num(mut t,"262144")
+  let enough=two(mut t,">=",extent,minimum)
+  let at=two(mut t,"+",src.start,pos)
+  let one=num(mut t,"1")
+  let prior=two(mut t,"-",at,one)
+  let byte=read_cell(mut t,src.data,prior)
+  let hit=compare(mut t,"==",byte,delimiter)?
+  Ok(two(mut t,"and",enough,hit))
+}
+
+fn first(mut t:Terms,src:View,delimiter pos:usize)->Result[usize,Fail] = {
+  let zero=num(mut t,"0")
+  let start=two(mut t,"=",pos,zero)
+  let aligned=boundary(mut t,src,delimiter,pos,pos)?
+  Ok(two(mut t,"or",start,aligned))
+}
+
+pub fn window(mut t:Terms,source delimiter path bits:usize)->Result[Window,Fail] = {
+  let src=view(t,source)?
+  if src.element!="u8" { return Err(Fail) }
+  let lo=fresh(mut t,"usize",bits)
+  let hi=fresh(mut t,"usize",bits)
+  let start=two(mut t,"+",src.start,lo)
+  let length=two(mut t,"-",hi,lo)
+  let part=slice_value(mut t,make_view("u8",src.data,start,length,"","",0,0))
+  let conditions=words(0)
+  word_push(conditions,path)
+  word_push(conditions,two(mut t,"<",lo,hi))
+  word_push(conditions,compare(mut t,"<=",hi,src.len)?)
+  word_push(conditions,first(mut t,src,delimiter,lo)?)
+  let last=compare(mut t,"==",hi,src.len)?
+  let aligned=boundary(mut t,src,delimiter,hi,length)?
+  word_push(conditions,two(mut t,"or",last,aligned))
+  let possible=conjunction(mut t,conditions)
+  Ok(Window(source,delimiter,lo,part,possible))
+}
+
+// These probes select a summary. Fix the expected answer independently
+// of the certificate. Only a refutation justifies using an equality.
+fn probe(mut t:Terms,w:Window,site x y:usize,entails:Bool)->Result[Unit,Fail] = {
+  let equal=two(mut t,"=",x,y)
+  let test=unary(mut t,"not",equal)
+  ask_under(mut t,site,test,if entails then 0 else 1,w.possible)
+}
+
+pub fn reduce(mut t:Terms,w:Window,site bits contribution written needle:usize,env:WordMap)->Result[usize,Fail] = {
+  let size=view(t,w.part)?.len
+  let bounded=two(mut t,"<=",contribution,size)
+  let safe=guarded(mut t,site,w.possible,bounded)?
+  let zero=num(mut t,"0")
+  if written!=0 {
+    let length=view(t,written)?.len
+    let limit=num(mut t,buffer_limit(bits))
+    let fits=two(mut t,"<=",length,limit)
+    let storage=guarded(mut t,site,w.possible,fits)?
+    probe(mut t,w,site,length,zero,false)?
+    let same=byte_equal(mut t,written,w.part)?
+    let copy=guarded(mut t,site,w.possible,same)?
+    append(mut t,env,"stdout",w.source)?
+  }
+  probe(mut t,w,site,contribution,size,needle==0)?
+  if needle==0 { return Ok(view(t,w.source)?.len) }
+  probe(mut t,w,site,contribution,zero,false)?
+  let count=count_byte(mut t,w.part,needle)?
+  probe(mut t,w,site,contribution,count,true)?
+  count_byte(mut t,w.source,needle)
+}
+
+pub fn failure(mut t:Terms,w:Window,path ok offset:usize)->Result[Unit,Fail] = {
+  let src=view(t,w.source)?
+  let lost=unary(mut t,"not",ok)
+  let failed=two(mut t,"and",path,lost)
+  let inside=compare(mut t,"<",offset,src.len)?
+  let start=first(mut t,src,w.delimiter,offset)?
+  let valid=two(mut t,"and",inside,start)
+  let fact=two(mut t,"=>",failed,valid)
+  word_push(t.facts,fact)
+  Ok()
+}

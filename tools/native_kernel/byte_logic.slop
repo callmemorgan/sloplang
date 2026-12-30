@@ -2,10 +2,10 @@
 // matches and their full array for indexing and witness checks.
 use tools.native_kernel.arithmetic.{compare}
 use tools.native_kernel.bigint.{Fail}
-use tools.native_kernel.terms.{Terms,View,binder,choose,conjunction,fill,fresh,junction,named,num,part,read_cell,scalar,slice_value,store_cell,two,unary,view}
+use tools.native_kernel.terms.{Terms,View,binder,bundle,choose,conjunction,fill,fresh,identical_terms,junction,make_view,named,num,part,read_cell,scalar,slice_value,store_cell,two,unary,view}
 use tools.native_kernel.views.{item}
 
-fn literal(mut t:Terms,raw:Bytes)->Result[usize,Fail] = {
+pub fn literal(mut t:Terms,raw:Bytes)->Result[usize,Fail] = {
   if map_has(t.literals,raw) { return Ok(map_get(t.literals,raw)) }
   if raw.len>65536 || t.nodes.len+3*raw.len>262144 { return Err(Fail) }
   let zero=num(mut t,"0")
@@ -16,7 +16,7 @@ fn literal(mut t:Terms,raw:Bytes)->Result[usize,Fail] = {
     data=store_cell(mut t,data,pos,byte)
   }
   let size=num(mut t,number_text(raw.len))
-  let id=slice_value(mut t,View("u8",data,zero,size,"literal",raw,0,0))
+  let id=slice_value(mut t,make_view("u8",data,zero,size,"literal",raw,0,0))
   map_put(t.literals,raw,id)
   Ok(id)
 }
@@ -66,7 +66,17 @@ pub fn concat(mut t:Terms,a b:usize)->Result[usize,Fail] = {
   let data=binder(mut t,"lambda",i,cell)
   let zero=num(mut t,"0")
   let size=two(mut t,"+",x.len,y.len)
-  Ok(slice_value(mut t,View("u8",data,zero,size,"concat","",a,b)))
+  let mut v=make_view("u8",data,zero,size,"concat","",a,b)
+  if x.number!=0 && y.kind=="literal" {
+    v.number=x.number
+    v.before=x.before
+    v.after=join_bytes(x.after,y.raw)
+  } else if y.number!=0 && x.kind=="literal" {
+    v.number=y.number
+    v.before=join_bytes(x.raw,y.before)
+    v.after=y.after
+  }
+  Ok(slice_value(mut t,v))
 }
 
 fn every(mut t:Terms,index size test:usize)->Result[usize,Fail] = {
@@ -121,10 +131,61 @@ fn pieces(in t:Terms,id:usize)->Result[Words,Fail] = {
   Ok(one)
 }
 
+fn prefix(mut t:Terms,data byte end:usize)->usize = {
+  let args=words(0)
+  word_push(args,data)
+  word_push(args,byte)
+  word_push(args,end)
+  bundle(mut t,"prefix","",args)
+}
+
+// Use the original slice offsets. The range checker supplies the prefix
+// recurrence, and a witness has to realize the actual counts.
+pub fn count_byte(mut t:Terms,id byte:usize)->Result[usize,Fail] = {
+  if !scalar(t,byte) || t.nodes[byte].boolean { return Err(Fail) }
+  let parts=pieces(t,id)?
+  let mut total=0
+  for i in 0..word_len(parts) {
+    let v=bytes(t,word_get(parts,i))?
+    let mut count=0
+    if v.kind=="literal" && v.raw.len<=128 {
+      let zero=num(mut t,"0")
+      let one=num(mut t,"1")
+      count=zero
+      let raw=v.raw
+      for j in 0..raw.len {
+        let b=num(mut t,number_text(widen(raw[j])))
+        let same=two(mut t,"=",byte,b)
+        let change=choose(mut t,same,one,zero)
+        count=two(mut t,"+",count,change)
+      }
+    } else {
+      let end=two(mut t,"+",v.start,v.len)
+      let hi=prefix(mut t,v.data,byte,end)
+      let lo=prefix(mut t,v.data,byte,v.start)
+      count=two(mut t,"-",hi,lo)
+    }
+    if word_len(parts)==1 { return Ok(count) }
+    if i==0 { total=num(mut t,"0") }
+    total=two(mut t,"+",total,count)
+  }
+  Ok(total)
+}
+
 fn residual(mut t:Terms,parts:Words,lo hi:usize)->Result[usize,Fail] = {
   let mut id=word_get(parts,lo)
   for i in lo+1..hi { id=concat(mut t,id,word_get(parts,i))? }
   Ok(id)
+}
+
+// The same decimal value can be rendered at different sites. Cancel
+// identical terms as well as shared views when comparing concatenations.
+fn identical(in t:Terms,left right:usize)->Result[Bool,Fail] = {
+  if left==right { return Ok(true) }
+  let x=bytes(t,left)?
+  let y=bytes(t,right)?
+  if x.number==0 || y.number==0 || x.before!=y.before || x.after!=y.after { return Ok(false) }
+  identical_terms(t,x.number,y.number)
 }
 
 fn cancel(mut t:Terms,a b:usize)->Result[usize,Fail] = {
@@ -133,10 +194,10 @@ fn cancel(mut t:Terms,a b:usize)->Result[usize,Fail] = {
   let n=if word_len(x)<word_len(y) then word_len(x) else word_len(y)
   // All equal literal contents share the same ID in the literal table.
   let mut lo=0
-  while lo<n && word_get(x,lo)==word_get(y,lo) decreases n-lo { lo=lo+1 }
+  while lo<n && identical(t,word_get(x,lo),word_get(y,lo))? decreases n-lo { lo=lo+1 }
   let mut end_x=word_len(x)
   let mut end_y=word_len(y)
-  while end_x>lo && end_y>lo && word_get(x,end_x-1)==word_get(y,end_y-1) decreases end_x {
+  while end_x>lo && end_y>lo && identical(t,word_get(x,end_x-1),word_get(y,end_y-1))? decreases end_x {
     end_x=end_x-1
     end_y=end_y-1
   }
@@ -167,6 +228,9 @@ pub fn byte_equal(mut t:Terms,a b:usize)->Result[usize,Fail] = {
     let yes=if left then byte_equal(mut t,v.left,b)? else byte_equal(mut t,a,v.left)?
     let no=if left then byte_equal(mut t,v.right,b)? else byte_equal(mut t,a,v.right)?
     return Ok(choose(mut t,test,yes,no))
+  }
+  if x.number!=0 && y.number!=0 && x.before==y.before && x.after==y.after {
+    return compare(mut t,"==",x.number,y.number)
   }
   if x.kind=="concat" || y.kind=="concat" {
     let reduced=cancel(mut t,a,b)?

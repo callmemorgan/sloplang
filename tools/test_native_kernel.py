@@ -19,9 +19,11 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from bootstrap.program_test import CC
+from bootstrap.test_packages import digest
 from lab import (
     certificates,
     division_kernel,
+    effect_logic,
     integer_kernel as kernel,
     integer_search,
     local_ranges,
@@ -699,6 +701,18 @@ fn main()->usize !{} ensures out==0 = 0
 """
 
 
+def locked_program(work):
+    project, package = work / "project", work / "math"
+    project.mkdir()
+    package.mkdir()
+    (package / "calc.slop").write_text("pub fn answer()->usize !{} ensures out==42 = 42\n")
+    (package / "other.slop").write_text("// unimported\n")
+    (project / "slop.packages").write_text(f"math ../math {digest(package)}\n")
+    source = project / "main.slop"
+    source.write_text("use math.calc.{answer}\nfn main()->usize !{} ensures out==42 = answer()\n")
+    return source
+
+
 class ScalarEncoderTests(NativeKernelBase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -740,24 +754,22 @@ class ScalarEncoderTests(NativeKernelBase):
     def test_saved_units(self):
         proofs, sources = replay_proofs.find(ROOT)
         bits = replay_proofs.word_size(SLOPC)
-        # Pin both sets. A fallback must never hide a regression, and a
-        # newly supported unit must go through the full parity check.
+        # Every saved proof must go through the full parity check.
         expected = {
             "increment.proof", "positions.proof", "bounds-64.proof", "offsets-64.proof",
             "byte_window-wasm.proof", "split-wasm.proof", "service.proof", "validated.proof",
             "row_byte-wasm.proof", "window-wasm.proof", "max_index-wasm.proof",
             "differences-native.proof", "newline-native.proof", "peek-wasm.proof",
             "utf8-32.proof", "utf8-64.proof",
+            "countdown-wasm.proof", "first_line-wasm.proof", "trees-wasm.proof",
+            "parallel_count-native.proof", "parallel_echo-native.proof", "supervised_count-native.proof",
         }
         expected.update(f"{name}-{target}.proof" for target in ("native", "wasm")
                         for name in ("after_transfer", "area", "cursor", "divide_or", "flags", "midpoint",
                                      "reserve", "retries", "scale", "steps", "wait_seconds", "weeks",
                                      "accept", "lower_bound", "pairs"))
-        unsupported = {
-            "countdown-wasm.proof", "first_line-wasm.proof", "trees-wasm.proof",
-            "parallel_count-native.proof", "parallel_echo-native.proof", "supervised_count-native.proof",
-        }
-        self.assertEqual({p.name for p in proofs}, expected | unsupported)
+        self.assertEqual({p.name for p in proofs}, expected)
+        checked = 0
         rows = []
         for proof in proofs:
             source, target, width, library = replay_proofs.locate(proof, sources)
@@ -770,14 +782,141 @@ class ScalarEncoderTests(NativeKernelBase):
                 cmd = verified.command_for(compiler, ROOT, source.absolute(), target=target,
                                            subject=library or "main")
                 tree = subprocess.check_output([*cmd, "--proof-library" if library else "--proof-unit"], timeout=30)
-                if proof.name in unsupported:
-                    for mode in (("--encode-unit", "-"), ("--verify-unit", "-", proof)):
-                        result = self.native("--target", target, *mode, data=tree, code=2)
-                        self.assertEqual(result.stderr, b"unsupported_native_encode\n")
-                    continue
                 evidence = native_kernel.Questions(proof.read_bytes())
                 rows += self.compare(cmd, tree, evidence, target, library=library is not None)
+                checked += 1
+        if checked == len(proofs):
+            self.assertEqual((checked, len(rows)), (52, 2079))
         self.check_lean(rows)
+
+    def test_package_locks_and_module_ids(self):
+        source = locked_program(self.work)
+        cmd = verified.command_for(SLOPC, ROOT, source)
+        tree = subprocess.check_output([*cmd, "--proof-unit"], timeout=30)
+        rows = self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.check_lean(rows)
+        proof = json.loads(self.cert.read_bytes())
+        self.assertEqual(proof["unit"]["module_ids"], ["main.slop", "math/calc.slop"])
+        self.assertEqual(proof["unit"]["packages"], {"math": digest(self.work / "math")})
+        for key, replacement in (("packages", {"math": "0"*64}), ("module_ids", ["main.slop", "calc.slop"])):
+            with self.subTest(key=key):
+                forged = deepcopy(proof)
+                forged["unit"][key] = replacement
+                self.cert.write_bytes(certificates.packed(forged))
+                self.native("--verify-unit", "-", self.cert, data=tree, code=1)
+        for key in ("packages", "id", "digest"):
+            with self.subTest(missing=key):
+                unit = json.loads(tree)
+                if key == "packages":
+                    del unit["packages"]
+                elif key == "id":
+                    del unit["modules"][1]["id"]
+                else:
+                    unit["packages"]["math"] = "x"*64
+                self.unsupported(certificates.packed(unit))
+
+    def test_generated_counts_and_sequential_output(self):
+        programs = [
+            (ROOT / "examples/contracts/echo.slop").read_text(),
+            """fn main(in s:[u8])->usize !{io,alloc}
+  ensures out==0 && all(0,s.len,|i| count_byte(s[i..i+1],s[i])==1)
+  ensures count_byte("abcaa",97)==3
+= 0
+""",
+            r"""fn pair(x:i64,y:u64)->Unit !{io}
+  ensures stdout==concat(decimal(x)," ",decimal(y),"\n")
+= {
+  write_num(x)
+  write_byte(32)
+  print_num(y)
+}
+fn main()->Unit !{io}
+  ensures stdout=="-9223372036854775808 18446744073709551615\n"
+  ensures stderr=="bad at byte 9\n"
+= {
+  pair(-9223372036854775808,18446744073709551615)
+  report_error("bad",9)
+}
+""",
+        ]
+        rows = []
+        for program in programs:
+            with self.subTest(program=program[:40]):
+                cmd, tree = self.export(program)
+                rows += self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.check_lean(rows)
+
+    def test_runtime_models_at_the_other_word_width(self):
+        rows = []
+        for name, compiler in (("countdown", SLOPC), ("supervised_count", shared_slopc32())):
+            if compiler is None:
+                continue
+            with self.subTest(name=name):
+                source = ROOT / f"examples/contracts/{name}.slop"
+                cmd = verified.command_for(compiler, ROOT, source)
+                tree = subprocess.check_output([*cmd, "--proof-unit"], timeout=30)
+                rows += self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
+        self.check_lean(rows)
+
+    def test_changed_counts_streams_vectors_and_workers(self):
+        examples = ROOT / "examples/contracts"
+        for name, old, new in (
+            ("trees", "count_byte(src,120)", "count_byte(src,121)"),
+            ("first_line", "print_line(first(src))", "print_bytes(first(src))"),
+            ("countdown", "xs.push(n)", "xs.push(0)"),
+            ("parallel_count", "jobs,10,count", "jobs,11,count"),
+            ("parallel_echo", "print_bytes(part)", "print_line(part)"),
+            ("supervised_count", 'err_line("incomplete")', 'err_line("unexpected")'),
+        ):
+            with self.subTest(name=name):
+                if name == "trees":
+                    for module in ("tree_reader", "pair_reader"):
+                        shutil.copy(examples / f"{module}.slop", self.work)
+                text = (examples / f"{name}.slop").read_text()
+                self.assertIn(old, text)
+                proof = next(examples.glob(f"{name}-*.proof"))
+                target = json.loads(proof.read_bytes())["unit"]["target"]
+                _, changed = self.export(text.replace(old, new, 1), target)
+                self.cert.write_bytes(proof.read_bytes())
+                self.reject_forgery(changed, target)
+
+    def test_model_and_fold_evidence_directions(self):
+        examples = ROOT / "examples/contracts"
+        for name in ("countdown", "parallel_echo", "supervised_count"):
+            proof = json.loads(next(examples.glob(f"{name}-*.proof")).read_bytes())
+            target = proof["unit"]["target"]
+            if target == "native" and replay_proofs.word_size(SLOPC) != proof["unit"]["usize_bits"]:
+                continue
+            _, tree = self.export((examples / f"{name}.slop").read_text(), target)
+            # Check the direction of model premises and violations, the
+            # worker summary probes and the final source obligation.
+            probes = {"countdown": (), "parallel_echo": (48, 50),
+                      "supervised_count": (38, 39, 72, 73, 112, 113, 114)}
+            for index in (0, 1, *probes[name], -1):
+                with self.subTest(name=name, index=index):
+                    forged = deepcopy(proof)
+                    row = forged["questions"][index]
+                    old = "witness" if "witness" in row else "refutation"
+                    row["refutation" if old == "witness" else "witness"] = row.pop(old)
+                    self.cert.write_bytes(certificates.packed(forged))
+                    result = self.native("--target", target, "--verify-unit", "-", self.cert, data=tree, code=1)
+                    self.assertEqual(result.stderr, b"invalid evidence for question\n")
+
+    def unsupported(self, tree):
+        for mode in (("--encode-unit", "-"), ("--verify-unit", "-", self.cert)):
+            result = self.native(*mode, data=tree, code=2)
+            self.assertEqual(result.stderr, b"unsupported_native_encode\n")
+
+    def test_effect_contracts_stay_on_python_path(self):
+        for name in ("staged", "workers"):
+            with self.subTest(name=name):
+                source = ROOT / f"examples/contracts/effects/{name}.slop"
+                cmd = verified.command_for(SLOPC, ROOT, source)
+                with self.assertRaises(verified.Failure) as rejected:
+                    verified.native([*cmd, "--proof-unit"])
+                tree = effect_logic.checked_tree(cmd, rejected.exception)
+                self.assertTrue(tree["effect_modules"])
+                self.unsupported(certificates.packed(tree))
 
     def test_seeded_slices_and_nested_ranges(self):
         rng = random.Random(51003)
@@ -1149,17 +1288,18 @@ fn main()->usize !{} ensures out==0 =
                                    ("edits", [1]), ("modules", []), ("packages", []), ("effect_modules", [])):
             unit = dict(json.loads(tree), **{field: replacement})
             self.native("--encode-unit", "-", data=certificates.packed(unit), code=2)
-        for body in ("fn f(in data:[u8])->usize ensures out==count_byte(data,0) = 0",
+        for body in ("fn f(s:Bytes)->usize requires count_byte(s,0)==0 ensures out==0 = 0",
+                     "fn f(mut xs:[u8])->Unit !{state} requires xs.len>0 ensures xs[0]==0 = xs.set(0,0)",
                      "fn f(n:usize)->usize ensures all(1,0,|i| i<n) = n",
                      "fn f(n:usize)->usize ensures all(n,n,|i| i<n) = n",
                      "fn f(n:usize)->usize ensures all(0,n,|n| n<out) = n",
                      "fn f(s:Bytes)->usize ensures all(s.len,0,|i| s[i]==0) = s.len",
                      "fn f()->Unit = print_line(\"unknown\")",
-                     "fn f()->Unit = { let mut xs=Vec[u8]()\n xs.push(1) }"):
+                     "fn f()->Unit = { let mut xs=Vec[u8]()\n xs.clear() }",
+                     "fn f()->Unit = { let data=buffer()\n buf_push(data,1) }"):
             with self.subTest(body=body):
                 _, unsupported = self.export(f"fn main()->usize !{{}} ensures out==0 = 0\n{body}\n")
-                run = self.native("--verify-unit", "-", self.cert, data=unsupported, code=2)
-                self.assertEqual(run.stderr, b"unsupported_native_encode\n")
+                self.unsupported(unsupported)
 
 
 class SavedProofsParityTests(NativeKernelBase):
@@ -1573,10 +1713,12 @@ class SanitizerCleanTests(unittest.TestCase):
 
             units = ["scale-wasm", "divide_or-wasm", "byte_window-wasm", "split-wasm", "flags-wasm",
                      "steps-wasm", "cursor-wasm", "wait_seconds-wasm", "window-wasm", "pairs-wasm",
-                     "max_index-wasm", "row_byte-wasm", "accept-wasm", "lower_bound-wasm", "peek-wasm"]
+                     "max_index-wasm", "row_byte-wasm", "accept-wasm", "lower_bound-wasm", "peek-wasm",
+                     "trees-wasm", "first_line-wasm", "countdown-wasm"]
             bits = compilers[0][1]
             if bits == 64:
-                units.extend(("differences-native", "newline-native"))
+                units.extend(("differences-native", "newline-native", "parallel_count-native",
+                              "parallel_echo-native", "supervised_count-native"))
             direct = [(SLOPC, by_rel[f"examples/contracts/{name}.proof"]) for name in units]
             direct.append((SLOPC, by_rel[f"apps/ts/utf8-{bits}.proof"]))
             if bits == 64 and (ROOT / "build/slopc32").is_file():
@@ -1588,6 +1730,16 @@ class SanitizerCleanTests(unittest.TestCase):
                 result = subprocess.run([san_bin, "--target", target, "--verify-unit", "-", proof],
                                         input=tree, env=san_env, capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr[:1024])
+
+            command = verified.command_for(SLOPC, ROOT, locked_program(work))
+            evidence = native_kernel.Questions(no_z3=True)
+            verified.prove_unit(command, evidence=evidence)
+            locked_cert = work / "locked.proof"
+            locked_cert.write_bytes(evidence.serialize())
+            tree = subprocess.check_output([*command, "--proof-unit"], timeout=30)
+            result = subprocess.run([san_bin, "--verify-unit", "-", locked_cert], input=tree,
+                                    env=san_env, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr[:1024])
 
             loop = work / "loop.slop"
             loop.write_text(SCALAR_LOOP)

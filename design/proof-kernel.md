@@ -2,7 +2,7 @@
 
 A saved proof is a file from anywhere. Slop trusts none of it. It rebuilds every question from the source. A small checker then reads the file's evidence and decides whether it settles the question. That checker is the proof kernel. It checks source proofs for `slop check`, `slop build` and `slop verify`. The much larger code that builds the questions [isn't part of it](#what-it-leaves-to-others).
 
-Python builds the questions from your source, and the native Slop kernel checks the evidence for each question, including its witnesses and refutations. Lean proves the rules for a separate checker. It does not prove the native binary or the Python code that builds the questions.
+For supported units, `slop check FILE --proof CERT` uses `slopc` and `build/slop-verify` to rebuild the questions and check the answers without Python or Z3. Lean proves the rules of a separate checker. The native binary and both source encoders remain trusted.
 
 This page walks through each rule and explains why it holds. The reference kernel lives in six Python files under `lab/`. A standalone native Slop implementation in [tools/native_kernel/](../tools/native_kernel/main.slop) compiles offline to `build/slop-verify` and follows the same rules and numbering without Python. The rules also have a [machine-checked proof in Lean](../proofs/kernel/README.md) for a third checker that follows them rule by rule. The [table near the end](#every-rule-and-its-theorem) lists the Python function and Lean theorem for each rule.
 
@@ -54,20 +54,20 @@ A finished refutation shows that no assignment can do that. So `M` cannot exist.
 
 | Part | Role |
 | --- | --- |
-| `slopc` | **Trusted.** It parses, resolves and types the sources. |
-| Source rules, such as [contracts.py](../lab/contracts.py) and the modules it imports | **Trusted.** They decide which questions to ask and what an answer means. |
-| Models of the runtime, such as [prove_vector.py](../lab/prove_vector.py) | **Trusted.** They restate C helpers as arithmetic. |
-| The encoder in [replay_terms.py](../lab/replay_terms.py) | **Trusted.** It turns facts into nodes. |
-| Replay in [certificates.py](../lab/certificates.py) and [verified.py](../lab/verified.py) | **Trusted.** It asks for evidence in order and rejects missing or extra rows. |
+| `slopc` and the C toolchain | **Trusted.** The compiler resolves and types the sources and checks package locks, and the C toolchain builds both the compiler and the verifier. |
+| Source rules and runtime models in [Slop](../tools/native_kernel/encode.slop) or [Python](../lab/contracts.py) | **Trusted** on whichever path uses them. They choose the questions, translate runtime helpers into arithmetic, and decide which answers prove a claim. |
+| [Native encoder](../tools/native_kernel/terms.slop) and [Python encoder](../lab/replay_terms.py) | **Trusted** on their respective paths to turn facts into nodes in the right order. |
+| [Native verifier](../tools/native_kernel/main.slop) (`build/slop-verify`) | **Trusted.** It checks the certificate format and limits, matches the unit and questions, and verifies every witness and refutation. |
+| Python and its standard library | **Trusted** for the Python source rules, encoding, and replay—including fallback, fresh proof generation with Z3 or `--no-z3`, and file and worker effect contracts. Python also runs separate checks of linked Wasm and native code. |
 | **The Python kernel:** [integer](../lab/integer_kernel.py), [product](../lab/product_kernel.py), [division](../lab/division_kernel.py), [slices](../lab/slice_terms.py), [ranges](../lab/range_kernel.py) and [counts](../lab/count_kernel.py) | **Trusted** in the default Python replay path. This page. About 1,600 lines with comments. |
-| **The native Slop kernel:** [tools/native_kernel/](../tools/native_kernel/main.slop) (`build/slop-verify`) | **Trusted** for default source proofs, `--native-kernel` and `make check-native-kernel`. Standalone compiled Slop binary (no Python needed) covering certificate parsing, schema and budget checks, exact 2,048-bit integer arithmetic, and all six checkers. |
-| Python and its standard library | **Trusted** for rebuilding source questions (and for checking evidence unless using `build/slop-verify` or `--native-kernel`). |
 | The search in `integer_search.py`, `local_ranges.py`, `range_search.py` and others | **Never trusted.** It proposes evidence. |
 | The certificate file | **Never trusted.** |
 
 Everything that the search proposes goes back through the kernel, which builds its tables again from the question.
 
-Using `build/slop-verify` takes Python, its JSON parser, and the six Python kernel files out of certificate parsing and proof checking. Given a certificate and a trusted question list, `build/slop-verify --cert PROOF --questions QUESTIONS.json` runs as a standalone native binary with no Python dependency. When replaying from Slop source (`tools/replay_proofs.py --native-kernel` or `make check-native-kernel`), `slopc`, the C toolchain, and the Python source-rule and encoder code (`lab/contracts.py`, `lab/replay_terms.py`, `lab/verified.py`) remain trusted because they rebuild the `unit` descriptor and questions from the source files.
+The native encoder rebuilds all 2,079 questions across the 52 saved proofs from the checked units that `slopc` exports with `--proof-unit` or `--proof-library`. `build/slop-verify --encode-unit UNIT` prints the descriptor and questions, and `--verify-unit UNIT CERT` rebuilds them and checks the certificate directly. Both commands run without Python or Z3. Always use a fresh compiler export from the sources you intend to check because the verifier trusts that export, including the resolved tree and its link to the source bytes.
+
+The runtime models assume the reviewed helpers and successful operations such as allocation and output, and the standalone verifier does not inspect the C headers. The [parity tests](../tools/test_native_kernel.py) compare the native questions with Python's and send the same questions and evidence to the pinned Lean checker when it is built.
 
 ## The certificate file
 
@@ -81,6 +81,7 @@ ROW = {"question": HEX, "witness": EVIDENCE} or {"question": HEX, "refutation": 
 - Other keys are errors. So are repeated keys and numbers that are not integers.
 - There are 1 to 8,192 rows. Row `n` answers question `n`. The replay counts its own questions and rejects a file with too few or too many rows.
 - `unit` must equal the description that the replay works out itself: the format, the target, the word size, the entry function and the SHA-256 of every source file in import order.
+- When `slop.packages` is present, the descriptor also binds every package digest and the module IDs in import order. Even an unimported source file inside a locked package can change its digest.
 - `question` is the SHA-256 of the question and its place in the source, as compact JSON. It gives early and clear errors. Soundness does not depend on it, because the kernel looks at the nodes that the replay built.
 
 All rows share a work budget of 20,000,000 units. No number may have more than 2,048 bits. These limits and the ones below only make the kernel reject more.

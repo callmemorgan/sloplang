@@ -260,31 +260,39 @@ make check-kernel-proof
 
 `make fetch-lean` downloads Lean 4.37.1, checks it against a pinned hash, and unpacks it into `build/lean` (using about 4 GB while running; `make clean` removes it along with the rest of `build`). `make check-kernel-proof` then builds the proof, lists its axioms (which must all be Lean's own), and replays every saved proof in the repository through the proved checker. That step takes about a minute, and the last line before the tests counts the total number of questions checked.
 
-The Lean proof covers the checker's rules, not the Python code run by `./slop check` and `./slop verify` or the code that writes the questions. See [the verification page](../design/verification.md#a-proof-of-the-kernels-rules) for what you still have to trust.
+The Lean proof covers only the checker's rules—the native binary and the Slop or Python code that builds questions still need to be trusted. See [what the kernel leaves to others](../design/proof-kernel.md#what-it-leaves-to-others).
 
 On a 64-bit computer, the one saved proof for 32-bit computers is skipped; to include it, install a 32-bit C library and run `make build/slopc32` first. On other systems, [install Lean](https://lean-lang.org/install/) yourself and run only `make check-kernel-proof` (it stops if the version doesn't match).
 
 ## Replay saved proofs with the native Slop kernel
 
-You can also check saved proof certificates with a standalone proof kernel written in Slop itself ([tools/native_kernel/](../tools/native_kernel/main.slop)), compiled offline with `build/slopc` and a C11 compiler—no Python or Z3 required.
+To check a saved native proof without Python or Z3, build the verifier with a C11 compiler and run the usual check command.
 
 ```sh
 make build/slop-verify
-make check-native-kernel
+./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof
 ```
 
-`make build/slop-verify` builds the native verifier binary. `make check-native-kernel` runs `tools/replay_proofs.py --native-kernel` across the saved proofs for the current word size (and also checks `apps/ts/utf8-32.proof` if `build/slopc32` is present).
+This works for supported programs and libraries, including projects with locked packages. Once the native verifier runs, the launcher falls back to Python only if the verifier exits with status 2, prints nothing to stdout, and writes exactly `unsupported_native_encode` followed by a newline to stderr. A changed source or an invalid proof stops the check immediately. Keep Python installed for unsupported units (such as writable slices and `std.fs` or `std.workers` effect contracts), for generating fresh proofs with Z3 or `--no-z3`, and for separate checks of linked Wasm and native code.
 
-In `--native-kernel` mode, none of the six Python proof-kernel modules (`lab/*_kernel.py`, `lab/slice_terms.py`) run. Instead, `build/slop-verify` reads the raw `.proof` file directly from disk, enforces the regular-file and 8 MiB limits, parses strict integer-only UTF-8 JSON (rejecting duplicate keys), checks the certificate schema, `unit` descriptor, and question hashes, and verifies every witness and refutation natively within the 20,000,000 work budget and 2,048-bit integer limit.
+To inspect the questions or check a certificate directly, export a fresh checked unit from the source.
 
-What stays in the Trusted Computing Base: replaying from Slop source (`tools/replay_proofs.py --native-kernel`) still trusts `slopc`, the C toolchain, and the Python source-rule and encoder pipeline in `lab/` to rebuild the `unit` descriptor and questions from your source files. Once you have a trusted questions file, the standalone binary checks certificates without Python at all:
+```sh
+build/slopc --project "$PWD" --focus main --json --file examples/contracts/increment.slop --proof-unit > build/unit.json
+build/slop-verify --encode-unit build/unit.json
+build/slop-verify --verify-unit build/unit.json examples/contracts/increment.proof
+```
+
+For a library, pass the function name to `--focus` and use `--proof-library`. For a Wasm proof, pass `--target wasm32-wasi` to both tools. This path trusts `slopc`, the C toolchain, and `build/slop-verify`. See [the trust boundary](../design/proof-kernel.md#what-it-leaves-to-others).
+
+`make check-native-kernel` uses Python to find the saved proofs and run `tools/replay_proofs.py --strict-native-encode`, where every proof must pass native encoding and checking without fallback. On a 64-bit host it checks 51 proofs. Build `build/slopc32` first to include `apps/ts/utf8-32.proof` and check all 52 proofs and 2,079 questions. For comparisons, `--native-encode` allows fallback and `--native-kernel` uses Python to build every question.
+
+To check only the certificate format or pass a trusted question list, use these commands.
 
 ```sh
 build/slop-verify --parse-cert examples/contracts/increment.proof
 build/slop-verify --cert PROOF.proof --questions QUESTIONS.json
 ```
-
-Across all 52 saved proofs (2,079 questions covering both 32-bit and 64-bit targets, `-O2` on Linux x86-64), native Slop kernel replay takes 281 ms vs 2,236 ms in Python (`7.95x` faster wall time) and runs 1.68B vs 16.52B user-space instructions (`9.83x` fewer instructions).
 
 ## Check the contract suite without Z3
 

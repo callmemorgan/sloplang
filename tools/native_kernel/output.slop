@@ -1,0 +1,113 @@
+// An invocation starts with empty streams. A callee contributes a fresh
+// trace constrained by its promises. Its total size need not fit usize.
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.byte_logic.{concat,literal}
+use tools.native_kernel.terms.{Terms,array_choice,binder,bound,choose,fill,guarded,limits,make_view,named,num,read_cell,scalar,slice_value,store_cell,two,unary}
+use tools.native_kernel.unit.{Function,stream}
+
+pub fn trace(mut t:Terms)->usize = {
+  t.serial=t.serial+1
+  let i=t.serial
+  let size=named(mut t,"Int","trace_length",i)
+  let data=named(mut t,"array","trace",i)
+  let start=named(mut t,"Int","trace_start",i)
+  let zero=num(mut t,"0")
+  word_push(t.facts,two(mut t,"=",start,zero))
+  word_push(t.facts,two(mut t,">=",size,zero))
+  let index=named(mut t,"Int","trace_byte",i)
+  let cell=read_cell(mut t,data,index)
+  let valid=limits(mut t,cell,"u8",32)
+  word_push(t.facts,binder(mut t,"forall",index,valid))
+  slice_value(mut t,make_view("u8",data,start,size,"","",0,0))
+}
+
+pub fn streams(mut t:Terms,f:Function,env:WordMap,mask:usize)->Result[Unit,Fail] = {
+  for i in 0..2 {
+    if (f.streams & (1<<i))==0 { continue }
+    let id=if (mask & (1<<i))!=0 then trace(mut t) else literal(mut t,"")?
+    map_put(env,stream(i),id)
+  }
+  Ok()
+}
+
+pub fn append(mut t:Terms,env:WordMap,key:Bytes,id:usize)->Result[Unit,Fail] = {
+  if !map_has(env,key) { return Err(Fail) }
+  let joined=concat(mut t,map_get(env,key),id)?
+  map_put(env,key,joined)
+  Ok()
+}
+
+// A signed or unsigned machine integer takes at most twenty bytes. Keep
+// all twenty cells for indexing and the original value for equality.
+pub fn render(mut t:Terms,value:usize,byte:Bool,site guard:usize)->Result[usize,Fail] = {
+  if !scalar(t,value) || t.nodes[value].boolean { return Err(Fail) }
+  if guard!=0 {
+    let lo=num(mut t,if byte then "0" else bound("i64",64,false))
+    let hi=num(mut t,if byte then "255" else bound("u64",64,true))
+    let lower=two(mut t,">=",value,lo)
+    let upper=two(mut t,"<=",value,hi)
+    let valid=two(mut t,"and",lower,upper)
+    let fact=guarded(mut t,site,guard,valid)?
+  }
+  if !byte && t.nodes[value].op=="int" {
+    let raw=t.nodes[value].atom
+    return literal(mut t,raw)
+  }
+  let zero=num(mut t,"0")
+  let one=num(mut t,"1")
+  if byte {
+    let data=fill(mut t,value)
+    return Ok(slice_value(mut t,make_view("u8",data,zero,one,"","",0,0)))
+  }
+  let negative=two(mut t,"<",value,zero)
+  let opposite=unary(mut t,"neg",value)
+  let magnitude=choose(mut t,negative,opposite,value)
+  let ten=num(mut t,"10")
+  let ascii=num(mut t,"48")
+  let mut length=one
+  let mut cells=fill(mut t,zero)
+  let mut power="1"
+  for k in 0..20 {
+    let divisor=num(mut t,power)
+    if k!=0 {
+      let large=two(mut t,">=",magnitude,divisor)
+      let next=num(mut t,number_text(k+1))
+      length=choose(mut t,large,next,length)
+    }
+    let quotient=two(mut t,"div",magnitude,divisor)
+    let digit=two(mut t,"mod",quotient,ten)
+    let cell=two(mut t,"+",ascii,digit)
+    let pos=num(mut t,number_text(19-k))
+    cells=store_cell(mut t,cells,pos,cell)
+    power=join_bytes(power,"0")
+  }
+  let end=num(mut t,"20")
+  let offset=two(mut t,"-",end,length)
+  let sign=choose(mut t,negative,one,zero)
+  let start=two(mut t,"-",offset,sign)
+  let minus=num(mut t,"45")
+  let signed=store_cell(mut t,cells,start,minus)
+  let data=array_choice(mut t,negative,signed,cells)
+  let size=two(mut t,"-",end,start)
+  let mut v=make_view("u8",data,start,size,"","",0,0)
+  v.number=value
+  Ok(slice_value(mut t,v))
+}
+
+pub fn write(mut t:Terms,env:WordMap,name:Bytes,channel value at:usize)->Result[Unit,Fail] = {
+  let mut text=value
+  if name=="write_byte" || name=="write_num" || name=="print_num" {
+    text=render(mut t,value,name=="write_byte",0,0)?
+  }
+  if name=="report_error" {
+    let suffix=literal(mut t," at byte ")?
+    text=concat(mut t,text,suffix)?
+    let number=render(mut t,at,false,0,0)?
+    text=concat(mut t,text,number)?
+  }
+  if name=="print_line" || name=="err_line" || name=="print_num" || name=="report_error" {
+    let lf=literal(mut t,"\n")?
+    text=concat(mut t,text,lf)?
+  }
+  append(mut t,env,stream(channel-1),text)
+}
