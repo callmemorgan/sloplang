@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import built_in  # noqa: E402
+from tools.test_pkg import FILES, project, relock  # noqa: E402
 
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
 MATH = """\
@@ -1452,6 +1453,88 @@ print(open("x.slop").read())
         self.assertTrue(text.endswith("Pass suite to include them.\n\nslop changes --strict fails."))
         self.assertEqual(client.data("changes", strict=True)["strict"], "fails")
         self.assertIn("nowhere is not a Git revision", client.problem("changes", base="nowhere"))
+
+    # Locked packages
+
+    LOCKED = ("use math.calc.{answer,origin,Point}\nfn mine(n:usize)->usize = answer()+%n\nfn at()->Point = origin()\n"
+              "fn main()->Unit !{io} = print_num(mine(1))\n")
+    BREAKS = "a change would break its lock in slop.packages. Change the package yourself, then run slop pkg lock"
+
+    def packages(self):
+        """A server for a project with the packages of tools/test_pkg.py next to it."""
+        shutil.rmtree(self.work)
+        self.work = project(self.outside, {"proj/main.slop": self.LOCKED, "proj/tests.tsv": "one\tmain.slop\t\t43\\n\t\t0\n"})
+        return self.start()
+
+    def test_reading_locked_packages(self):
+        client = self.packages()
+        self.assertEqual([row["file"] for row in client.data("outline", find="wrapped")["files"]], ["../pkg/calc.slop"])
+        text = client.text("outline", path="../pkg/calc.slop", effects=True)
+        self.assertIn("4: pub fn answer()->usize !{}\n      ensures out==42", text)
+        text = client.text("focus", symbols=["mine", "answer", "Bits"], suite="tests.tsv")
+        for line in ("fn mine(n:usize)->usize = answer()+%n", "The tests reach all of its branches.", "../pkg/calc.slop:4-4 ", "../util/bits.slop:1-1 ",
+                     "pub type Bits = {n:usize,on:Bool}", "3: pub fn number()->usize !{}"):
+            self.assertIn(line, text)
+        found = client.data("refs", symbol="answer")
+        self.assertEqual([(row["file"], row["line"]) for row in found["references"]], [("main.slop", 1), ("main.slop", 2)])
+        self.assertEqual({row["file"] for row in client.data("refs", symbol="Bits")["references"]}, {"../util/bits.slop", "../pkg/calc.slop"})
+        # The definition of a name can be in a package, but nothing next to a package is part of it.
+        self.write({"other.slop": "pub fn other()->usize = 1\n"}, self.outside)
+        self.assertEqual(client.problem("outline", path="../other.slop"), "../other.slop is outside the root")
+        self.assertIn("proved", {row["proof"] and row["proof"]["status"] for row in client.data("receipt", file="main.slop", skip=["inputs"])["functions"]})
+        self.write({"main.slop": self.LOCKED.replace("= origin()", "= _")})
+        text = client.text("holes", file="main.slop")
+        self.assertIn("main.slop:3:18: Point in at", text)
+        self.assertIn("origin()", text)
+
+    def test_changing_a_project_with_locked_packages(self):
+        client = self.packages()
+        before = {path: path.read_bytes() for path in self.outside.rglob("*") if path.is_file() and self.work not in path.parents}
+        client.text("focus", symbols=["mine", "at"])
+        good = client.data("edit", edits=[{"symbol": "mine", "code": "fn mine(n:usize)->usize = answer()+%n+%0"}], prove=True)
+        self.assertEqual((good["saved"], good["checked"]), (True, ["main.slop"]))
+        bad = client.data("edit", edits=[{"symbol": "mine", "code": "fn mine(n:usize)->usize = answers()+%n"}])
+        self.assertEqual((bad["saved"], [row["message"] for row in bad["problems"]]), (False, ["unknown function answers. Write answer"]))
+        bad = client.data("edit", edits=[{"symbol": "at", "code": "fn at()->Point = wrapped(1)"}])
+        self.assertIn("use math.calc.{wrapped}", bad["problems"][0]["message"])
+        self.assertIn("Renamed function mine to ours in 2 places", client.text("rename", symbol="mine", new_name="ours"))
+        for name, arguments, file in (
+                ("edit", {"edits": [{"symbol": "answer", "code": "pub fn answer()->usize = 1"}]}, "../pkg/calc.slop"),
+                ("edit", {"edits": [{"file": "../pkg/calc.slop", "symbol": "answer", "code": "pub fn answer()->usize = 1"}]}, "../pkg/calc.slop"),
+                ("edit", {"edits": [{"file": "../util/more.slop", "code": "pub fn more()->usize = 1"}]}, "../util/more.slop"),
+                ("rename", {"symbol": "answer", "new_name": "reply"}, "../pkg/calc.slop")):
+            self.assertEqual(client.problem(name, **arguments).replace("../pkg/slop.packages", "slop.packages"),
+                             f"{file} is in the package {'math' if 'pkg' in file else 'util'}, and {self.BREAKS}")
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+    def test_a_lock_that_does_not_hold(self):
+        client, wrong = self.packages(), "util: expected SHA-256"
+        secret = "pub fn secret_name()->usize = 1\n"
+        self.write({"util/bits.slop": FILES["util/bits.slop"] + secret}, self.outside)
+        # A file next to the project only counts if a lock covers what's in it.
+        self.assertNotIn("secret_name", client.text("outline", find="secret_name"))
+        self.assertEqual(client.problem("outline", path="../util/bits.slop"), "../util/bits.slop is outside the root")
+        self.assertIn(wrong, client.problem("refs", symbol="mine"))
+        self.assertIn(wrong, client.problem("receipt", file="main.slop"))
+        edit = client.data("edit", edits=[{"symbol": "mine", "code": "fn mine(n:usize)->usize = answer()+%n+%0"}])
+        self.assertFalse(edit["saved"])
+        self.assertIn(wrong, json.dumps(edit))
+        relock(self.outside)
+        self.assertIn("secret_name", client.text("outline", find="secret_name"))
+        self.assertTrue(client.data("edit", edits=[{"symbol": "mine", "code": "fn mine(n:usize)->usize = answer()+%n+%0"}])["saved"])
+
+    def test_changes_in_locked_packages(self):
+        client = self.packages()
+        self.git("init", "-q", str(self.outside))
+        self.git("add", str(self.outside))
+        self.git("commit", "-qm", "one")
+        self.assertIn("0 Slop files changed, no regressions", client.text("changes", suite="tests.tsv"))
+        self.write({"util/bits.slop": FILES["util/bits.slop"].replace("ensures out==42", "ensures out>=42")}, self.outside)
+        self.assertIn("util: expected SHA-256", client.text("changes"))
+        relock(self.outside)
+        text = client.text("changes", suite="tests.tsv")
+        self.assertIn("! ../pkg/calc.slop:4 answer was proved and is now not proved", text)
+        self.assertIn("! ../util/bits.slop:3 number has another clause: ensures out>=42.", text)
 
     # Only the project
 

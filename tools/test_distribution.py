@@ -73,6 +73,18 @@ class Distribution(unittest.TestCase):
         self.assertEqual((self.project/"main.slop").read_text(), PROGRAM)
         self.assertIn(b'#include "runtime.h"', self.command(moved, "slopc", "--no-verify", "--file", "main.slop"))
         self.assertIn(b"fits_range", self.command(moved, "slop", "focus", "main", "--file", "main.slop"))
+        for path, text in (("low/one.slop", "pub fn one()->usize !{} ensures out==1 = 1\n"),
+                           ("high/two.slop", "use low.one.{one}\npub fn two()->usize !{} ensures out==2 = one()+1\n"),
+                           ("app/main.slop", "use high.two.{two}\nfn main()->usize !{} ensures out==0 = two()-2\n")):
+            (self.work/path).parent.mkdir(exist_ok=True)
+            (self.work/path).write_text(text)
+        for name, folder in (("low", "high"), ("high", "app")):
+            digest = self.command(moved, "slop", "pkg", "digest", f"../{name}")
+            self.command(moved, "slop", "pkg", "lock", name, f"../{name}", "--root", f"../{folder}")
+            self.assertEqual((self.work/folder/"slop.packages").read_bytes(), f"{name} ../{name} ".encode()+digest)
+        self.assertIn(b"2 packages match their locks", self.command(moved, "slop", "pkg", "check", "../app"))
+        self.assertEqual(self.command(moved, "slop", "run", "--no-z3", "../app/main.slop"), b"")
+        self.assertIn(b"high/two.slop:2", self.command(moved, "slop", "refs", "../app/main.slop", "--symbol", "two", "--root", "../app"))
         self.assertEqual(self.command(moved, "slop", "run", "--no-verify", "main.slop"), b"")
         report = json.loads(self.command(moved, "slop", "build", "main.slop", "--json", "--no-z3", "-o", "program"))
         self.assertTrue(report["certificate"]["replayed"])

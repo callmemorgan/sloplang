@@ -98,7 +98,7 @@ class Finder:
     def __init__(self, program, module, every=False):
         # Some files can call hundreds of functions with one result type. Try the likeliest, unless asked for every one.
         self.program, self.module, self.every, self.left, self.number = program, module, every, 0, "usize"
-        base = module.base or program.root
+        self.base = base = module.base or program.root
         self.command = [program.compiler, "--json", "--no-verify", "--file", module.path, "--root", base, "--std-root",
                         str(program.std), "--overlay-stdin"]
         self.holes = sorted(module.holes.values(), key=lambda hole: hole.leaf.start)
@@ -108,7 +108,7 @@ class Finder:
             self.any += "q"
         # The compiler names a file by its path from the folder where imports start, and prints one that is not UTF-8 with
         # replacement characters.
-        self.labels = {plain(item.label if item.standard and item is not module else os.path.relpath(item.path, base)): item
+        self.labels = {plain(item.label if (item.standard or item.locked) and item is not module else os.path.relpath(item.path, base)): item
                        for item in program.modules.values()}
         self.paths = {plain(path): item for path, item in program.modules.items()}
         self.sources = {item.path: label.removesuffix(".slop").replace(os.sep, ".") for label, item in self.labels.items()}
@@ -191,8 +191,12 @@ class Finder:
         return [name] * (not known) + [item for part in type[1] for item in self.foreign(part)]
 
     def missing(self, type):
-        """Tell whether the file could not even import a type, because its names are taken."""
-        return any(self.brings(item) & self.taken for item in self.foreign(type))
+        """Tell whether the file could not even import a type, because its names are taken or its package isn't declared here."""
+        return any(self.brings(item) & self.taken or self.hidden(item) for item in self.foreign(type))
+
+    def hidden(self, item):
+        """Whether a declaration is in a package that only another package uses."""
+        return item.module.locked and item.module.locked not in self.program.locks(self.base).visible()
 
     def clean(self, text):
         """Take the names that only this tool uses out of a message."""
@@ -951,7 +955,7 @@ class Finder:
         found, blocked = self.fits(index)
         type, use = state.types[index], state.uses[index]
         used = {leaf.text for leaf in self.module.names} | {*self.module.types, *self.module.values}
-        foreign = {item.name: self.sources[item.module.path] for item in self.foreign(type) if not self.brings(item) & used}
+        foreign = {item.name: self.sources[item.module.path] for item in self.foreign(type) if not self.brings(item) & used and not self.hidden(item)}
         type = self.known(state, type)
         return {**self.where(hole.leaf.start), "end": hole.leaf.end, "function": hole.owner.name,
                 "type": type and (f"mut [{self.spell(element(type))}]" if self.lent(hole) else self.spell(type)),

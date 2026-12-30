@@ -81,10 +81,15 @@ def test_key(settings, snapshot):
         definitions.append({**item, "node": tree(node, sources[item["file"]])})
     if mains != 1 or not HEX.fullmatch(snapshot["revision"]):
         raise ValueError("missing entry or revision")
+    # Each lock covers every file and the manifest of a package, also what this
+    # program doesn't use. The compiler has just compared all of them with the disk.
+    packages = snapshot.get("packages", {})
+    if not all(HEX.fullmatch(digest) for digest in packages.values()):
+        raise ValueError("invalid lock")
     # Bind every definition, including mutual recursion, contracts and
     # specializations. Also cover emitted code outside the proof language.
     deep = fingerprint("deep", scopes, definitions, snapshot.get("result_types"), snapshot.get("option_types"),
-                       hashlib.blake2s(snapshot["candidate_c"].encode()).hexdigest())
+                       hashlib.blake2s(snapshot["candidate_c"].encode()).hexdigest(), *([sorted(packages.items())] if packages else []))
     return fingerprint("pure-test", snapshot["target"], snapshot["usize_bits"], deep,
                        hashlib.blake2s(settings).hexdigest())
 

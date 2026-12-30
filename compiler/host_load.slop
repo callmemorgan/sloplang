@@ -234,6 +234,7 @@ fn load_imports(mut self:Compiler)->Unit = {
     if i>0 && !is_kind(child(unit.root.raw,i-1),KUse) {
      module_issue(item,"use_order","use must precede declarations")
     }
+    check_package_import(item)
     let base=import_root(item)
     import_path(item,base,name)
     let path=buf_bytes(name)

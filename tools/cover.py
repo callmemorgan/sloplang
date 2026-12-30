@@ -128,19 +128,29 @@ class Build:
         self.program = Program(suite.compiler, root, suite.std)
         self.files = [File(row["path"], Path(row["path"]).read_bytes()) for row in self.modules()]
         trees = {file.path: self.program.tree(file.source, file.path)[0] for file in self.files}
-        self.labels, self.specified = {}, self.contracts()
+        # A mark in a locked package would break its lock, so it stays as it is. It can also be next to the root.
+        locks = self.program.locks(root)
+        self.locked, self.place = locks.files() if locks else {}, os.path.join("root", os.path.basename(root) or "root")
+        self.labels, self.specified = {path: self.copy(path) for path in self.locked}, self.contracts()
         for file in self.files:
+            if file.path in self.locked:
+                suite.locked[file.path] = locks.holding(file.path).name
+                continue
             standard = file.path.startswith(suite.std + os.sep)
             label = os.path.relpath(file.path, suite.std if standard else root)
             if label.startswith(".." + os.sep):
                 raise Problem("unsupported", f"{shown(file.path)} is outside {shown(root)}. Pass --root with a folder that contains it")
-            self.labels[file.path] = ("std/" if standard else "root/") + label
+            self.labels[file.path] = os.path.join("std", label) if standard else self.copy(file.path)
             if not standard or suite.library:
                 self.marks[file.path] = []
                 self.read(file, trees[file.path])
         self.any = "zq"
         while any(self.any.encode() in file.source for file in self.files):
             self.any += "q"
+
+    def copy(self, path):
+        """Where the copy of a file goes, next to the copies of the others."""
+        return os.path.normpath(os.path.join(self.place, os.path.relpath(path, self.program.root)))
 
     def compile(self, file, root, std, *options):
         command = [self.suite.compiler, "--json", "--no-verify", "--file", file, "--root", root, *options]
@@ -173,7 +183,7 @@ class Build:
     def imports(self):
         """The paths of all imported files under the root, as the imports spell them."""
         for file in self.files:
-            for node in self.program.tree(file.source, file.path)[0].kids:
+            for node in self.program.tree(file.source, file.path)[0].kids if file.path not in self.locked else ():
                 if node.kind == "use" and node.kids[0].kids[0].text != "std":
                     yield os.path.join(self.program.root, *(part.text for part in node.kids[0].kids)) + ".slop"
 
@@ -303,26 +313,28 @@ class Build:
 
     def instrument(self, folder):
         """Generate C for the marked copy. Leave out the marks that the compiler refuses."""
-        copies = {}
-        for part in ("root", "std"):
-            os.mkdir(os.path.join(folder, part))
-        for file in self.files:
-            copies[file.path] = os.path.join(folder, self.labels[file.path])
-            os.makedirs(os.path.dirname(copies[file.path]), exist_ok=True)
+        copies, root = {}, os.path.join(folder, self.place)
+        for part in (root, os.path.join(folder, "std")):
+            os.makedirs(part)
+        for path, label in self.labels.items():
+            copies[path] = os.path.join(folder, label)
+            os.makedirs(os.path.dirname(copies[path]), exist_ok=True)
+        for path, source in self.locked.items():
+            Path(copies[path]).write_bytes(source)
         for spelled in self.imports():
             # An import can lead to a file through a link.
-            copy = os.path.join(folder, "root", os.path.relpath(spelled, self.program.root))
+            copy = os.path.join(root, os.path.relpath(spelled, self.program.root))
             if spelled not in copies and os.path.realpath(spelled) in copies and not os.path.lexists(copy):
                 os.makedirs(os.path.dirname(copy), exist_ok=True)
                 os.symlink(copies[os.path.realpath(spelled)], copy)
-        paths, places, changed = {copy: path for path, copy in copies.items()}, {}, copies
         files = {file.path: file for file in self.files}
+        paths, places, changed = {copy: path for path, copy in copies.items()}, {}, files
         std = os.path.join(folder, "std") if self.suite.library else self.suite.std
         while True:
             for path in changed:
                 text, places[path] = self.write(files[path])
                 Path(copies[path]).write_bytes(text)
-            code, error = self.compile(copies[os.path.realpath(self.source)], os.path.join(folder, "root"), std)
+            code, error = self.compile(copies[os.path.realpath(self.source)], root, std)
             if code:
                 return code
             path = paths.get(error.get("file"), "")
@@ -515,6 +527,8 @@ class Suite:
         self.tests = {name: sources[name] for name in names}
         # The names of functions that only contracts use.
         self.specified = set()
+        # The files of locked packages, with the names of the packages.
+        self.locked = {}
 
     def run(self, *options):
         return self.commands.run([str(ROOT / "slop"), "test", "--no-verify", "--suite", self.args.suite, *options])
@@ -646,6 +660,8 @@ def choose(args, suite, branches):
     files = [os.path.realpath(path) for path in args.file or ()]
     for path, file in zip(args.file or (), files):
         if not any(branch.file.path == file for branch in branches):
+            if name := suite.locked.get(file):
+                raise Problem("usage", f"{path} is in the locked package {name}, which slop cover doesn't measure")
             raise Problem("usage", f"no program in this suite uses {path}")
     for name in args.function or ():
         if not any(branch.function == name and (not files or branch.file.path in files) for branch in branches):
@@ -658,7 +674,7 @@ def choose(args, suite, branches):
         found = [branch for branch in found if branch.kind == "match" and (branch.file.path, branch.node.start) in places]
         if not found:
             raise Problem("usage", f"every match that handles {args.variant} is outside the code that you chose, in the standard "
-                          "library or in a function that only contracts use")
+                          "library, in a locked package or in a function that only contracts use")
     if args.since is not None:
         lines = changed(args.since, dict.fromkeys(branch.file.path for branch in found))
         found = [branch for branch in found if any(

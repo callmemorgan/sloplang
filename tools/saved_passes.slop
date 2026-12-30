@@ -196,11 +196,28 @@ fn word_at(src:Bytes,start:usize)->Word = {
   Word("",src.len+1,false)
 }
 
+// The end of a JSON string that starts after its opening quote.
+fn string_end(json:Bytes,start:usize)->usize = {
+  let mut at=find_any(json,start,"\"\\")
+  while at+1<json.len && json[at]==92 decreases json.len-at { at=find_any(json,at+2,"\"\\") }
+  at
+}
+
+// What the compiler said about a program: the real path of each file, the names of
+// the locked packages and, if there are any, where each module's path starts in the
+// map. A module in a package has the name of the package and its path in there.
+type Listed = {map:Bytes,files:WordMap,packages:WordMap,modules:WordMap}
+
+// A file to look at, and the package that it's in. The files of a project have none.
+type Place = {path:Bytes,package:Bytes}
+
+fn json_text(map:Bytes,start:usize)->Bytes = map[start..string_end(map,start)]
+
 // Add the path of each import. All of them come before the first declaration.
 // Return false for anything unexpected, or if the source uses PCRE2 or unpack.
 // Those load a library from the system when they first run, and the compiler
 // doesn't report that as an effect.
-fn add_imports(src root library:Bytes,mut paths:Vec[Bytes])->Bool = {
+fn add_imports(src package root library:Bytes,listed:Listed,mut places:Vec[Place])->Bool = {
   let mut word=word_at(src,0)
   while word.text=="use" decreases src.len+1-word.next {
     let path=buffer()
@@ -224,9 +241,19 @@ fn add_imports(src root library:Bytes,mut paths:Vec[Bytes])->Bool = {
       word=word_at(src,word.next)
     }
     buf_append(path,".slop")
-    // On its own, std is a file of the project.
-    let base=if head=="std" && parts>1 then library else join_bytes(root,join_bytes("/",head))
-    paths.push(join_bytes(base,buf_take_bytes(path)))
+    let rest=buf_take_bytes(path)
+    let locked=parts>1 && map_has(listed.packages,head)
+    if head=="std" && parts>1 then { places.push(Place(join_bytes(library,rest),"")) }
+    else if locked || package!="" then {
+      // A package has no links, so the compiler's path is the only one.
+      let name=join_bytes(head,rest)
+      let module=if locked then name else join_bytes(package,join_bytes("/",name))
+      if !map_has(listed.modules,module) { return false }
+      places.push(Place(json_text(listed.map,map_get(listed.modules,module)),if locked then head else package))
+    } else {
+      // On its own, std is a file of the project.
+      places.push(Place(join_bytes(root,join_bytes("/",join_bytes(head,rest))),""))
+    }
     word=word_at(src,word.next)
   }
   while word.text!="" decreases src.len+1-word.next {
@@ -236,65 +263,98 @@ fn add_imports(src root library:Bytes,mut paths:Vec[Bytes])->Bool = {
   true
 }
 
-// The end of a JSON string that starts after its opening quote.
-fn string_end(json:Bytes,start:usize)->usize = {
-  let mut at=find_any(json,start,"\"\\")
-  while at+1<json.len && json[at]==92 decreases json.len-at { at=find_any(json,at+2,"\"\\") }
-  at
-}
-
 // Read the path of each file from the compiler's module map.
-fn list_modules(map:Bytes,listed:WordMap)->Bool = {
+fn list_modules(listed:Listed)->Bool = {
+  let map=listed.map
+  let locked="\"packages\":{"
   let head="\"modules\":["
   let start=find_bytes(map,0,head)
   if start==map.len { return false }
-  let mut at=start+head.len
+  let mut at=find_bytes(map,0,locked)+locked.len
+  if at<start {
+    while starts_with(map,at,"\"") decreases map.len-at {
+      let end=string_end(map,at+1)
+      map_put(listed.packages,map[at+1..end],1)
+      // The digest is 64 characters long.
+      if !starts_with(map,end,"\":\"") || !starts_with(map,end+67,"\"") { return false }
+      at=if starts_with(map,end+68,",") then end+69 else end+68
+    }
+    if !starts_with(map,at,"},") { return false }
+  }
+  at=start+head.len
   while starts_with(map,at,"{\"path\":\"") decreases map.len-at {
-    let end=string_end(map,at+9)
+    let mut end=string_end(map,at+9)
     let path=map[at+9..end]
     // No need to decode an escaped path. Its test just runs every time.
-    if contains(path,92) || !starts_with(map,end,"\",\"source\":\"") { return false }
-    map_put(listed,path,1)
+    if contains(path,92) { return false }
+    if map_len(listed.packages)>0 {
+      if !starts_with(map,end,"\",\"id\":\"") { return false }
+      map_put(listed.modules,json_text(map,end+8),at+9)
+      end=string_end(map,end+8)
+    }
+    if !starts_with(map,end,"\",\"source\":\"") { return false }
+    map_put(listed.files,path,1)
     let close=string_end(map,end+12)
     if !starts_with(map,close,"\"}") { return false }
     at=if starts_with(map,close+2,",") then close+3 else close+2
   }
-  starts_with(map,at,"]") && map_len(listed)>0
+  starts_with(map,at,"]") && map_len(listed.files)>0
+}
+
+// Add the manifest that locks the packages. A build refuses every other version of a
+// package, so nothing else has to be in the record: not the manifests of the packages,
+// and not the files in them that this program doesn't import.
+fn add_manifest(record:Buffer,map:Bytes)->Bool = {
+  let head="\"package_manifest\":\""
+  let start=find_bytes(map,0,head)
+  if start==map.len { return false }
+  let path=json_text(map,start+head.len)
+  if contains(path,92) || real_path(path)!=path { return false }
+  match read(path) {
+    Ok(data) => {
+      field(record,path)
+      field(record,path)
+      field(record,data)
+      true
+    },
+    Err(e) => false
+  }
 }
 
 // Describe a test and the files it is built from. The result is empty if the
 // files on disk don't account for exactly the modules that the compiler read.
 pub fn list_files(settings entry root library map:Bytes)->Bytes = {
-  let listed=word_map()
-  if !list_modules(map,listed) { return "" }
+  let listed=Listed(map,word_map(),word_map(),word_map())
+  if !list_modules(listed) { return "" }
   let record=buffer()
   field(record,settings)
-  let mut paths=Vec[Bytes]()
-  paths.push(entry)
+  if map_len(listed.packages)>0 && !add_manifest(record,map) { return "" }
+  let mut places=Vec[Place]()
+  places.push(Place(entry,""))
   let queued=word_map()
   let found=word_map()
   let mut i=0
   let mut left=100000
-  while i<paths.len && left>0 decreases left {
+  while i<places.len && left>0 decreases left {
     left=left-1
-    let path=paths[i]
+    let place=places[i]
     i=i+1
-    if map_has(queued,path) { continue }
-    map_put(queued,path,1)
-    let target=real_path(path)
-    if !map_has(listed,target) { return "" }
+    if map_has(queued,place.path) { continue }
+    map_put(queued,place.path,1)
+    let target=real_path(place.path)
+    if !map_has(listed.files,target) { return "" }
     map_put(found,target,1)
     let mut source=""
     match read(target) {
       Ok(data) => { source=data },
       Err(e) => { return "" }
     }
-    if !add_imports(source,root,library,mut paths) { return "" }
-    field(record,path)
+    if !add_imports(source,place.package,root,library,listed,mut places) { return "" }
+    field(record,place.path)
     field(record,target)
     field(record,source)
   }
-  if i<paths.len || map_len(found)!=map_len(listed) { return "" }
+  if i<places.len || map_len(found)!=map_len(listed.files) { return "" }
   field(record,"end")
   buf_take_bytes(record)
 }

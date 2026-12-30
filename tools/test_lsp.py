@@ -20,6 +20,7 @@ import fmt  # noqa: E402
 import lsp_server  # noqa: E402
 from lsp_server import Change, Lines, rewritten  # noqa: E402
 import names  # noqa: E402
+from tools.test_pkg import FILES, project, relock  # noqa: E402
 
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
 MATH = """\
@@ -222,6 +223,113 @@ class LspTests(unittest.TestCase):
 
     def snapshot(self):
         return {str(path.relative_to(self.work)): path.read_bytes() for path in sorted(self.work.rglob("*")) if path.is_file()}
+
+    # Locked packages
+
+    def packages(self, folder="proj", **files):
+        """An editor with a project that has the packages of tools/test_pkg.py next to it."""
+        shutil.rmtree(self.work)
+        project(self.outside, {"proj/main.slop": "use math.calc.{answer,origin}\nfn main()->Unit !{io} = {\n  let place=origin()\n  print_num(answer()+%place.x)\n}\n", **files})
+        return self.client(folder=self.outside / folder)
+
+    def offers(self, client, name, text, more):
+        return {row["label"]: row for row in client.ask("textDocument/completion", client.at(name, text, more))}
+
+    def test_names_in_locked_packages(self):
+        client = self.packages()
+        client.open("main.slop")
+        self.assertEqual(client.problems("main.slop"), [])
+        shown = client.ask("textDocument/hover", client.at("main.slop", "answer()"))["contents"]["value"]
+        self.assertEqual(shown, "```slop\npub fn answer()->usize !{}\n  ensures out==42\n```\n\n`../pkg/calc.slop:4`")
+        self.assertIn("Point", client.ask("textDocument/hover", client.at("main.slop", "place="))["contents"]["value"])
+        for text, more, name, line in (("answer()", 0, "../pkg/calc.slop", 3), ("math.calc", 1, "../pkg/calc.slop", 0)):
+            place = client.ask("textDocument/definition", client.at("main.slop", text, more))
+            self.assertEqual((place["uri"], place["range"]["start"]["line"]), (client.uri(name), line))
+        # The editor opens the package from there, and goes on to the next one.
+        client.open("../pkg/calc.slop")
+        place = client.ask("textDocument/definition", client.at("../pkg/calc.slop", "number()"))
+        self.assertEqual((place["uri"], place["range"]["start"]["line"]), (client.uri("../util/bits.slop"), 2))
+        self.assertIn("How many bits there are.", client.ask("textDocument/hover", client.at("../pkg/calc.slop", "number()"))["contents"]["value"])
+        self.assertEqual([row["name"] for row in client.ask("textDocument/documentSymbol", {"textDocument": {"uri": client.uri("../pkg/calc.slop")}})], ["Point", "answer", "origin", "wrapped"])
+        self.assertEqual(client.problems("../pkg/calc.slop"), [])
+        found = client.ask("textDocument/references", client.at("main.slop", "answer()"))
+        self.assertEqual([row["uri"].rpartition("/")[2] for row in found], ["calc.slop", "main.slop", "main.slop"])
+        # A rename would break the lock.
+        error = client.ask("textDocument/rename", client.at("main.slop", "answer()", newName="reply"))
+        self.assertIn("is in the package math, and a rename would break its lock in", error["message"])
+        self.assertEqual(client.close(), 0)
+
+    def test_imports_from_locked_packages(self):
+        client = self.packages()
+        text = (self.outside / "proj/main.slop").read_text()
+        client.open("main.slop")
+        client.problems("main.slop")
+        for number, (line, offered) in enumerate((("use m", {"math": "locked package"}), ("use math.", {"calc": "module", "local": "module"}), ("use u", {}), ("use math.calc.{wr", {"wrapped": "pub fn wrapped(n:usize)->Bits !{}"})), 2):
+            client.change("main.slop", f"{line}\n{text}", number)
+            self.assertEqual({name: row["detail"] for name, row in self.offers(client, "main.slop", line, len(line)).items()}, offered, line)
+        client.change("main.slop", text.replace("print_num(answer()+%place.x)", "wrap"), 6)
+        offer = self.offers(client, "main.slop", "wrap", 4)["wrapped"]
+        self.assertEqual([row["newText"] for row in offer["additionalTextEdits"]], [",wrapped"])
+        # An unknown name gets the same import.
+        client.change("main.slop", text.replace("answer()+%place.x", "twice(1)"), 7)
+        rows = client.problems("main.slop", 7)
+        self.assertEqual([row[3] for row in rows], ["unknown function twice"])
+        actions = client.ask("textDocument/codeAction", {"textDocument": {"uri": client.uri("main.slop")}, "range": {"start": {"line": 3, "character": 12}, "end": {"line": 3, "character": 12}},
+                                                         "context": {"diagnostics": client.shown[client.uri("main.slop")][1]}})
+        self.assertIn("use math.local.{twice}", json.dumps(actions))
+        self.assertNotIn("util.bits", json.dumps(actions))
+        self.assertEqual(client.close(), 0)
+
+    def test_a_lock_that_does_not_hold(self):
+        client, wrong = self.packages(), "util: expected SHA-256"
+        client.open("main.slop")
+        client.problems("main.slop")
+        (self.outside / "util/bits.slop").write_text(FILES["util/bits.slop"] + "// more\n")
+        client.tell("workspace/didChangeWatchedFiles", {"changes": []})
+        rows = client.problems("main.slop", until=bool)
+        self.assertEqual([(row[0], row[2]) for row in rows], [(0, 1)])
+        self.assertTrue(rows[0][3].startswith(f"This program doesn't compile. ../pkg/slop.packages:1: {wrong}"), rows)
+        # The text next to the project isn't the one that the lock covers.
+        self.assertIsNone(client.ask("textDocument/definition", client.at("main.slop", "answer()")))
+        relock(self.outside)
+        client.tell("workspace/didChangeWatchedFiles", {"changes": []})
+        self.assertEqual(client.problems("main.slop", until=lambda rows: not rows), [])
+        self.assertIsNotNone(client.ask("textDocument/definition", client.at("main.slop", "answer()")))
+        self.assertEqual(client.close(), 0)
+
+    def test_a_package_inside_the_open_folder(self):
+        client = self.packages(".")
+        client.open("proj/main.slop")
+        client.open("pkg/calc.slop")
+        client.open("proj/slop.packages")
+        for name in ("proj/main.slop", "pkg/calc.slop", "proj/slop.packages"):
+            self.assertEqual(client.problems(name), [])
+        # The package differs from its lock now, but names still lead there.
+        client.change("pkg/calc.slop", "// more\n" + client.sources["pkg/calc.slop"], 2)
+        rows = client.problems("proj/slop.packages", until=bool)
+        self.assertEqual([row[:3] for row in rows], [(0, 0, 1)])
+        self.assertIn("math: expected SHA-256", rows[0][3])
+        place = client.ask("textDocument/definition", client.at("proj/main.slop", "answer()"))
+        self.assertEqual((place["uri"], place["range"]["start"]["line"]), (client.uri("pkg/calc.slop"), 4))
+        client.change("pkg/calc.slop", FILES["pkg/calc.slop"], 3)
+        self.assertEqual(client.problems("proj/slop.packages", until=lambda rows: not rows), [])
+        # Without its folder, a file of a package can't be imported.
+        line = "use p"
+        client.change("proj/main.slop", f"{line}\n{client.sources['proj/main.slop']}", 2)
+        self.assertEqual({name: row["detail"] for name, row in self.offers(client, "proj/main.slop", line, len(line)).items()}, {})
+        self.assertEqual(client.close(), 0)
+
+    def test_proofs_with_locked_packages(self):
+        main = "use math.calc.{answer}\nfn more()->usize ensures out==43 = answer()+1\nfn less()->usize ensures out==44 = answer()+1\nfn main()->Unit !{io} = print_num(more()+%less())\n"
+        shutil.rmtree(self.work)
+        project(self.outside, {"proj/main.slop": main})
+        client = self.client("--contracts", folder=self.outside / "proj")
+        client.open("main.slop")
+        self.assertEqual(client.problems("main.slop"), [])
+        client.save("main.slop")
+        rows = client.problems("main.slop", until=bool)
+        self.assertEqual([row[0] for row in rows], [2], rows)
+        self.assertEqual(client.close(), 0)
 
     # Mistakes
 
@@ -1742,7 +1850,7 @@ fn main()->Unit = loud(typed_pure(checked(2)))
                     view.update(view.readable(contents))
                     self.assertEqual(view.load(view.copied(path))[1].source, (MAIN + f"// {number}\n").encode())
                     view.update(contents)
-                    self.assertEqual((folder / "1/main.slop").read_text(), source)
+                    self.assertEqual(Path(view.root, "main.slop").read_text(), source)
             for number in range(10):
                 # Files that aren't open change too.
                 self.write({"lib/math.slop": MATH + f"// {number}\n"})
@@ -1753,7 +1861,7 @@ fn main()->Unit = loud(typed_pure(checked(2)))
             self.assertLessEqual(len(mine), 3)
             self.assertLessEqual(len([source for source in view.known if source.startswith(MAIN.encode())]), 3)
             view.update({})
-            self.assertEqual((folder / "1/main.slop").read_text(), MAIN)
+            self.assertEqual(Path(view.root, "main.slop").read_text(), MAIN)
             self.assertEqual(view.good, {})
             # What a check adds to a file mustn't stay, but the imports that it tries can.
             view.trees[MAIN.encode() + b"// old\nfn main()->Unit = ()\n"] = view.trees[b"use lib.math.{x}\n"] = view.trees[MATH.encode()] = ()
@@ -1764,7 +1872,7 @@ fn main()->Unit = loud(typed_pure(checked(2)))
             shutil.rmtree(folder)
             view.counted = 0
             view.update({})
-            self.assertEqual((folder / "1/main.slop").read_text(), MAIN)
+            self.assertEqual(Path(view.root, "main.slop").read_text(), MAIN)
         finally:
             os.environ.pop("SLOP_CONFINED", None)
             lsp_server.names.CONFINED = confined

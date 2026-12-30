@@ -28,10 +28,15 @@ def digest(directory):
         if path.is_file():
             for value in (os.fsencode(path.relative_to(directory)), path.read_bytes()):
                 result.update(b"%d:" % len(value) + value)
+    manifest = directory / "slop.packages"
+    rows = [line.split() for line in manifest.read_bytes().splitlines()] if manifest.exists() else []
+    if rows := sorted((row[0], row[2]) for row in rows if row and not row[0].startswith(b"#")):
+        for value in (b"slop.packages", *(value for row in rows for value in row)):
+            result.update(b"%d:" % len(value) + value)
     return result.hexdigest()
 
 
-class Packages(unittest.TestCase):
+class PackageTest(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="Slop packages "))).resolve()
         self.root = self.work / "a/proj"
@@ -64,6 +69,8 @@ class Packages(unittest.TestCase):
         self.assertEqual(error["code"], code, error)
         return error["message"]
 
+
+class Packages(PackageTest):
     def test_c_and_focus_survive_a_move_and_imports_stay_in_their_package(self):
         other = self.work / "b/deeper/checkout"
         shutil.copytree(self.work / "a", other)
@@ -217,3 +224,190 @@ class Packages(unittest.TestCase):
         self.calc.unlink()
         self.calc.write_bytes(b"//\0")
         self.error("package_source")
+
+
+class Transitive(PackageTest):
+    """The project declares math. Only the manifest of math declares util."""
+
+    def setUp(self):
+        super().setUp()
+        self.util = self.package("util", "bits", "pub fn number()->usize = 42\n")
+        self.calc.write_text("use util.bits.{number}\npub fn answer()->usize = number()\n")
+        self.nested = self.pkg / "slop.packages"
+        self.relock()
+
+    def package(self, name, module, source, *uses):
+        folder = self.work / "a" / name
+        folder.mkdir(exist_ok=True)
+        (folder / f"{module}.slop").write_text(source)
+        if uses:
+            (folder / "slop.packages").write_text("".join(map(self.line, uses)))
+        return folder
+
+    def line(self, folder, name=None):
+        return f"{name or folder.name} ../{folder.name} {digest(folder)}\n"
+
+    def relock(self, extra=""):
+        self.nested.write_text(self.line(self.util))
+        self.lock.write_text(self.line(self.pkg, "math") + extra)
+
+    def test_nested_imports_build_and_survive_a_move(self):
+        code = self.invoke(*self.flags)
+        exe = self.work / "answer"
+        build_c(exe, code, "-O0")
+        self.assertEqual(subprocess.check_output([exe], timeout=5), b"42\n")
+        revision = json.loads(self.invoke(*self.flags, "--focus", "main"))["revision"]
+        # Other places, comments and line ends keep every digest.
+        libs = self.root / "vendor"
+        libs.mkdir()
+        self.pkg.rename(libs / "first")
+        self.util.rename(libs / "second")
+        nested = libs / "first/slop.packages"
+        nested.write_text(f"# moved\r\n\r\n\tutil  ../second\t{digest(libs / 'second')}  ")
+        self.assertEqual(self.invoke("--package-digest", libs / "first").decode().strip(), digest(libs / "first"))
+        self.lock.write_text(f"math vendor/first {digest(libs / 'first')}\n")
+        self.assertEqual(self.invoke(*self.flags), code)
+        self.assertEqual(json.loads(self.invoke(*self.flags, "--focus", "main"))["revision"], revision)
+
+    def test_digest_adds_the_rows_of_a_manifest_in_the_order_of_their_names(self):
+        self.nested.write_text("# no rows\n\n")
+        plain = self.invoke("--package-digest", self.pkg)
+        self.nested.unlink()
+        self.assertEqual(self.invoke("--package-digest", self.pkg), plain)
+        rows = [f"{name} ../{name} {number * 64}\n" for name, number in (("b", "1"), ("a", "2"), ("a_b", "3"), ("B", "4"))]
+        found = set()
+        for text in ("".join(rows), "".join(reversed(rows)), "# note\n" + "".join(rows).replace("../", "other/")):
+            self.nested.write_text(text)
+            self.assertEqual(self.invoke("--package-digest", self.pkg).decode().strip(), digest(self.pkg))
+            found.add(digest(self.pkg))
+        self.nested.write_text("".join(rows[1:]))
+        found.add(digest(self.pkg))
+        self.assertEqual(len(found), 2)
+        self.nested.write_text("fn ../fn " + "0" * 64)
+        error = self.invoke("--package-digest", self.pkg, status=1)
+        self.assertIn(os.fsencode(self.nested), error)
+
+    def test_a_dependency_cannot_change_behind_the_lock_of_the_project(self):
+        before = self.lock.read_text()
+        (self.util / "bits.slop").write_text("pub fn number()->usize = 43\n")
+        error = json.loads(self.invoke(*self.flags, status=1))
+        self.assertEqual((error["code"], error["file"]), ("package_digest", str(self.nested)))
+        # The author of math accepts the new version. The project hasn't.
+        self.nested.write_text(self.line(self.util))
+        error = json.loads(self.invoke(*self.flags, status=1))
+        self.assertEqual((error["code"], error["file"]), ("package_digest", str(self.lock)))
+        self.relock()
+        self.assertNotEqual(self.lock.read_text(), before)
+        self.invoke(*self.flags)
+
+    def test_a_cache_or_focus_never_hides_a_change_below(self):
+        cache = ["--cache-dir", self.work / "cache"]
+        self.assertEqual(self.invoke(*self.flags, *cache), self.invoke(*self.flags, *cache))
+        revision = json.loads(self.invoke(*self.flags, "--focus", "main"))["revision"]
+        (self.util / "unused.slop").write_text("// new\n")
+        for args in (cache, ["--focus", "main"], ["--focus", "main", "--against", revision, "--body", "()"], ["--symbols"]):
+            self.error("package_digest", *args)
+        self.relock()
+        self.invoke(*self.flags, *cache)
+        self.assertNotEqual(json.loads(self.invoke(*self.flags, "--focus", "main"))["revision"], revision)
+
+    def test_only_declared_names_can_be_imported(self):
+        self.entry.write_text("use util.bits.{number}\nfn main()->Unit = print_num(number())\n")
+        error = json.loads(self.invoke(*self.flags, status=1))
+        self.assertEqual((error["code"], error["file"], error["line"], error["column"]),
+                         ("package_undeclared", str(self.entry), 1, 5))
+        self.assertIn(str(self.lock), error["message"])
+        # The same package can be declared twice.
+        for text in (self.line(self.util) + self.lock.read_text(), self.lock.read_text() + self.line(self.util)):
+            self.lock.write_text(text)
+            self.invoke(*self.flags)
+        # A manifest limits a package to its own rows, whatever the project declares.
+        other = self.package("other", "one", "pub fn one()->usize = 1\n")
+        self.calc.write_text("use other.one.{one}\nuse util.bits.{number}\npub fn answer()->usize = number()+one()\n")
+        self.relock(self.line(other))
+        self.entry.write_text("use math.calc.{answer}\nfn main()->Unit = print_num(answer())\n")
+        error = json.loads(self.invoke(*self.flags, status=1))
+        self.assertEqual((error["code"], error["file"]), ("package_undeclared", str(self.calc)))
+        self.assertIn(str(self.nested), error["message"])
+        # Without one it sees the packages of the project, but not those of another package.
+        (self.util / "bits.slop").write_text("use other.one.{one}\npub fn number()->usize = one()\n")
+        self.calc.write_text("use util.bits.{number}\npub fn answer()->usize = number()\n")
+        self.relock(self.line(other))
+        self.invoke(*self.flags)
+        self.nested.write_text(self.line(self.util) + self.line(other))
+        self.lock.write_text(self.line(self.pkg, "math"))
+        self.assertIn(str(self.lock), self.error("package_undeclared"))
+
+    def test_a_local_directory_never_stands_in_for_a_package(self):
+        (self.root / "util").mkdir()
+        self.assertIn("project directory", self.error("package_conflict"))
+        (self.root / "util").rmdir()
+        (self.pkg / "util").mkdir()
+        self.assertIn("directory in math", self.error("package_conflict"))
+        # math doesn't declare other, so this is no module of its own either.
+        (self.pkg / "util").rename(self.pkg / "other")
+        (self.pkg / "other/one.slop").write_text("pub fn one()->usize = 2\n")
+        other = self.package("other", "one", "pub fn one()->usize = 1\n")
+        self.calc.write_text("use other.one.{one}\npub fn answer()->usize = one()\n")
+        self.relock(self.line(other))
+        self.error("package_undeclared")
+
+    def test_a_shared_package_is_one_package(self):
+        left = self.package("left", "one", "use util.bits.{number}\npub fn one()->usize = number()\n", self.util)
+        self.entry.write_text("use math.calc.{answer}\nuse left.one.{one}\nfn main()->Unit = print_num(answer()+one())\n")
+        self.relock(self.line(left))
+        code = self.invoke(*self.flags)
+        exe = self.work / "answer"
+        build_c(exe, code, "-O0")
+        self.assertEqual(subprocess.check_output([exe], timeout=5), b"84\n")
+        revision = json.loads(self.invoke(*self.flags, "--focus", "main"))["revision"]
+        self.lock.write_text("".join(reversed(self.lock.read_text().splitlines(True))))
+        self.assertEqual(json.loads(self.invoke(*self.flags, "--focus", "main"))["revision"], revision)
+        # Another version, and the same one in another place.
+        fresh = self.package("deeper", "bits", "pub fn number()->usize = 43\n")
+        for source in (fresh / "bits.slop").read_text(), (self.util / "bits.slop").read_text():
+            (fresh / "bits.slop").write_text(source)
+            (left / "slop.packages").write_text(self.line(fresh, "util"))
+            self.relock(self.line(left))
+            message = self.error("package_conflict")
+            self.assertIn(str(self.nested), message)
+            self.assertTrue(digest(self.util) in message if "43" in source else str(fresh) in message, message)
+
+    def test_packages_that_depend_on_each_other_are_refused(self):
+        # A digest cannot contain itself. Every other lock here is right.
+        (self.util / "slop.packages").write_text(f"math ../pkg {'0' * 64}\n")
+        self.relock()
+        self.assertIn("math -> util -> math", self.error("package_cycle"))
+        (self.util / "slop.packages").write_text(f"util ../util {'0' * 64}\n")
+        self.relock()
+        self.assertIn("util -> util", self.error("package_cycle"))
+
+    def test_nested_paths_and_manifests_follow_the_same_rules(self):
+        for path, code in (("/absolute", "package_path"), ("../../util", "package_path"), ("x/../util", "package_path"),
+                           ("../proj", "package_conflict"), ("../pkg", "package_conflict"), ("../missing", "package_root")):
+            with self.subTest(path=path):
+                self.nested.write_text(self.line(self.util).replace("../util", path))
+                self.lock.write_text(self.line(self.pkg, "math"))
+                self.error(code)
+        # A package can't hold another one.
+        inner = self.pkg / "vendor"
+        inner.mkdir()
+        (inner / "bits.slop").write_text("pub fn number()->usize = 42\n")
+        self.nested.write_text(f"util vendor {digest(inner)}\n")
+        self.lock.write_text(self.line(self.pkg, "math"))
+        self.assertIn("overlaps math", self.error("package_conflict"))
+        shutil.rmtree(inner)
+        for data, code in ((b"\0", "package_manifest"), (b"#\xff", "package_manifest"), (b"std ../util " + b"0" * 64, "package_name"),
+                           (self.line(self.util).encode() * 2, "package_name"), (b"util ../util", "package_manifest")):
+            with self.subTest(data=data):
+                self.nested.write_bytes(data)
+                error = json.loads(self.invoke(*self.flags, status=1))
+                self.assertEqual((error["code"], error["file"]), (code, str(self.nested)))
+        self.relock()
+        saved = self.nested.rename(self.work / "saved")
+        self.nested.symlink_to(saved)
+        self.error("package_manifest")
+        self.invoke("--package-digest", self.pkg, status=1)
+        self.nested.unlink()
+        self.nested.mkdir()
+        self.error("package_manifest")

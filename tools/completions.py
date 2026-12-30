@@ -20,6 +20,7 @@ def choices():
             commands[name].add("--module-proofs")
     commands["cache"].update(("status", "prune", "clear"))
     commands["completions"].update(("bash", "zsh", "fish"))
+    commands["pkg"].update(("digest", "lock", "check"))
     return {name: " ".join(sorted(items)) for name, items in commands.items()}
 
 

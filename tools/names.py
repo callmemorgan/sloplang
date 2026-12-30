@@ -16,8 +16,10 @@ import subprocess
 import sys
 
 if __package__:
+    from .pkg import MANIFEST, Locks, Refused
     from .tree_reader import read_tree
 else:
+    from pkg import MANIFEST, Locks, Refused
     from tree_reader import read_tree
 
 RECORDS = {"record", "private_record", "opaque_record"}
@@ -29,6 +31,9 @@ CLAUSES = {"requires", "ensures", "decreases", "invariant", "prove"}
 CONTRACT_CALLS = {"old", "all", "byte", "decimal", "concat", "count_byte", "trunc_div", "trunc_rem"}
 NUMBERS = {"u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "f64"}
 BOOL, BYTES, USIZE, INTEGER, NUMBER = ("Bool", ()), ("Bytes", ()), ("usize", ()), ("integer", ()), ("number", ())
+
+# What _ means in a pattern. The arm doesn't need that value, and nothing can be put there.
+SKIPPED = "_ in a pattern"
 
 USE = re.compile(r"\buse\s+(\w+(?:\s*\.\s*\w+)*)\s*\.\s*\{([^{}]*)")
 # These read the bytes of a file that may not even parse.
@@ -112,12 +117,23 @@ class File:
         return line, offset - self.starts[line - 1] + 1
 
 
+class Place(str):
+    """The folder of a locked package, where its own imports start. The project that locks it decides which other packages they can reach."""
+
+    def __new__(cls, locks, package):
+        place = super().__new__(cls, package.folder)
+        place.locks, place.package = locks, package
+        return place
+
+
 class Module(File):
     """A parsed file. Its imports start at the folder `base`."""
 
     def __init__(self, path, label, source, tree, base):
         super().__init__(path, source)
         self.label, self.base, self.standard = label, base, base is None
+        # The name of the package that holds it, if a project locks that. Then nobody can change the file without breaking the lock.
+        self.locked = base.package.name if isinstance(base, Place) else None
         self.root, self.names, self.shape = tree
         self.declared = tuple((node.kids[0], True) if node.kind == "public" else (node, False)
                               for node in self.root.kids if node.kind != "use")
@@ -175,10 +191,12 @@ def hidden(rest):
 class Program:
     """Modules reached from one or more files below the folder `root`. If someone chose that folder, imports start there."""
 
-    def __init__(self, compiler, root, std, overlay=None, trees=None, chosen=False):
+    def __init__(self, compiler, root, std, overlay=None, trees=None, chosen=False, loose=False):
         self.compiler, self.root, self.std, self.chosen = str(compiler), root, std, chosen
+        # An editor still wants to know what a name means while somebody changes the package that declares it.
+        self.loose = loose
         self.overlay, self.trees = overlay or {}, {} if trees is None else trees
-        self.modules, self.words = {}, {}
+        self.modules, self.words, self.projects, self.folders = {}, {}, {}, None
         # A lookup can skip bodies that don't mention the name. Declarations and signatures still apply everywhere.
         self.reference = None
 
@@ -208,15 +226,87 @@ class Program:
     def bases(self, path):
         """Where a file's imports can start: its own folder, then each one above it, up to the root."""
         folder, found = os.path.dirname(path), []
+        if below(path, self.root) is None and not self.standard(path):
+            return self.places(path) or [self.root]
         while below(folder, self.root):
             found.append(folder)
             folder = os.path.dirname(folder)
         return [self.root, *found] if self.chosen else [*found, self.root]
 
+    def locks(self, base):
+        """The locked packages of a program whose imports start at a folder, or None."""
+        if isinstance(base, Place):
+            return base.locks
+        if base not in self.projects:
+            self.projects[base] = None
+            if base and os.path.lexists(os.path.join(base, MANIFEST)):
+                try:
+                    self.projects[base] = Locks(base, self.std, self.drift if self.loose else None)
+                except Refused as problem:
+                    self.projects[base] = problem
+        found = self.projects[base]
+        if isinstance(found, Refused):
+            raise Problem(found.code, str(found), File(found.file, found.data), found.start, found.end)
+        return found if found and found.packages else None
+
+    def places(self, path):
+        """Where the imports of a file in a locked package start, for each project below the root that locks it."""
+        locks, broken = self.every()
+        found = [Place(one, package) for one in locks if (package := one.holding(path))]
+        if broken and not found and below(path, self.root) is None:
+            raise broken
+        return found
+
+    def every(self):
+        """The locks of each project below the root, and the first problem with one."""
+        found, broken = [], None
+        if self.folders is None:
+            self.folders = manifests(self.root)
+        for base in self.folders:
+            try:
+                found.append(self.locks(base))
+            except Problem as problem:
+                broken = broken or problem
+        return list(filter(None, found)), broken
+
+    def beside(self):
+        """The sources of locked packages that aren't below the root, by path."""
+        return {path: source for locks in self.every()[0] for path, source in locks.files().items()
+                if os.path.basename(path) != MANIFEST and below(path, self.root) is None}
+
+    def drift(self, problem):
+        """Accept packages that differ from their locks, and nothing else."""
+        if problem.code != "package_digest":
+            raise problem
+
+    def package(self, parts, base):
+        """The locked package that an import leads to, or None."""
+        locks = self.locks(base) if len(parts) > 1 and parts[0] != "std" else None
+        return locks.packages.get(parts[0]) if locks else None
+
+    def onward(self, parts, base):
+        """Where the imports of an imported file start."""
+        package = self.package(parts, base)
+        return Place(self.locks(base), package) if package else base
+
+    def locked(self):
+        """The manifests and the sources of all locked packages that the loaded files can reach, by path."""
+        return {path: data for base in {module.base for module in self.modules.values()} if (locks := self.locks(base)) for path, data in locks.files().items()}
+
+    def holder(self, path):
+        """The package that a file belongs to and the manifest that locks it, or None. This looks in every project below the root. A broken
+        lock still counts."""
+        for base in manifests(self.root):
+            locks = Locks(base, report=lambda problem: None)
+            if package := locks.holding(path):
+                return package, locks.file
+        return None
+
     def target(self, parts, base):
         """The file that an import names, as written and without links."""
-        library = len(parts) > 1 and parts[0] == "std"
-        spelled = (os.path.join(self.std, *parts[1:]) if library else os.path.join(base or self.std, *parts)) + ".slop"
+        library, package = len(parts) > 1 and parts[0] == "std", self.package(parts, base)
+        folder = self.std if library else package.folder if package else base or self.std
+        spelled = os.path.join(folder, *parts[1 if library or package else 0:]) + ".slop"
         return spelled, os.path.realpath(spelled)
 
     def links(self, module, base):
@@ -225,12 +315,19 @@ class Program:
         for node in module.root.kids:
             if node.kind == "use":
                 parts = [part.text for part in node.kids[0].kids]
+                package, owner = self.package(parts, base), base.package if isinstance(base, Place) else None
+                if package and parts[0] not in self.locks(base).visible(owner):
+                    folder = owner.folder if owner and owner.rows else self.locks(base).root
+                    self.miss("package_undeclared", f"{parts[0]} is not declared in {os.path.join(folder, MANIFEST)}", module, node.kids[0])
                 spelled, target = self.target(parts, base)
                 if not os.path.isfile(target) and target not in self.overlay:
-                    option = "--std-root" if parts[0] == "std" else "--root"
-                    self.miss("module_not_found", f"cannot find {'.'.join(parts)}. Check {option}", module, node.kids[0])
-                if base and not self.standard(target) and below(target, base) is None:
-                    self.miss("module_outside_root", f"{'.'.join(parts)} is a link to a file outside {base}", module, node.kids[0])
+                    advice = f"It isn't in {package.folder}" if package else f"Check {'--std-root' if parts[0] == 'std' else '--root'}"
+                    self.miss("module_not_found", f"cannot find {'.'.join(parts)}. {advice}", module, node.kids[0])
+                folder = package.folder if package else base
+                if base and not self.standard(target) and below(target, folder) is None:
+                    self.miss("module_outside_root", f"{'.'.join(parts)} is a link to a file outside {folder}", module, node.kids[0])
+                if base and not package and not owner and (locks := self.locks(base)) and (package := locks.holding(target)):
+                    self.miss("package_alias", f"{'.'.join(parts)} is in the package {package.name}. Import it by that name", module, node.kids[0])
                 uses.append((node, spelled, target))
         return uses
 
@@ -242,12 +339,12 @@ class Program:
 
     def load(self, path, base):
         """Read a file and everything it imports. Keep nothing if any of it fails."""
-        first, waiting, found, seen = path, [path], {}, set()
+        first, waiting, found, seen = path, [(path, base)], {}, set()
         try:
             while waiting:
-                path = waiting.pop()
+                path, base = waiting.pop()
                 known = self.modules.get(path) or found.get(path)
-                if path in seen or known and (known.standard or known.base == base):
+                if path in seen or known and (known.standard or known.base == base and getattr(known.base, "locks", None) is getattr(base, "locks", None)):
                     continue
                 seen.add(path)
                 if known:
@@ -259,7 +356,7 @@ class Program:
                             raise Problem("unsupported", f"this means {self.label(target)} in one program and "
                                           f"{self.label(other)} in another{advice}", known, node.kids[0].start, node.kids[0].end)
                 else:
-                    label = self.label(path)
+                    label = self.label(path) if not isinstance(base, Place) or self.standard(path) else f"{base.package.name}/{os.path.relpath(path, base)}"
                     if label.startswith(".." + os.sep):
                         raise Problem("module_outside_root", f"{path} is outside {self.root}. Choose a --root that contains it")
                     try:
@@ -270,7 +367,7 @@ class Program:
                     known.uses = uses = self.links(known, base)
                     found[path] = known
                 known.spelled.update((spelled, target) for _, spelled, target in uses)
-                waiting += [target for _, _, target in reversed(uses)]
+                waiting += [(target, self.onward([part.text for part in node.kids[0].kids], base)) for node, _, target in reversed(uses)]
             every = {**self.modules, **found}
             for module in found.values():
                 for use, _, target in module.uses:
@@ -312,6 +409,11 @@ class Program:
             self.modules = first[1]
             return first[0]
         self.modules = before
+        if below(path, self.root) is not None:
+            for base in self.places(path):
+                # Only the project declares the packages that this one imports.
+                with contextlib.suppress(Problem):
+                    return self.load(path, base)
         # The base that got furthest is the likeliest one.
         raise max(problems, key=lambda problem: problem.read)
 
@@ -410,6 +512,8 @@ class Program:
                 found = module.table[label.index]
                 if isinstance(found, Binding) and found.kind == "variant":
                     return found.owner, (None,) * len(found.owner.formals)
+                if isinstance(found, Binding) and found.kind == "record":
+                    return found, (None,) * len(found.formals)
                 if found in ("Ok", "Err"):
                     # Without a name for its value, an arm stands for an empty one.
                     empty = {other.kids[0].text for other in node.kids[1:] if len(other.kids) == 2}
@@ -496,6 +600,20 @@ def sources(root, inside=(), links=None):
                         yield path, error
             waiting += reversed(inner)
     yield from closed
+
+
+def manifests(root):
+    """The folders with a slop.packages below a root, in order. Skip hidden folders and links to others."""
+    found, waiting = [], [root]
+    while waiting:
+        folder = waiting.pop()
+        with contextlib.suppress(OSError), os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name == MANIFEST:
+                    found.append(folder)
+                elif not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                    waiting.append(entry.path)
+    return sorted(found)
 
 
 def is_folder(entry):
@@ -961,7 +1079,7 @@ class Scope:
 
     def arm(self, node, subject, frames, logic):
         labels = node.kids[0].kids if node.kids[0].kind == "alternatives" else node.kids[:1]
-        payload = None
+        payload, fields = None, ()
         for leaf in labels:
             found = self.module.values.get(leaf.text)
             if subject and subject[0] == "Result" and leaf.text in ("Ok", "Err"):
@@ -972,9 +1090,16 @@ class Scope:
             if found and found.kind == "variant" and (leaf.text not in ("Ok", "Err") or subject and not is_formal(subject)):
                 known = subject[1] if subject and subject[0] is found.owner else ()
                 payload = fill(found.type, dict(zip(found.owner.formals, known)))
+            elif found and found.kind == "record":
+                # The names stand for the fields, in order.
+                known = subject[1] if subject and subject[0] is found else ()
+                fields = [fill(field.type, dict(zip(found.formals, known))) for field in found.members]
         inner = [*frames, {}]
-        for leaf in node.kids[1:-1]:
-            self.new("payload", leaf, inner, payload)
+        for index, leaf in enumerate(node.kids[1:-1]):
+            if leaf.text == "_":
+                self.note(leaf, SKIPPED)
+                continue
+            self.new("payload", leaf, inner, fields[index] if index < len(fields) else payload)
             case = self.module.values.get(leaf.text)
             if case and case.kind == "variant":
                 clash(self.module, leaf, case)

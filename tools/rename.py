@@ -215,12 +215,12 @@ def spelling(*names):
     return re.compile("|".join(rf"{name}(?<![A-Za-z0-9_]{name})(?![A-Za-z0-9_])" for name in names).encode())
 
 
-def mentions(root, target, inside):
-    """Tell for each file under the root whether it could refer to the target. Every reference spells its name, but a file
+def mentions(program, target, inside):
+    """Tell for each file under the root, and in the packages that it locks, whether it could refer to the target. Every reference spells its name, but a file
     that imports a union can clash with a variant that it never uses. Also list whole programs, and what cannot be read."""
     word = spelling(target.name, *[target.owner.name] if target.kind == "variant" else ())
     found, mains, closed = {}, set(), []
-    for path, source in sources(root, inside):
+    for path, source in (*sources(program.root, inside), *program.beside().items()):
         if isinstance(source, OSError):
             closed.append({"file": path, "message": source.strerror})
             continue
@@ -240,7 +240,7 @@ def search(program, module, target, strict=True):
     name means, the files left out and the files that contain the name. If a file that refers to it doesn't work, stop,
     or else leave it out."""
     key, name, field, failed = target.key, target.name, target.kind == "field", {}
-    files, mains, skipped = mentions(program.root, target, (module.path, key[0]))
+    files, mains, skipped = mentions(program, target, (module.path, key[0]))
     names, hubs, readers = {target.owner.name if target.kind == "variant" else name}, {key[0]}, set()
 
     def add(paths):
@@ -362,7 +362,7 @@ def check_imports(modules):
 def compare(program, target, new, edits):
     """Resolve the edited modules and all their callers again. Every name has to keep its meaning."""
     after = Program(program.compiler, program.root, program.std, rewrite(program, edits, new), program.trees)
-    after.words = program.words
+    after.words, after.projects = program.words, program.projects
     # A module outside the edit's import graph has exactly the same dependencies and bindings.
     # Reuse it as a whole, so that imports in the two versions can point to the same declaration.
     affected = program.dependents(edits)
@@ -417,13 +417,19 @@ class Checker:
 
     def __init__(self, program, folder):
         self.program, self.folder, self.count = program, folder, 0
-        self.modules = {path: module for path, module in program.modules.items() if not module.standard}
+        self.modules = {path: module for path, module in program.modules.items() if not module.standard and not module.locked}
+        self.locked = program.locked()
         self.labels = {os.fsencode(module.label).decode(errors="replace"): module for module in self.modules.values()}
 
     def version(self, edits, text):
         """Write a copy of the program, and remember how to translate its positions."""
         self.count += 1
-        folder, changed = os.path.join(self.folder, str(self.count)), rewrite(self.program, edits, text)
+        # A package can be next to the root, so the copy needs a folder around it.
+        folder, changed = os.path.join(self.folder, str(self.count), os.path.basename(self.program.root) or "root"), rewrite(self.program, edits, text)
+        for path, source in self.locked.items():
+            copy = os.path.normpath(os.path.join(folder, os.path.relpath(path, self.program.root)))
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            Path(copy).write_bytes(source)
         for path, module in self.modules.items():
             copy = os.path.join(folder, module.label)
             os.makedirs(os.path.dirname(copy), exist_ok=True)
@@ -593,6 +599,8 @@ def revision(program, target, new, skipped, known):
     for path in sorted({*program.modules, *known}):
         item = program.modules.get(path)
         parts += [path, item.base or "" if item else "", item.source if item else Path(path).read_bytes()]
+    for path, source in sorted(program.locked().items()):
+        parts += [path, source]
     for part in parts:
         part = part if isinstance(part, bytes) else os.fsencode(part)
         digest.update(b"%d:" % len(part) + part)
@@ -660,12 +668,14 @@ def write(program, target, changed, known, inside):
                 except OSError as error:
                     raise Problem("not_editable", f"cannot write a file beside {shown(path)}: {error.strerror}") from None
             # This reads every file of the project, so it comes first.
-            if known is not None and {path for path, found in mentions(program.root, target, inside)[0].items() if found} != known:
+            if known is not None and {path for path, found in mentions(program, target, inside)[0].items() if found} != known:
                 raise Problem("stale_context", f"another file under {shown(program.root)} started or stopped using {target.name}")
             check_imports(program.modules.values())
             for path, module in program.modules.items():
                 if Path(path).read_bytes() != module.source:
                     raise Problem("stale_context", f"{shown(path)} changed during the rename")
+            if any(Path(path).read_bytes() != source for path, source in program.locked().items()):
+                raise Problem("stale_context", "a locked package changed during the rename")
             # If someone has asked to stop by now, do. The signal arrives when held() ends.
             stopped = any(signal.getsignal(number) != signal.SIG_IGN for number in SIGNALS & signal.sigpending())
             if not stopped:
@@ -715,7 +725,7 @@ def start(args):
     file = os.path.realpath(args.file)
     root = os.path.realpath(args.root) if args.root is not None else names.CONFINED or repository(file)
     std = os.path.realpath(args.std_root or Path(chosen).parents[1] / "std")
-    return Program(chosen, root, std, trees=getattr(args, "trees", None), chosen=args.root is not None), file
+    return Program(chosen, root, std, trees=getattr(args, "trees", None), chosen=args.root is not None, loose=getattr(args, "loose", False)), file
 
 
 def load(args, reference=None):
@@ -760,6 +770,11 @@ def rename(args, folder):
                 refuse("unsupported", "tools/names.py does not know this syntax yet", item, leaf)
             if meaning is target:
                 edits.setdefault(path, []).append(leaf)
+    for path in edits:
+        if found := program.holder(path):
+            package, manifest = found
+            raise Problem("not_editable", f"{shown(path)} is in the package {package.name}, and a rename would break its lock in {shown(manifest)}. "
+                          "Change the package yourself, then run slop pkg lock")
     compare(program, target, args.new, edits)
     verify(program, module, target, args.new, edits, hubs, folder)
     order = sorted(edits, key=lambda path: (path != module.path, path))

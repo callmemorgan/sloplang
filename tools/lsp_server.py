@@ -8,6 +8,7 @@ from copy import copy
 import ctypes
 import difflib
 import gc
+from hashlib import sha256
 import json
 import os
 import queue
@@ -31,7 +32,8 @@ from focus_names import large
 import mcp_server
 from mcp_server import LONGEST, SURROGATE, TOP, Project, Refused, Tools, arriving
 import names
-from names import Binding, Problem, below, hidden
+from names import Binding, Place, Problem, below, hidden
+import pkg
 import receipt
 import refs
 from rename import choose, joined, load, permit, repository, spelling
@@ -326,7 +328,9 @@ class View(Project):
     def __init__(self, root, std_root, folder):
         self.disk, self.info = Project(root, std_root), None
         self.reader = Tools(self.disk)
-        os.makedirs(folder)
+        # A locked package can be next to the project, so the copy is in a folder of its own.
+        self.outer = folder
+        os.makedirs(folder := os.path.join(folder, os.path.basename(self.disk.root) or "root"))
         super().__init__(folder, self.disk.std)
         inside = os.path.relpath(self.disk.std, self.disk.root)
         self.inside = None if inside.split(os.sep)[0] == ".." else inside
@@ -346,12 +350,36 @@ class View(Project):
         os.environ["SLOP_CONFINED"] = names.CONFINED = self.root
 
     def copied(self, path):
-        """Where a file of the project is in the copy."""
-        root = self.disk.root.rstrip(os.sep) + os.sep
-        return os.path.join(self.root, path[len(root):]) if path.startswith(root) else path
+        """Where a file of the project, or of a package next to it, is in the copy."""
+        near = path in self.disk.beside or path in self.disk.manifests
+        return self.at(os.path.relpath(path, self.disk.root)) if near or below(path, self.disk.root) is not None else path
+
+    def at(self, path):
+        """The full path of something in the copy. A package next to the project starts with `..`."""
+        return os.path.normpath(os.path.join(self.root, path))
 
     def real(self, path):
-        return os.path.join(self.disk.root, path[len(self.root) + 1:]) if path.startswith(self.root + os.sep) else path
+        return os.path.normpath(os.path.join(self.disk.root, os.path.relpath(path, self.root))) if below(path, self.outer) is not None else path
+
+    def program(self):
+        return names.Program(self.compiler, self.root, self.std, trees=self.trees, loose=True)
+
+    def reach(self, here):
+        """Where the imports of a file can start, the locks that count there, and the packages that it can import, by name."""
+        program = self.program()
+        bases = program.bases(here)
+        for base in bases:
+            if locks := program.locks(base):
+                own = locks.holding(here)
+                return bases, locks, {name: package for name, package in locks.packages.items() if name in locks.visible(own) and package is not own}
+        return bases, None, {}
+
+    def modules(self, here):
+        """What a file can import, apart from the library: the parts of its name, and its source."""
+        bases, locks, packages = self.reach(here)
+        found = [(parts, source) for path, source in self.now[False].items() if path != here and not (locks and (held := locks.holding(path)) and held is not locks.holding(here))
+                 for base in bases if (parts := importable(below(path, base)))]
+        return found + [([name, *parts], source) for name, package in packages.items() for path, source in package.sources.items() if (parts := importable(path))]
 
     def update(self, contents):
         """Bring the copy up to date with the disk and the open files."""
@@ -397,10 +425,14 @@ class View(Project):
                 say(self.missing)
                 continue
             self.have[path] = kind, data
-        found = {os.path.join(self.root, path): data for path, (kind, data) in self.have.items() if kind == "file"}
-        self.now = {False: found, True: self.disk.now[True] if self.inside is None else {path: data for path, data in found.items() if path.startswith(self.std + os.sep)}}
+        found = {self.at(path): data for path, (kind, data) in self.have.items() if kind == "file" and path.endswith(".slop") and not path.startswith(".." + os.sep)}
+        library = found if self.inside is not None else self.disk.now[True]
+        self.now = {False: found, True: {path: data for path, data in library.items() if below(path, self.std) is not None}}
+        self.locks(sha256())
+        # The copy leaves out packages next to the project if a lock on the disk is broken. Then the disk knows why.
+        self.unlocked = {path: self.disk.unlocked.get(self.real(path), why) for path, why in self.unlocked.items()}
         self.closed = {self.root if path == self.disk.root else self.copied(path): why for path, why in self.disk.closed.items() if path not in contents}
-        self.links = [(os.path.join(self.root, path), os.fsdecode(data)) for path, (kind, data) in self.have.items() if kind == "link"]
+        self.links = [(self.at(path), os.fsdecode(data)) for path, (kind, data) in self.have.items() if kind == "link"]
         self.good = {path: source for path, source in self.good.items() if path in contents or path in self.older}
         self.forget()
         # After a mistake, the next question tries again.
@@ -514,7 +546,7 @@ class View(Project):
     def load(self, path):
         """The names in a file, with everything that it imports."""
         if path not in self.programs:
-            self.programs[path] = load(SimpleNamespace(file=path, root=None, std_root=self.std, trees=self.trees))
+            self.programs[path] = load(SimpleNamespace(file=path, root=None, std_root=self.std, trees=self.trees, loose=True))
         return self.programs[path]
 
 
@@ -649,21 +681,26 @@ def import_edits(source, mod_path, symbol, unit, lines=None):
     return [{"range": lines.range(at, at, unit), "newText": line_text}]
 
 
-def module_path_for(view, file_path, bases):
+def importable(path):
+    """The parts of an import that leads to a path, or None if there can't be one."""
+    if not path or not path.endswith(".slop") or hidden(path):
+        return None
+    parts = path[:-5].split(os.sep)
+    return parts if all(re.fullmatch(r"[A-Za-z_]\w*", part) for part in parts) else None
+
+
+def module_path_for(view, file_path, reach):
     """Dotted import path for a file in `view`, or None if it cannot be imported."""
-    if below(file_path, view.std) is not None:
-        rel = below(file_path, view.std)
-        if rel == "core.slop" or not rel.endswith(".slop") or hidden(rel):
-            return None
-        parts = rel[:-5].split(os.sep)
-        return "std." + ".".join(parts) if all(re.fullmatch(r"[A-Za-z_]\w*", part) for part in parts) else None
-    for base in bases:
-        rel = below(file_path, base)
-        if rel is not None and rel.endswith(".slop") and not hidden(rel):
-            parts = rel[:-5].split(os.sep)
-            if all(re.fullmatch(r"[A-Za-z_]\w*", part) for part in parts):
-                return ".".join(parts)
-    return None
+    bases, locks, packages = reach
+    if (rest := below(file_path, view.std)) is not None:
+        parts = importable(rest) if rest != "core.slop" else None
+        return parts and ".".join(["std", *parts])
+    held = locks and locks.holding(file_path)
+    if held and held.folder not in bases:
+        # Its own name leads there, and no other path.
+        parts = importable(os.path.relpath(file_path, held.folder)) if held.name in packages else None
+        return parts and ".".join([held.name, *parts])
+    return next((".".join(parts) for base in bases if (parts := importable(below(file_path, base)))), None)
 
 
 def scope_bindings(module, at):
@@ -1010,7 +1047,7 @@ class Server(mcp_server.Server):
         if self.client["watch"]:
             self.sent += 1
             self.send({"jsonrpc": "2.0", "id": f"slop-{self.sent}", "method": "client/registerCapability", "params": {"registrations": [
-                {"id": "slop-files", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.slop"}]}}]}})
+                {"id": "slop-files", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.slop"}, {"globPattern": f"**/{pkg.MANIFEST}"}]}}]}})
 
     # Files and folders
 
@@ -1108,8 +1145,8 @@ class Server(mcp_server.Server):
             # The compiler or the folder can still come.
             say(problem)
             return None
-        # From a use of the library, an editor goes to its files.
-        return next((view for view in self.views.values() if path and path.endswith(".slop") and below(path, view.disk.std)), None)
+        # From a use of the library or of a package next to the project, an editor goes to its files.
+        return next((view for view in self.views.values() if path and path.endswith(".slop") and (below(path, view.disk.std) or path in view.disk.beside)), None)
 
     def loose(self):
         """A copy of nothing, to look at a file on its own."""
@@ -1301,7 +1338,7 @@ class Server(mcp_server.Server):
             return f"this is a bug in slop lsp: {type(problem).__name__}"
         message = " ".join(str(problem).split("\n  ")[0].split())
         if problem.module and problem.start is not None:
-            view = next((view for view in self.views.values() if problem.module.path.startswith(view.root + os.sep)), None)
+            view = next((view for view in self.views.values() if below(problem.module.path, view.outer)), None)
             if view:
                 place = Lines(problem.module.source).place(problem.start, self.unit)
                 message = f"{view.label(problem.module.path)}:{place['line'] + 1}:{place['character'] + 1}: {message}"
@@ -1497,7 +1534,7 @@ class Server(mcp_server.Server):
             return None
         view, _, module, leaf, item, _ = found
         line, column = module.position(leaf.start)
-        result = refs.refs(SimpleNamespace(place=f"{module.path}:{line}:{column}", symbol=None, callers=False, root=None, std_root=view.std, json=True, trees=view.trees))
+        result = refs.refs(SimpleNamespace(place=f"{module.path}:{line}:{column}", symbol=None, callers=False, root=None, std_root=view.std, json=True, trees=view.trees, loose=True))
         rows, known = [(row["file"], row["start"], row["end"]) for row in result["references"]], {}
         if asked(params, "context", "includeDeclaration") is not False:
             rows.insert(0, (item.module.path, item.leaf.start, item.leaf.end))
@@ -1677,11 +1714,11 @@ class Server(mcp_server.Server):
                 if parts[1:] != ["core"] and cand in view.now[True]:
                     target = cand
             else:
-                for base in view.program().bases(here):
-                    cand = os.path.join(base, *parts) + ".slop"
-                    if cand in view.now[False]:
-                        target = cand
-                        break
+                bases, _, packages = view.reach(here)
+                if len(parts) > 1 and parts[0] in packages:
+                    target = os.path.join(packages[parts[0]].folder, *parts[1:]) + ".slop"
+                else:
+                    target = next((cand for base in bases if (cand := os.path.join(base, *parts) + ".slop") in view.now[False]), None)
             if not target:
                 return []
             target_source = view.source(target)
@@ -1706,25 +1743,17 @@ class Server(mcp_server.Server):
         if not dir_parts:
             if "std".startswith(seg_prefix):
                 found["std"] = "standard library"
-            bases = view.program().bases(here)
-            for file_path, src in view.now[False].items():
-                if file_path == here:
+            packages = view.reach(here)[2]
+            for segs, src in view.modules(here):
+                first = segs[0]
+                if not first.startswith(seg_prefix):
                     continue
-                for base in bases:
-                    rel = below(file_path, base)
-                    if rel is None or not rel.endswith(".slop") or hidden(rel):
-                        continue
-                    segs = rel[:-5].split(os.sep)
-                    if not all(re.fullmatch(r"[A-Za-z_]\w*", s) for s in segs):
-                        continue
-                    first = segs[0]
-                    if not first.startswith(seg_prefix):
-                        continue
-                    if len(segs) == 1:
-                        if not names.MAIN.search(src):
-                            found.setdefault(first, "module")
-                    else:
-                        found[first] = "module folder"
+                if first in packages:
+                    found[first] = "locked package"
+                elif len(segs) > 1:
+                    found[first] = "module folder"
+                elif not names.MAIN.search(src):
+                    found.setdefault(first, "module")
         elif dir_parts[0] == "std":
             sub = dir_parts[1:]
             for file_path in view.now[True]:
@@ -1737,29 +1766,21 @@ class Server(mcp_server.Server):
                     if nxt.startswith(seg_prefix) and re.fullmatch(r"[A-Za-z_]\w*", nxt):
                         found.setdefault(nxt, "standard library module" if len(segs) == len(sub) + 1 else "standard library folder")
         else:
-            bases = view.program().bases(here)
-            for file_path, src in view.now[False].items():
-                if file_path == here:
-                    continue
-                for base in bases:
-                    rel = below(file_path, base)
-                    if rel is None or not rel.endswith(".slop") or hidden(rel):
+            for segs, src in view.modules(here):
+                if len(segs) > len(dir_parts) and segs[:len(dir_parts)] == dir_parts:
+                    nxt = segs[len(dir_parts)]
+                    if not nxt.startswith(seg_prefix):
                         continue
-                    segs = rel[:-5].split(os.sep)
-                    if len(segs) > len(dir_parts) and segs[:len(dir_parts)] == dir_parts:
-                        nxt = segs[len(dir_parts)]
-                        if nxt.startswith(seg_prefix) and re.fullmatch(r"[A-Za-z_]\w*", nxt):
-                            if len(segs) == len(dir_parts) + 1:
-                                if not names.MAIN.search(src):
-                                    found.setdefault(nxt, "module")
-                            else:
-                                found[nxt] = "module folder"
+                    if len(segs) > len(dir_parts) + 1:
+                        found[nxt] = "module folder"
+                    elif not names.MAIN.search(src):
+                        found.setdefault(nxt, "module")
         return [{"label": name, "kind": COMPLETIONS["module"], "detail": detail, "sortText": f"{idx:04}",
                  "textEdit": {"range": replace_range, "newText": name}} for idx, (name, detail) in enumerate(sorted(found.items())[:FITS])]
 
     def load_overlay(self, view, here, patched):
         """Resolve names for an in-memory patched source of `here` without touching disk."""
-        program = names.Program(view.compiler, view.root, view.std, overlay={here: patched}, trees=view.trees)
+        program = names.Program(view.compiler, view.root, view.std, overlay={here: patched}, trees=view.trees, loose=True)
         module = program.find(here)
         program.resolve()
         return program, module
@@ -2089,7 +2110,7 @@ class Server(mcp_server.Server):
                 in_scope_names.add(lit)
         # Group 3: Unimported `pub` symbols from project modules and `std/*` with automatic `use` insertion.
         prefix_bytes = prefix.encode()
-        bases = view.program().bases(here)
+        reach = view.reach(here)
         candidates = []
         for library in (False, True):
             for file_path, src in sorted(view.now[library].items()):
@@ -2097,9 +2118,9 @@ class Server(mcp_server.Server):
                     continue
                 if prefix_bytes not in src:
                     continue
-                if not library and names.MAIN.search(src):
+                if below(file_path, view.std) is None and names.MAIN.search(src):
                     continue
-                mod_path = module_path_for(view, file_path, bases)
+                mod_path = module_path_for(view, file_path, reach)
                 if not mod_path:
                     continue
                 rows = view.declarations(file_path, src)
@@ -2293,7 +2314,7 @@ class Server(mcp_server.Server):
 
     def find_import_candidates(self, view, here, symbol):
         """Find `(mod_path, import_symbol)` pairs in project modules and `std/*` that export `symbol`."""
-        bases = view.program().bases(here)
+        reach = view.reach(here)
         word_bytes = symbol.encode()
         found = []
         for library in (False, True):
@@ -2302,9 +2323,9 @@ class Server(mcp_server.Server):
                     continue
                 if word_bytes not in src:
                     continue
-                if not library and names.MAIN.search(src):
+                if below(file_path, view.std) is None and names.MAIN.search(src):
                     continue
-                mod_path = module_path_for(view, file_path, bases)
+                mod_path = module_path_for(view, file_path, reach)
                 if not mod_path:
                     continue
                 rows = view.declarations(file_path, src)
@@ -2421,7 +2442,12 @@ class Server(mcp_server.Server):
             self.clear(documents, saved)
             for document in documents.values():
                 try:
-                    if len(document.source) > names.LARGEST:
+                    if document.path and os.path.basename(document.path) == pkg.MANIFEST:
+                        # It isn't Slop. What's wrong with it comes from the programs that need it.
+                        found.setdefault(document.uri, [])
+                        if (root := self.home(document.path)) and os.path.isdir(root):
+                            views[self.copy(root)] = None
+                    elif len(document.source) > names.LARGEST:
                         found[document.uri] = [self.note(document.source, f"Slop doesn't check files over {names.LARGEST >> 20} MiB.")]
                     elif (view := self.project(document.path)) and not (why := limited(view, document.path)):
                         views[view] = None
@@ -2481,7 +2507,7 @@ class Server(mcp_server.Server):
             for root in self.views.keys() - homes.values():
                 view = self.views.pop(root)
                 self.tasks.pop(view, None)
-                shutil.rmtree(view.root, ignore_errors=True)
+                shutil.rmtree(view.outer, ignore_errors=True)
         if self.blank:
             self.blank.good = {uri: source for uri, source in self.blank.good.items() if uri in documents}
         for path, proof in [*self.proofs.items()]:
@@ -2606,7 +2632,7 @@ class Server(mcp_server.Server):
         self.readable(view, documents, contents)
         edited, inside = ({below(path, root) for path in files if not limited(view, path)} for files in (contents, self.own(view, contents)))
         # The copy doesn't have the text of these.
-        others = {below(one.path, root) for one in documents.values() if one.path and one.path not in contents}
+        others = {below(one.path, root) for one in documents.values() if one.path and one.path not in contents and os.path.basename(one.path) != pkg.MANIFEST}
         # As if the open files were new, so that everything that uses them is worth checking. In a project inside of this one, imports start somewhere else.
         work = tools.changing()
         try:
@@ -2615,7 +2641,7 @@ class Server(mcp_server.Server):
             # Both copies point back at the comparison. Don't keep every edited tree until the editor falls quiet.
             work.old = work.new = None
         for row in problems:
-            file = os.path.join(view.root, row["file"])
+            file = view.at(row["file"])
             if below(file, view.root) is None or row["file"] in others:
                 # The library is right, so what's wrong is how this program uses it. And the editor has another text for a file that's too big.
                 if row["program"] not in others:
@@ -2639,7 +2665,7 @@ class Server(mcp_server.Server):
                     del self.diagnostics[uri]
         self.elsewhere(view, problems)
         wrong, unused = {row["file"] for row in problems}, {}
-        unread = [source for path, (kind, source) in now.items() if kind == "file" and isinstance(view.declarations(os.path.join(view.root, path), source), str)]
+        unread = [source for path, (kind, source) in now.items() if kind == "file" and path.endswith(".slop") and isinstance(view.declarations(os.path.join(view.root, path), source), str)]
         for row in unchecked:
             if row["file"] in inside and "unused" in row:
                 # A file with a syntax error can still use it.
@@ -2684,13 +2710,17 @@ class Server(mcp_server.Server):
         for path, source in self.own(view, contents).items():
             if saved.get(path) != source or limited(view, path):
                 continue
-            started, copy, folder = time.monotonic(), view.copied(path), os.path.join(self.folder, "proof")
+            started, copy, folder = time.monotonic(), view.copied(path), os.path.join(self.folder, "proof", os.path.basename(view.root))
             here = moved(copy, view.root, folder)
             try:
                 view.update(contents)
                 view.whole()
                 tools = self.ready(view)
                 program, module = view.load(copy)
+                if isinstance(module.base, Place):
+                    # Only the project knows what this package can import, so the proof of a program that uses it has to do.
+                    del saved[path]
+                    continue
                 if not any(PROMISES.search(one.source) for one in program.modules.values() if one.path == copy or one.path not in view.now[True]):
                     del saved[path]
                     continue
@@ -2718,7 +2748,7 @@ class Server(mcp_server.Server):
                     failed[path] = str(error)
                 continue
             finally:
-                shutil.rmtree(folder, ignore_errors=True)
+                shutil.rmtree(os.path.dirname(folder), ignore_errors=True)
             wrong, left, reached = [], {}, set()
             for row in result["functions"]:
                 file, proof = moved(row["file"], folder, view.root), row["proof"]

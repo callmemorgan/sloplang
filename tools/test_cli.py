@@ -25,6 +25,7 @@ COMMAND_FLAGS = {
     "certify": ("--root", "--std-root"),
     "lib": ("--root", "--std-root"),
     "lsp": ("--stdio",),
+    "pkg": ("digest", "lock", "check", "--root", "--manifest"),
 }
 
 

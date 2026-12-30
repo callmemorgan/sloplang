@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from names import Problem, Program  # noqa: E402
 import rename  # noqa: E402
+from tools.test_pkg import FILES, project  # noqa: E402
 
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
 
@@ -73,6 +74,48 @@ class RenameTests(unittest.TestCase):
         for path, text in ({"main.slop": files} if isinstance(files, str) else files).items():
             self.assertEqual((self.work / path).read_text(), plain(text), path)
         return caught.exception
+
+    def test_locked_packages_never_change(self):
+        """A project can rename its own names. Those of a package would break a lock, wherever in the repository that is."""
+        project(self.work)
+        before = {path: path.read_bytes() for path in self.work.rglob("*") if path.is_file()}
+        main = "use math.calc.{answer,wrapped}\nfn @mine()->usize = wrapped(answer()).n\nfn main()->Unit = print_num(@mine())\n"
+        for root in (None, str(self.work / "proj")):
+            self.check({"proj/main.slop": main}, "ours", root=root)
+        for name, new in (("answer", "reply"), ("wrapped", "bits_of")):
+            self.assertIn("package math", str(self.refuse({"proj/main.slop": main.replace("@", "")}, new, "not_editable", "slop pkg lock", name)))
+        for file, name in (("pkg/calc.slop", "origin"), ("pkg/local.slop", "twice"), ("util/bits.slop", "Bits")):
+            self.refuse({file: FILES[file]}, "other", "not_editable", "/slop.packages", name)
+        # A copy inside of the project is locked too, also if nothing there uses the name.
+        (self.work / "pkg").rename(self.work / "proj/vendor")
+        (self.work / "util").rename(self.work / "proj/util_1")
+        nested = self.work / "proj/vendor/slop.packages"
+        nested.write_text(nested.read_text().replace("../util", "../util_1"))
+        lock = self.work / "proj/slop.packages"
+        lock.write_text(lock.read_text().replace("../pkg", "vendor"))
+        self.check({"proj/main.slop": main}, "ours")
+        self.refuse({"proj/vendor/calc.slop": FILES["pkg/calc.slop"]}, "other", "not_editable", "package math", "origin")
+        # Without a lock it's an ordinary file.
+        lock.unlink()
+        (self.work / "proj/main.slop").unlink()
+        self.rename({"proj/vendor/local.slop": FILES["pkg/local.slop"]}, "double", "twice")
+        self.assertIn("double", (self.work / "proj/vendor/calc.slop").read_text())
+        self.assertEqual(before[self.work / "util/bits.slop"], (self.work / "proj/util_1/bits.slop").read_bytes())
+
+    def test_a_package_that_changes_during_a_rename(self):
+        project(self.work)
+        main = "use math.calc.{answer}\nfn mine()->usize = answer()\nfn main()->Unit = print_num(mine())\n"
+        preview = self.rename({"proj/main.slop": main}, "ours", "mine", preview=True)
+        lock = self.work / "proj/slop.packages"
+        lock.write_text(lock.read_text() + "# note\n")
+        self.refuse({"proj/main.slop": main}, "ours", "stale_context", "", "mine", against=preview["revision"])
+        verify = rename.verify
+
+        def changed(*args):
+            verify(*args)
+            lock.write_text("")
+        with patch("rename.verify", changed):
+            self.refuse({"proj/main.slop": main}, "ours", "stale_context", "locked package", "mine")
 
     def test_a_dependency_that_changes_during_a_rename(self):
         files = {"main.slop": "use mid.{get}\nfn @foo()->usize = get()\nfn main()->Unit = print_num(@foo())\n",

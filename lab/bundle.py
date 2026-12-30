@@ -26,6 +26,7 @@ MAX_SIZE = 12 * 1024 * 1024
 MAX_FILE = wasm_binary.MAX_SIZE + MAX_SIZE
 MAX_MODULES = 256
 MAX_PACKAGE_FILES = 4096
+MANIFEST = "slop.packages"
 MAX_NAME = 200
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 # Some systems open a device for these file names, whatever their extension.
@@ -126,17 +127,43 @@ def binary(encoded):
     return data
 
 
-def package_digest(files):
-    """Hash a locked package tree the way the compiler frames it."""
+def package_digest(files, rows=()):
+    """Hash a locked package tree the way the compiler frames it. The rows are those of its own manifest."""
     result = sha256()
+
+    def frame(*values):
+        for value in values:
+            result.update(b"%d:" % len(value) + value)
     ordered = sorted(files, key=lambda row: tuple(part.encode() for part in row[0].split("/")))
     for rel, source in ordered:
-        for value in (rel.encode(), source):
-            result.update(b"%d:" % len(value) + value)
+        frame(rel.encode(), source)
+    if rows:
+        frame(MANIFEST.encode())
+        for name, _directory, digest in sorted(rows):
+            frame(name.encode(), digest.encode())
     return result.hexdigest()
 
 
+def package_manifest(rows):
+    """A manifest for carried packages, which are next to each other. The compiler gives it the same digest as the original."""
+    return "".join(f"{name} ../{name} {digest}\n" for name, _directory, digest in sorted(rows)).encode()
+
+
+def carried_rows(name, source, packages):
+    """What a carried package locks. There is only one way to write that, and each lock is also one of the bundle's own."""
+    try:
+        rows = parse_manifest(source.decode("ascii"))
+    except UnicodeDecodeError:
+        rows = []
+    if (not rows or package_manifest(rows) != source or len({row[0] for row in rows}) != len(rows)
+            or any(packages.get(other) != digest for other, _, digest in rows)):
+        refuse(f"the carried manifest of package {name} differs from the locked packages", "bundle_packages")
+    return rows
+
+
 def valid_package_path(path):
+    if path == MANIFEST:
+        return True
     if type(path) is not str or not path or len(path) > MAX_NAME * 2 or not path.endswith(".slop"):
         return False
     if path.startswith("/") or "\\" in path or "\0" in path:
@@ -165,9 +192,11 @@ def check_packages(packages, package_files, modules):
         seen.add((package, path))
         by_package.setdefault(package, []).append(row)
     for name, digest in packages.items():
-        files = [(row.path, row.source) if isinstance(row, PackageFile)
-                 else (row["path"], row["source"].encode()) for row in by_package.get(name, ())]
-        if package_digest(files) != digest:
+        files = dict((row.path, row.source) if isinstance(row, PackageFile)
+                     else (row["path"], row["source"].encode()) for row in by_package.get(name, ()))
+        manifest = files.pop(MANIFEST, None)
+        rows = () if manifest is None else carried_rows(name, manifest, packages)
+        if package_digest(files.items(), rows) != digest:
             refuse(f"the carried files of package {name} differ from its lock digest", "package_digest")
     carried = {(row.package, row.path): row.source for row in package_files if isinstance(row, PackageFile)}
     if not carried:
@@ -516,38 +545,64 @@ def parse_manifest(text):
     return rows
 
 
-def package_dirs(root, packages):
-    """Locate each locked package from the project manifest, without following links."""
-    manifest = Path(root) / "slop.packages"
+def read_manifest(folder):
+    """The rows of the manifest in a folder, or None if there is none. A link can't stand in for it."""
+    manifest = Path(folder) / MANIFEST
+    if not manifest.is_symlink() and not manifest.exists():
+        return None
     if manifest.is_symlink() or not manifest.is_file():
         refuse("expected a regular slop.packages manifest for the locked packages", "bundle_packages")
     try:
         rows = parse_manifest(manifest.read_bytes().decode("utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         raise Failure("bundle_packages", "cannot read slop.packages", 2) from exc
-    declared = {name: (directory, digest) for name, directory, digest in rows}
-    if len(declared) != len(rows) or set(declared) != set(packages):
+    if len({row[0] for row in rows}) != len(rows):
         refuse("the locked packages differ from slop.packages", "bundle_packages")
-    result = {}
+    return rows
+
+
+def locate(root):
+    """Follow slop.packages from the project to its packages, and from each of those to the ones that it locks. The result has the directory
+    and the digest of each. The compiler has checked them, so this only has to find the same ones."""
+    rows = read_manifest(root)
+    if rows is None:
+        refuse("expected a regular slop.packages manifest for the locked packages", "bundle_packages")
+    found, waiting = {}, [(Path(root), rows)]
+    while waiting:
+        folder, rows = waiting.pop()
+        for name, directory, digest in rows:
+            sibling = directory.startswith("../")
+            body = directory[3:] if sibling else directory
+            parts = body.split("/")
+            if not body or any(part in ("", ".", "..") or "\\" in part for part in parts):
+                refuse(f"expected a relative directory for package {name} in slop.packages", "bundle_packages")
+            base = folder.parent if sibling else folder
+            target = base.joinpath(*parts)
+            if target.is_symlink() or not target.is_dir():
+                refuse(f"expected a package directory without symlinks for {name}", "bundle_packages")
+            row = target.resolve(), digest
+            if found.setdefault(name, row) != row:
+                refuse(f"two manifests disagree about package {name}", "bundle_packages")
+            if found[name] is row:
+                if len(found) > MAX_MODULES:
+                    refuse("too many locked packages", "bundle_limit")
+                waiting.append((row[0], read_manifest(row[0]) or ()))
+    return found
+
+
+def package_dirs(root, packages):
+    """Locate each locked package from the project manifest, without following links."""
+    found = locate(root)
+    if set(found) != set(packages):
+        refuse("the locked packages differ from slop.packages", "bundle_packages")
     for name, digest in packages.items():
-        directory, locked = declared[name]
-        if locked != digest:
+        if found[name][1] != digest:
             refuse(f"the lock for package {name} differs from slop.packages", "bundle_packages")
-        sibling = directory.startswith("../")
-        body = directory[3:] if sibling else directory
-        parts = body.split("/")
-        if not body or any(part in ("", ".", "..") or "\\" in part for part in parts):
-            refuse(f"expected a relative directory for package {name} in slop.packages", "bundle_packages")
-        base = Path(root).parent if sibling else Path(root)
-        target = base.joinpath(*parts)
-        if target.is_symlink() or not target.is_dir():
-            refuse(f"expected a package directory without symlinks for {name}", "bundle_packages")
-        result[name] = target.resolve()
-    return result
+    return {name: directory for name, (directory, _) in found.items()}
 
 
 def scan_package(name, directory):
-    """Carry every .slop file of a locked tree, refusing links and escapes."""
+    """Carry every .slop file of a locked tree and what it locks itself, refusing links and escapes."""
     directory = Path(directory)
     if directory.is_symlink():
         refuse(f"expected a package directory without symlinks for {name}", "bundle_packages")
@@ -565,6 +620,8 @@ def scan_package(name, directory):
                 refuse(f"expected regular package sources in {name} at {rel}", "bundle_packages")
             files.append(PackageFile(name, rel, path.read_bytes()))
     files.sort(key=lambda row: tuple(part.encode() for part in row.path.split("/")))
+    if rows := read_manifest(directory):
+        files.append(PackageFile(name, MANIFEST, package_manifest(rows)))
     if len(files) > MAX_PACKAGE_FILES:
         refuse("too many locked package files", "bundle_limit")
     return files
@@ -597,7 +654,10 @@ def collect(program, root, std_root):
     except Failure:
         if not getattr(program, "bundle_package_files", ()):
             raise
+        # Only the caller's own packages are on the disk. The others came with its components.
         directories = {}
+        if read_manifest(root) is not None:
+            directories = {name: directory for name, (directory, digest) in locate(root).items() if packages.get(name) == digest}
     modules = []
     for (path, source), module_id in zip(zip(map(Path, program.paths), program.sources, strict=True), ids):
         if not module_id.endswith(".slop") or "\\" in module_id or "\0" in module_id:
@@ -661,5 +721,5 @@ def unpack(modules, work, packages=None, package_files=()):
             with path.open("xb") as stream:
                 stream.write(row.source)
         manifest = "".join(f"{name} ../packages/{name} {packages[name]}\n" for name in sorted(packages))
-        with (work / "project" / "slop.packages").open("xb") as stream:
+        with (work / "project" / MANIFEST).open("xb") as stream:
             stream.write(manifest.encode())

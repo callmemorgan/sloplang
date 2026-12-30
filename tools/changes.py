@@ -19,7 +19,8 @@ import threading
 from types import SimpleNamespace
 
 import cover
-from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, Died, File, Problem, Program
+from names import CONTRACT_CALLS, NUMBERS, QUOTED, USE, Binding, Died, File, Place, Problem, Program
+import pkg
 from receipt import UNUSED, Receipt, allows_choice, explained, listed, number, outcome_lines
 from rename import complain, deliver
 
@@ -28,6 +29,9 @@ from lab.focus_proof import show_outcomes  # noqa: E402
 
 JOBS = 4
 ENTRY = "slop_changes_entry.slop"
+# What a program that this tool writes calls the locked package that it checks.
+PACKAGE = "slop_changes_package"
+MISSING = "one of its imports is missing: "
 UNTESTED = "Tests and coverage weren't compared. Add --suite FILE to include them."
 TITLES = {"effects": "Effects", "contract": "Contracts", "proof": "Proofs", "api": "Types and signatures", "tests": "Tests", "coverage": "Coverage"}
 TOKEN = re.compile(rb'"(?:\\.|[^"\\])*"|//[^\r\n]*|\w+|[^\s\w]')
@@ -219,12 +223,17 @@ def meaning(old, new, found, clause):
 class Side:
     """All Slop files of one version, in a folder of their own."""
 
-    def __init__(self, tool, label, folder, files, links):
+    def __init__(self, tool, label, folder, files, links, manifests=()):
         self.tool, self.label, self.folder, self.files, self.links = tool, label, folder, files, links
         self.items, self.uses, self.listed, self.mains, self.broken = {}, {}, {}, set(), {}
         # The programs whose imports are missing with what they would need, and the files whose imports can mean several things.
         self.partial, self.missing, self.lost, self.unclear, self.bases = {}, {}, {}, set(), {}
         self.program = Program(tool.compiler, folder, tool.std, trees=tool.trees)
+        # The packages of each project, by its folder. A lock that doesn't hold is a matter for the compiler, so here it only says where the files are.
+        self.projects, self.unlocked = {}, {}
+        for path in manifests:
+            self.unlocked[path] = []
+            self.projects[os.path.dirname(path)] = pkg.Locks(os.path.join(folder, os.path.dirname(path)), report=self.unlocked[path].append)
         for path in sorted(files):
             file = File(path, files[path])
             try:
@@ -244,9 +253,12 @@ class Side:
 
     def closure(self, path, base):
         """The files that a program is made of if its imports start at a folder. None if one is missing."""
-        found, waiting, start, lost = set(), [path], path, []
+        found, waiting, start, first, lost = set(), [(path, base)], path, base, []
+        if base in self.projects:
+            # The compiler checks every lock, whatever the program imports.
+            found |= {os.path.relpath(file, self.folder) for file in self.projects[base].files() if os.path.basename(file) == pkg.MANIFEST}
         while waiting:
-            path = waiting.pop()
+            path, base = waiting.pop()
             if path in found:
                 continue
             found.add(path)
@@ -255,20 +267,47 @@ class Side:
                     continue
                 target, real = self.target(parts, base)
                 if real in self.files:
-                    waiting.append(real)
+                    package = self.package(parts, base)
+                    waiting.append((real, Place(self.locks(base), package) if package else base))
                 else:
                     # The other imports still say whether an edit matters to it.
                     lost += (".".join(parts), target, real)
         if not lost:
             return found
-        self.partial.setdefault(start, set()).update(found, lost[1::3], lost[2::3])
+        # A manifest that's gone can be the reason too.
+        self.partial.setdefault(start, set()).update(found, lost[1::3], lost[2::3], [os.path.join(first, pkg.MANIFEST)])
         # The folder where the most imports work is the likeliest one.
         if len(lost) <= self.lost.get(start, len(lost)):
             self.missing[start], self.lost[start] = lost[0], len(lost)
         return None
 
+    def locks(self, base):
+        return base.locks if isinstance(base, Place) else self.projects.get(base)
+
+    def package(self, parts, base):
+        """The locked package that an import leads to, or None."""
+        locks = self.locks(base) if len(parts) > 1 and parts[0] != "std" else None
+        return locks.packages.get(parts[0]) if locks else None
+
+    def holder(self, path):
+        """The package that a file belongs to, if a project here locks it. Nothing may be written into its folder, because that would break the lock."""
+        full = os.path.normpath(os.path.join(self.folder, path))
+        return next((package for locks in self.projects.values() if (package := locks.holding(full))), None)
+
+    def refused(self, path):
+        """The first problem with the locks of a project that a file is in, as the manifest and a message. None if they all hold."""
+        for folder in Path(path).parents:
+            for problem in self.unlocked.get(os.path.normpath(os.path.join(folder, pkg.MANIFEST)), ()):
+                return os.path.relpath(problem.file, self.folder), f"line {problem.data.count(b'\n', 0, problem.start) + 1}: {problem}"
+        return None
+
     def target(self, parts, base):
         """The file that an import means, as written and without links."""
+        if package := self.package(parts, base):
+            target = os.path.relpath(os.path.join(package.folder, *parts[1:]) + ".slop", self.folder)
+            return target, target
+        if isinstance(base, Place):
+            base = os.path.relpath(base, self.folder)
         inside = parts[0] == "std" and self.tool.library is not None
         target = os.path.normpath(os.path.join(self.tool.library, *parts[1:]) if inside else os.path.join(base, *parts)) + ".slop"
         return target, target if target in self.files else os.path.relpath(os.path.realpath(os.path.join(self.folder, target)), self.folder)
@@ -285,6 +324,16 @@ class Side:
         # Many paths share few names. The compiler remembers each of those.
         parts = path[:-5].split(os.sep)
         return ".".join(parts) if all(map(self.importable, parts)) else None
+
+    def spelled(self, path, base):
+        """How a file is spelled in a use line of a program whose imports start at a folder. A package can only be reached by its name."""
+        package, locks = self.holder(path), self.projects.get("" if base == "." else base)
+        if not package or package.folder == os.path.normpath(os.path.join(self.folder, base)):
+            return self.imported(os.path.relpath(path, base or "."))
+        if not locks or locks.packages.get(package.name) is None or package.name not in locks.visible():
+            return None
+        rest = self.imported(os.path.relpath(os.path.join(self.folder, path), package.folder))
+        return rest and f"{package.name}.{rest}"
 
     def importable(self, part):
         try:
@@ -311,9 +360,14 @@ class Side:
         """The folder where the imports of a file start, and the files that it uses. Without --root, a program tries its own folder first."""
         if path not in self.bases:
             folder, folders, main = os.path.dirname(path), [], path in self.mains
-            while folder:
+            while folder and folder != "..":
                 folders.append(folder)
                 folder = os.path.dirname(folder)
+            if package := None if main else self.holder(path):
+                # Its imports start in the package, or they need the project that locks it.
+                found = self.closure(path, start := os.path.relpath(package.folder, self.folder))
+                self.bases[path] = (None, None) if found is None else (start, found)
+                return self.bases[path]
             works = [(base, found) for base in (*folders, "") if (main or self.imported(os.path.relpath(path, base or ".")))
                      and (found := self.closure(path, base)) is not None]
             if not works:
@@ -390,12 +444,53 @@ class Changes:
     def tree(self, commit):
         """The files of a commit below the root, by path. Git's own settings and attributes can't hide one."""
         rows = [row.split(b"\t", 1) for row in self.git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0") if row]
+        every = rows
         rows = [(head.split(), os.fsdecode(path)[len(self.prefix):]) for head, path in rows if os.fsdecode(path).startswith(self.prefix) and self.possible(path)]
         found = {path: ("module", head[2]) for head, path in rows if head[1] == b"commit"}
         rows = [(head, path) for head, path in rows if head[1] == b"blob" and self.wanted(path, head[0] == b"120000")]
         for (head, path), data in zip(rows, self.contents([head[2] for head, _ in rows])):
             found[path] = "link" if head[0] == b"120000" else "file", data
-        return found
+
+        def package(folder):
+            """The files of a package in this commit."""
+            start = os.path.relpath(folder, self.top) + os.sep
+            if start.startswith(".." + os.sep):
+                return self.disk(folder)
+            rows = [(head.split(), os.fsdecode(path)[len(start):]) for head, path in every if os.fsdecode(path).startswith(start)]
+            rows = [(head, path) for head, path in rows if head[0].startswith(b"100") and (path.endswith(".slop") or path == pkg.MANIFEST)]
+            return dict(zip([path for _, path in rows], self.contents([head[2] for head, _ in rows])))
+        return self.beside(found, package)
+
+    def disk(self, folder):
+        """The files of a package as they are now."""
+        try:
+            found, manifest = pkg.scan(folder), pkg.read(folder)
+        except pkg.Refused:
+            return {}
+        return found if manifest is None else {**found, pkg.MANIFEST: manifest}
+
+    def beside(self, files, read):
+        """Add the packages next to the project that its manifests lock, and those that they lock in turn. Both versions of a package count, so that a change in one shows."""
+        waiting, seen = [path for path in files if os.path.basename(path) == pkg.MANIFEST], set()
+        while waiting:
+            path = waiting.pop()
+            kind, data = files[path]
+            try:
+                rows = pkg.parse(data, path) if kind == "file" else ()
+            except pkg.Refused:
+                # The compiler says what's wrong with it.
+                continue
+            for row in rows:
+                folder = pkg.directory(os.path.normpath(os.path.join(self.root, os.path.dirname(path))), row.path)
+                short = folder and os.path.relpath(folder, self.root)
+                if not short or not short.startswith(".." + os.sep) or short in seen or pkg.below(self.root, folder):
+                    continue
+                seen.add(short)
+                for name, source in read(folder).items():
+                    files[os.path.join(short, name)] = "file", source
+                    if name == pkg.MANIFEST:
+                        waiting.append(os.path.join(short, name))
+        return files
 
     def possible(self, path):
         """Tell whether a file can have this name. Git stores any name, but one with `..` in it would lead out of the folder."""
@@ -406,7 +501,7 @@ class Changes:
         return False
 
     def wanted(self, path, link=False):
-        return path.endswith(".slop") or link or (path in self.suites if self.mapping else bool(self.args.suite))
+        return path.endswith(".slop") or os.path.basename(path) == pkg.MANIFEST or link or (path in self.suites if self.mapping else bool(self.args.suite))
 
     def working(self):
         """The files in the folder, also new ones, but not those that Git ignores."""
@@ -437,7 +532,7 @@ class Changes:
                 sparse[short] = "link" if head.startswith(b"120000") else "file", head.split()[1]
         for (path, (kind, _)), data in zip(sparse.items(), self.contents([name for _, name in sparse.values()])):
             found[path] = kind, data
-        return found
+        return self.beside(found, self.disk)
 
     def module(self, folder, name):
         """The commit of a submodule, or something else if its files differ from that."""
@@ -463,7 +558,7 @@ class Changes:
         return any(self.wanted(os.fsdecode(path)) for path in self.git("-C", top, "ls-files", "-z", "-o", "--exclude-standard", "--", *paths).split(b"\0"))
 
     def side(self, label, folder, files):
-        sources, links = {}, {}
+        sources, links, manifests = {}, {}, []
         # What a link calls a Slop file is one.
         aimed = {os.path.normpath(os.path.join(os.path.dirname(path), os.fsdecode(data))) for path, (kind, data) in files.items() if kind == "link" and path.endswith(".slop")}
         # Without any links yet, no file can end up outside the folder.
@@ -471,7 +566,7 @@ class Changes:
             if kind == "module":
                 links[path] = kind, data
                 continue
-            target = Path(folder, path)
+            target = Path(os.path.normpath(os.path.join(folder, path)))
             target.parent.mkdir(parents=True, exist_ok=True)
             if kind == "link":
                 links[path] = kind, data
@@ -481,6 +576,8 @@ class Changes:
                     self.skip(SimpleNamespace(label=label), path, f"this link can't be copied: {error.strerror}")
                 continue
             target.write_bytes(data)
+            if os.path.basename(path) == pkg.MANIFEST:
+                manifests.append(path)
             if path.endswith(".slop") or path in aimed:
                 try:
                     path.encode()
@@ -488,7 +585,7 @@ class Changes:
                     self.skip(SimpleNamespace(label=label), path, "its name isn't UTF-8")
                     continue
                 sources[path] = data
-        return Side(self, label, folder, sources, links)
+        return Side(self, label, folder, sources, links, manifests)
 
     # What to check
 
@@ -575,10 +672,33 @@ class Changes:
                 found |= {file for file in side.files if file == real or file.startswith(real + os.sep)}
         return found
 
+    def relocked(self):
+        """The manifests whose text changed, and those that lock something else now, even if nobody has updated them."""
+        found, locked = set(), set()
+        for folder in self.old.projects.keys() | self.new.projects.keys():
+            old, new = ({os.path.relpath(path, side.folder): data for path, data in side.projects[folder].files().items()} if folder in side.projects else {} for side in (self.old, self.new))
+            path = os.path.join(folder, pkg.MANIFEST)
+            # Git doesn't have the old version of a package outside of the repository. If its lock is broken now, somebody has changed it.
+            if old != new or any(self.foreign(problem) for problem in self.new.unlocked.get(path, ())):
+                locked.add(path)
+            if old.get(path) != new.get(path):
+                found.add(path)
+        return found, locked
+
+    def foreign(self, problem):
+        """Whether a lock is broken because of a package that isn't in the repository."""
+        if problem.code != "package_digest" or not hasattr(self, "top"):
+            return False
+        row = next(row for row in pkg.parse(problem.data, problem.file) if row.start == problem.start)
+        folder = os.path.relpath(pkg.directory(os.path.dirname(problem.file), row.path), self.new.folder)
+        return not pkg.below(os.path.normpath(os.path.join(self.root, folder)), self.top)
+
     def entries(self):
         """The programs that a changed file is part of. Files without a main get one that imports them."""
         changed = {path for path in {*self.old.files, *self.new.files} if self.old.files.get(path) != self.new.files.get(path)}
-        moved = changed | self.moved()
+        manifests, locked = self.relocked()
+        moved = changed | self.moved() | locked
+        changed |= manifests
         chosen = None
         if self.args.entry:
             chosen = {os.path.relpath(os.path.realpath(path), self.root) for path in self.args.entry}
@@ -596,11 +716,14 @@ class Changes:
                             or any(key[0] == path for key in self.added):
                         self.skip(side, path, "the compiler has its own copy of this file, so nothing checked the change")
                     covered[side].add(path)
+                elif files is None and side.holder(path) and any(path in (side.base(main)[1] or ()) for main in side.mains):
+                    # The programs that lock this package check it, with what the project adds.
+                    continue
                 elif files is None:
                     parts = side.partial.get(path, set())
                     # Its imports may start above the root.
                     if path in changed or parts & moved or any(one.endswith(os.sep + other) for one in parts - set(side.files) for other in moved):
-                        self.skip(side, path, f"one of its imports is missing: {side.missing[path]}" if path in side.missing else "no program can import a file with this name")
+                        self.skip(side, path, f"{MISSING}{side.missing[path]}" if path in side.missing else "no program can import a file with this name")
                         covered[side].add(path)
                 elif files & moved and path in side.unclear:
                     self.skip(side, path, "its imports can start in more than one folder. Use --root to choose one")
@@ -659,6 +782,10 @@ class Changes:
             if not names and any(path in (side.base(other)[1] or ()) for other in side.files if other != path):
                 # Another file imports something that isn't public any more. That's its mistake.
                 continue
+            if not names and side.holder(path):
+                if path in side.files and path not in side.mains:
+                    self.skip(side, path, "no other file can use it, and it's in a locked package", False)
+                continue
             if not names:
                 # Nothing can import this file, so it's all right to make a program of it.
                 file = os.path.join(side.folder, path)
@@ -682,32 +809,45 @@ class Changes:
         if row not in self.unchecked:
             self.unchecked.append(row)
 
+    def explain(self):
+        """An import can be missing because its lock doesn't hold. That needs only one line for all the files that it stops."""
+        rows, self.unchecked = self.unchecked, []
+        for row in rows:
+            side = self.new if row["version"] == "after" else self.old
+            file, message = row["message"].startswith(MISSING) and side.refused(row["file"]) or (row["file"], row["message"])
+            self.skip(side, file, message, row["blocks"])
+
     def miss(self, side, path, message):
         """Something wasn't checked. If part of this version doesn't compile, that's already known, and it's the likely reason."""
         if not any(row["blocks"] and row["version"] == side.label for row in self.failed):
             self.skip(side, path, message)
 
     def program(self, side, name, base, group):
-        """Write a program that only imports files, and return its path."""
-        path = os.path.join(side.folder, base, f"{name}_{ENTRY}")
-        lines = []
+        """Write a program that only imports files. Return its path and the folder where its imports start."""
+        folder, lines, prefix = os.path.join(side.folder, base), [], ""
+        if package := side.holder(next(iter(group.values()))):
+            # A new file would break the lock. So lock the package once more, as it is now, from a folder beside it.
+            folder, prefix = os.path.join(os.path.dirname(package.folder), f"{name}_{PACKAGE}"), PACKAGE + "."
+            os.makedirs(folder, exist_ok=True)
+            Path(folder, pkg.MANIFEST).write_text(f"{PACKAGE} ../{os.path.basename(package.folder)} {pkg.digest(package.sources, package.rows)}\n")
+        path = os.path.join(folder, f"{name}_{ENTRY}")
         for item, file in group.items():
             standard = self.library is not None and file.startswith(self.library + os.sep)
             spelled = side.imported(os.path.relpath(file, self.library if standard else base or "."))
-            lines.append(f"use {'std.' * standard}{spelled}.{{{item}}}\n")
+            lines.append(f"use {'std.' * standard}{prefix}{spelled}.{{{item}}}\n")
         Path(path).write_text("".join(lines) + "fn main()->Unit = ()\n")
-        return path
+        return path, folder
 
     def check(self, side, key, base, file):
         """The receipt of one program, or of several if its files can't be imported together."""
-        files = [file]
+        files = [(file, os.path.join(side.folder, base))]
         if isinstance(file, dict):
             files = [self.program(side, f"g{key[2]}", base, file)]
         found = []
         while files:
-            path = files.pop()
+            path, root = files.pop()
             std = os.path.join(side.folder, self.library) if self.library is not None else self.args.std_root
-            args = SimpleNamespace(file=path, root=os.path.join(side.folder, base), std_root=std, suite=None, jobs=1, timeout=None,
+            args = SimpleNamespace(file=path, root=root, std_root=std, suite=None, jobs=1, timeout=None,
                                    skip=["tests", "inputs"], library=self.library is not None, review=False)
             receipt = Receipt(args)
             self.receipts.append(receipt)
@@ -737,7 +877,7 @@ class Changes:
             for receipt, result in found:
                 facts.whole[entry] = next(row for row in result["checks"] if row["check"] == "proof")
                 for module in receipt.source.modules.values():
-                    if module.path.startswith(side.folder + os.sep):
+                    if key(module.path, "")[0] in side.files:
                         for item, _ in module.declarations():
                             self.names(facts, module, item, key)
                             if (at := key(module.path, item.kids[0].text)) in side.items and side.items[at].has_ensures:
@@ -1137,7 +1277,7 @@ class Changes:
     def answers(self, before, after, law_checks, wanted):
         """Ask the verifier what each changed contract means. It reads the same copies of both versions."""
         def places(side, keys):
-            return [[os.path.join(side.folder, path), name] for path, name in keys]
+            return [[os.path.normpath(os.path.join(side.folder, path)), name] for path, name in keys]
         questions = [places(self.old, [a]) + places(self.new, [b]) for a, b in self.asked]
         laws = [places(self.old, [a])[0] for a, _ in law_checks]
         types = [places(self.old, [a]) + places(self.new, [b]) for a, b in self.pairs.items() if self.old.items[a].kind == "type"]
@@ -1221,6 +1361,7 @@ class Changes:
         new_path, new = self.test_rows(self.new, now)
         if self.args.suite and not (old_path or new_path):
             raise Problem("usage", f"cannot find suite {self.args.suite}")
+        self.explain()
         checks, tests = [], []
         selected = None
         if self.args.entry:
@@ -1300,9 +1441,11 @@ class Changes:
             if old[name] != new[name]:
                 self.tell("tests", here, "isn't the same test any more. Its program, input or expected result is different")
         seen = {os.path.relpath(row["file"], self.new.folder) for row in after["branches"]}
+        held = {path for row in after["tests"] for path in self.new.closure(os.path.relpath(row["program"], self.new.folder), "") or () if self.new.holder(path)}
         for path in sorted({item.path for item in self.new.items.values() if item.kind == "function"} - seen):
             if self.old.files.get(path) != self.new.files[path]:
-                self.tell("coverage", SimpleNamespace(path=path, line=1, name=""), "changed, and no test in the suite runs a program that uses it")
+                self.tell("coverage", SimpleNamespace(path=path, line=1, name=""), "changed, and nothing measures the coverage of a locked package" if path in held
+                          else "changed, and no test in the suite runs a program that uses it")
         for row in after["branches"]:
             path = os.path.relpath(row["file"], self.new.folder)
             old, new = self.old.files.get(path, b"").splitlines(), self.new.files.get(path, b"").splitlines()
@@ -1350,11 +1493,12 @@ class Changes:
     def versions(self, before, now):
         """Write two versions into a temporary folder and plan what to check in each."""
         with cover.temporary(".slop-changes.", ignore_cleanup_errors=True) as folder:
-            folder = os.path.realpath(folder)
+            # A package can be next to the project, so each copy needs a folder around it.
+            folder, inner = os.path.realpath(folder), os.path.basename(self.root) or "root"
             for name in ("old", "new"):
-                os.mkdir(os.path.join(folder, name))
-            self.old = self.side("before", os.path.join(folder, "old"), before)
-            self.new = self.side("after", os.path.join(folder, "new"), now)
+                os.makedirs(os.path.join(folder, name, inner))
+            self.old = self.side("before", os.path.join(folder, "old", inner), before)
+            self.new = self.side("after", os.path.join(folder, "new", inner), now)
             self.match()
             yield self.entries()
 
@@ -1377,6 +1521,7 @@ class Changes:
                     pool.shutdown(wait=False, cancel_futures=True)
                     self.stop()
                     raise
+        self.explain()
         # What couldn't be checked in either version only needs one line.
         self.unchecked = [row for row in self.unchecked if row["version"] == "after" or {**row, "version": "after"} not in self.unchecked]
         self.unchecked.sort(key=lambda row: (row["file"], row["version"], row["message"], row["blocks"]))

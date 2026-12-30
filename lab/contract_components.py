@@ -130,8 +130,7 @@ def _shadow(command, components, root):
     manifest = root / "slop.packages"
     declared = {}
     if manifest.is_file() and not manifest.is_symlink():
-        declared = {name: digest for name, _, digest in
-                    bundle.parse_manifest(manifest.read_bytes().decode("utf-8"))}
+        declared = {name: digest for name, (_, digest) in bundle.locate(root).items()}
     missing = False
     for component in components.values():
         for module in component.modules:
@@ -169,10 +168,13 @@ def _shadow(command, components, root):
                 raise Failure("component_import", "a caller source escapes its root")
             place(shadow / rel, source_path.read_bytes(), source_path)
     lines = []
+    direct = set()
     if manifest.is_file():
         directories = bundle.package_dirs(root, declared)
-        for name, _directory, digest in bundle.parse_manifest(manifest.read_bytes().decode("utf-8")):
+        for name, _directory, digest in bundle.read_manifest(root):
             lines.append(f"{name} ../packages/{name} {digest}\n")
+            direct.add(name)
+        for name in declared:
             for row in bundle.scan_package(name, directories[name]):
                 place(base / "packages" / name / row.path, row.source, directories[name] / row.path)
     for component in components.values():
@@ -194,8 +196,10 @@ def _shadow(command, components, root):
                 if not target.exists():
                     place(target, module.source, root.parent / "packages" / module.package / target.name)
         for name, digest in (component.packages or {}).items():
-            if name not in declared and not any(line.startswith(name + " ") for line in lines):
+            # A module of the component can import a package that the caller only has through another one.
+            if name not in direct and declared.get(name, digest) == digest:
                 lines.append(f"{name} ../packages/{name} {digest}\n")
+                direct.add(name)
                 declared[name] = digest
     if lines:
         (shadow / "slop.packages").write_text("".join(lines))

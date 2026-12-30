@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import cover  # noqa: E402
 from names import Problem  # noqa: E402
+from tools.test_pkg import digest, project  # noqa: E402
 
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
 
@@ -464,6 +465,26 @@ pub fn one()->usize = 1
         files = {"real.slop": "pub fn sign(n:usize)->usize = if n>3 then 1 else 0\n",
                  "a.slop": "use lib.sign.{sign}\nfn main()->Unit = print_num(sign(9))\n"}
         self.assertEqual(self.rows(files, [("a", "a.slop", "1\\n")])[2:], [(1, "if n>3", "true", "a"), (1, "if n>3", "false", "")])
+
+    def test_locked_packages(self):
+        # A mark in a package would break its lock. One of these is next to the root, and it locks another one.
+        proj = project(self.work, {"proj/main.slop": "use math.calc.{answer}\nuse near.{less}\nuse box.lid.{shut}\n"
+                                   "fn main()->Unit !{io,args} = if answer()==42 { print_num(less(shut())) } else { print_num(0) }\n",
+                                   "proj/near.slop": "pub fn less(n:usize)->usize = if n>1 then 1 else 2\n",
+                                   "proj/deep/box/lid.slop": "pub fn shut()->usize = if argc()==9 then 7 else 3\n"})
+        with open(proj / "slop.packages", "a") as out:
+            out.write(f"box deep/box {digest(proj / 'deep/box')}\n")
+        tests = [("one", "proj/main.slop", "1\\n")]
+        for std in (False, True):
+            rows = [row for row in self.cover({}, tests, root=str(proj), std=std)["branches"] if row["file"].startswith(str(self.work))]
+            self.assertEqual([(Path(row["file"]).name, row["text"], row["branch"], row["covered"]) for row in rows], [
+                ("main.slop", "fn main", "call", True), ("main.slop", "if answer()==42", "then", True), ("main.slop", "if answer()==42", "else", False),
+                ("near.slop", "fn less", "call", True), ("near.slop", "if n>1", "then", True), ("near.slop", "if n>1", "else", False)])
+        with self.assertRaisesRegex(Problem, r"calc\.slop is in the locked package math, which slop cover doesn't measure"):
+            self.cover({}, tests, root=str(proj), file=[str(self.work / "pkg/calc.slop")])
+        (self.work / "util/bits.slop").write_text("pub fn number()->usize = 42\n")
+        with self.assertRaisesRegex(Problem, "util: expected SHA-256"):
+            self.cover({}, tests, root=str(proj))
 
     def test_the_standard_library(self):
         files = {"a.slop": "use std.option.{Option,unwrap_or}\nfn main()->Unit = print_num(unwrap_or(Some(3),4))\n"}

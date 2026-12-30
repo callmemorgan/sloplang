@@ -30,6 +30,7 @@ import fmt as slop_fmt
 from fmt import Failed, discard, stage
 import holes
 import names
+import pkg
 from names import QUOTED, USE, Binding, File, Problem, Program, below, sources
 import receipt
 import refs
@@ -201,6 +202,10 @@ class Project:
         self.now, self.closed, self.links, self.info, self.state, self.other = None, None, None, None, None, False
         # The functions of the language, once somebody has asked.
         self.language = None
+        # The files next to the project that its locks cover, by path, the manifests, and for those with a problem, where it is and what it says.
+        self.beside, self.manifests, self.unlocked = {}, {}, {}
+        # The folders of all locked packages, with the name and the manifest of each.
+        self.held = []
         # A project can have its own std folder and use another library.
         self.library = self.std + os.sep if os.path.lexists(os.path.join(self.root, "std")) else "std/"
 
@@ -215,6 +220,8 @@ class Project:
 
     def slop(self, path, library=False):
         """A Slop file of the project, or of the library if a tool only reads it. The end of its path is enough if no other file ends like that."""
+        if library and (real := os.path.normpath(os.path.join(self.root, path))) in self.beside:
+            return real
         try:
             if library and path.startswith(self.library) and (os.path.isabs(path) or not os.path.lexists(os.path.join(self.root, path))):
                 real = os.path.realpath(os.path.join(self.std, path[len(self.library):]))
@@ -253,7 +260,36 @@ class Project:
         for folder, prefix in ((self.root, ""), (self.std, self.library)):
             if (rest := below(path, folder)) is not None:
                 return prefix + rest
+        if path in self.beside or path in self.manifests:
+            return os.path.relpath(path, self.root)
         return "." if path == self.root else path
+
+    def holder(self, path):
+        """Why nothing here can change a file, if a manifest of the project locks it."""
+        for folder, name, manifest in self.held:
+            if below(path, folder) is not None:
+                return f"{os.path.relpath(path, self.root)} is in the package {name}, and a change would break its lock in {os.path.relpath(manifest, self.root)}. Change the package yourself, then run slop pkg lock"
+        return None
+
+    def locks(self, digest):
+        """Read the manifests, and the packages next to the project. Nothing outside of the root counts if its lock doesn't hold."""
+        self.beside, self.manifests, self.unlocked, self.held = {}, {}, {}, []
+        for folder in names.manifests(self.root):
+            problems = []
+            found = pkg.Locks(folder, self.std, problems.append)
+            for path, data in found.files().items():
+                if os.path.basename(path) == pkg.MANIFEST:
+                    self.manifests[path] = data
+                elif below(path, self.root) is None and not problems:
+                    self.beside[path] = data
+            self.held += [(package.folder, name, found.file if package.direct else os.path.join(package.owner.folder, pkg.MANIFEST)) for name, package in found.packages.items()]
+            if problems:
+                first = problems[0]
+                self.unlocked[found.file] = os.path.relpath(first.file, self.root), str(first), first.data.count(b"\n", 0, first.start) + 1
+        for path, data in (*sorted(self.manifests.items()), *sorted(self.beside.items()), *((path, repr(why).encode(errors="replace")) for path, why in sorted(self.unlocked.items()))):
+            digest.update(b"%d %d " % (len(os.fsencode(path)), len(data)) + os.fsencode(path) + data)
+        # Tools can read these, but like the library they never change them.
+        self.now[True].update(self.beside)
 
     def short(self, data):
         """Use short names in an object too."""
@@ -274,6 +310,7 @@ class Project:
                     self.closed[path] = source.strerror or str(source)
                     source = b"?" + str(source).encode(errors="replace")
                 digest.update(b"%d %d " % (len(os.fsencode(path)), len(source)) + os.fsencode(path) + source)
+        self.locks(digest)
         # An import can lead through a link.
         digest.update(repr(self.links).encode(errors="replace"))
         if info != self.info or len(self.trees) > 4 * (len(self.now[False]) + len(self.now[True])) + 500:
@@ -932,7 +969,7 @@ class Tools:
                 found["files"].update(program.modules)
         for base, names in groups.items():
             # A library function is only worth measuring if somebody asks for one.
-            report = self.answer("cover", "--root", base, "--suite", suite, *["--std"] * bool(files & set(self.project.now[True])), "--", *names)
+            report = self.answer("cover", "--root", base, "--suite", suite, *["--std"] * bool(files & (self.project.now[True].keys() - self.project.beside.keys())), "--", *names)
             found["tests"] += report["tests"]
             for one in report["branches"]:
                 known = found["branches"].setdefault((one["file"], one["start"], one["end"], one["kind"], one["branch"]), one)
@@ -1013,7 +1050,7 @@ class Tools:
         else:
             path, _, symbol = self.only(symbol)
             if below(path, self.project.root) is None:
-                raise Problem("outside_root", f"{symbol} is part of the standard library, which isn't in this project")
+                raise Problem("not_editable", self.project.holder(path)) if path in self.project.beside else Problem("outside_root", f"{symbol} is part of the standard library, which isn't in this project")
         before = self.files()
         try:
             result = self.answer("rename", "--file", path, *([f"--at={line}:{column}"] if line else []), *(["--preview"] if only else []),
@@ -1055,6 +1092,7 @@ class Tools:
         # A library in the project has its own old and new version too, wherever it is.
         known = {**self.project.now[False], **{path: source for path, source in self.project.now[True].items() if below(path, root)}}
         found = {os.path.relpath(path, root): ("file", source) for path, source in known.items()}
+        found.update((os.path.relpath(path, root), ("file", data)) for path, data in (*self.project.manifests.items(), *self.project.beside.items()))
         for path, _ in self.project.links:
             real = os.path.realpath(path)
             if (real + os.sep).startswith(root.rstrip(os.sep) + os.sep) and path.startswith(root):
@@ -1171,6 +1209,8 @@ class Tools:
                     raise Problem("usage", "code is empty. To delete a declaration, pass its symbol")
                 uses = uses or bool(code and code.uses)
                 path = self.place(edit, {row.name for row in code.rows} if code else set(), before, files)
+                if why := project.holder(os.path.join(project.root, path)):
+                    raise Problem("not_editable", why)
                 for other in files.keys() | plan.keys():
                     if path.startswith(other + os.sep) or other.startswith(path + os.sep):
                         raise Problem("usage", f"{path} and {other} can't both be files")
@@ -1223,6 +1263,8 @@ class Tools:
             return {}, str(problem)
         found = {rest: row for path, _, row, _ in rows if (rest := below(path, self.project.root)) and row.name == last}
         path, _, row, _ = rows[0]
+        if not found and path in self.project.beside:
+            return found, self.project.holder(path)
         return found, None if found else f"{last} is only a part of {row.name}. Pass symbol {row.name}" if row.name != last else f"{last} is in the standard library ({self.project.label(path)}), which slop_edit doesn't change"
 
     def place(self, edit, names, before, made):
@@ -1257,6 +1299,8 @@ class Tools:
                 raise Problem("no_match" if old else "usage", "no file of this project has this old_text" if old else "pass the file of this edit")
             raise Problem("usage", f"nothing in this project declares {either(asked)}. Pass file to say where it goes" + "".join("\n" + line for line in (why or "").split("\n")[1:]))
         name = edit["file"]
+        if why := project.holder(os.path.normpath(os.path.join(project.root, name))):
+            raise Problem("not_editable", why)
         path = os.path.relpath(project.inside(name, None), project.root)
         if path not in made and before.get(path, ("",))[0] != "file":
             path = self.new(edit, name, path, names, before, made)
@@ -1575,6 +1619,11 @@ class Tools:
             for one in known:
                 one["breaks"] |= row["breaks"]
 
+        def unlocked(side, base):
+            """The first lock that doesn't hold in a project. The copies leave out the packages next to it then, so the compiler can't tell why."""
+            why = self.project.unlocked.get(os.path.normpath(os.path.join(self.project.root, base, pkg.MANIFEST)))
+            return why and told(side, *why, 1, code="package_digest" if "expected SHA-256" in why[1] else "package_manifest")
+
         def unreadable(side, path):
             """The mistake that keeps a file from being read or imported, if there is one."""
             if (problem := side.broken.get(path)) is not None:
@@ -1582,6 +1631,9 @@ class Tools:
                 return told(side, path, str(problem), *place)
             if path in side.files and side.base(path)[1] is None and path in side.missing:
                 name = side.missing[path]
+                for folder in Path(path).parents:
+                    if why := unlocked(side, str(folder)):
+                        return why
                 for use in USE.finditer(QUOTED.sub(lambda text: b" " * len(text[0]), side.files[path]).decode("latin-1")):
                     if "".join(use[1].split()) == name:
                         return told(side, path, f"cannot find {name}", *File(path, side.files[path]).position(use.start(1)))
@@ -1596,6 +1648,8 @@ class Tools:
             place = os.path.relpath(path, base or ".")
             if names and side.imported(place) and (work.library is not None or not place.startswith("std" + os.sep)):
                 return "alone", base, {names[0].name: path}
+            if side.holder(path):
+                return None
             # Nothing can import it, so it's all right to make a program of it. Other programs can still see the file itself.
             copy = os.path.join(side.folder, os.path.dirname(path), changes.ENTRY)
             Path(copy).write_bytes(side.files[path] + b"\nfn main()->Unit = ()\n")
@@ -1603,9 +1657,9 @@ class Tools:
 
         def refused(side, name, base, file):
             """The first mistake that the compiler finds in one program."""
-            path = work.program(side, name, base, file) if isinstance(file, dict) else file
+            path, root = work.program(side, name, base, file) if isinstance(file, dict) else (file, os.path.join(side.folder, base))
             std = os.path.join(side.folder, work.library) if work.library is not None else self.project.std
-            done = self.commands.run([self.project.compiler, "--json", "--no-verify", "--file", path, "--root", os.path.join(side.folder, base), "--std-root", std])
+            done = self.commands.run([self.project.compiler, "--json", "--no-verify", "--file", path, "--root", root, "--std-root", std])
             if done.returncode < 0:
                 raise Problem("stopped", "the compiler was stopped")
             if not done.returncode:
@@ -1613,7 +1667,9 @@ class Tools:
             row = mistake(done)
             place = os.path.realpath(row.get("file", path))
             # A library outside of the project keeps its own path.
-            place = os.path.relpath(place, side.folder) if place.startswith(side.folder + os.sep) else place
+            place = os.path.relpath(place, side.folder) if place.startswith(os.path.dirname(side.folder) + os.sep) else place
+            if row.get("code", "").startswith("package_") and (why := unlocked(side, base)):
+                return why
             if place.endswith(changes.ENTRY):
                 if isinstance(file, dict):
                     # The mistake is in how the file is imported.
@@ -1627,13 +1683,14 @@ class Tools:
             if path not in work.old.files:
                 return None
             first = work.old.base(path)[0]
-            return unreadable(work.old, path) or refused(work.old, *form(work.old, path, base if first is None else first))
+            how = form(work.old, path, base if first is None else first)
+            return unreadable(work.old, path) or how and refused(work.old, *how)
 
         def anywhere(path):
             """Try a file that no program can import from each folder where its own imports can start."""
             folders = [str(folder) for folder in Path(path).parents]
             folders = ["" if folder == "." else folder for folder in folders]
-            found = [{base: refused(side, *form(side, path, base)) for base in folders if side.closure(path, base) is not None} if path in side.files and path not in side.broken else {} for side in (work.old, work.new)]
+            found = [{base: refused(side, *how) for base in folders if side.closure(path, base) is not None and (how := form(side, path, base))} if path in side.files and path not in side.broken else {} for side in (work.old, work.new)]
             if not found[1]:
                 return False
             if all(found[1].values()):
@@ -1654,7 +1711,7 @@ class Tools:
                 found = unreadable(work.new, path) if row["blocks"] else None
                 was = found and unreadable(work.old, path)
                 if found and (not compare or path in work.new.broken or not was or path in work.old.broken):
-                    tell(found, was)
+                    tell(found, was, path)
                 elif found:
                     # The import was missing before, so nobody can tell whether that's a mistake.
                     unchecked.append({"file": path, "message": found[0]["message"] + self.above(work.new.missing[path]), "blind": True})
@@ -1723,10 +1780,10 @@ class Tools:
         found, base = [], side.base(file)[0] or "."
         for key, item in side.items.items():
             if (key[1] == name[1] or name[1] in item.parts and item.node.kind == "tags") and key[0] != file:
-                spelled = side.imported(os.path.relpath(key[0], base))
+                spelled = side.spelled(key[0], base)
                 found.append((item.public and spelled is not None, spelled, item.name, key[0]))
         for path, source in self.project.now[True].items() if work.library is None else ():
-            rows = self.project.declarations(path, source) if re.search(rb"\b%s\b" % name[1].encode(), source) else ()
+            rows = self.project.declarations(path, source) if path not in self.project.beside and re.search(rb"\b%s\b" % name[1].encode(), source) else ()
             found += [(row.public, "std." + ".".join(os.path.relpath(path, self.project.std)[:-5].split(os.sep)), row.name, self.project.label(path)) for row in rows if not isinstance(rows, str) and name[1] in (row.name, *row.members * (row.kind == "union"))]
         uses = [f"use {spelled}.{{{one}}}" for public, spelled, one, _ in sorted(found, key=lambda one: one[1] or "") if public]
         if uses:

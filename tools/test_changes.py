@@ -12,6 +12,8 @@ import tempfile
 import time
 import unittest
 
+from tools.test_pkg import FILES, project, relock
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
 QUIET = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -100,6 +102,73 @@ class ChangesTests(unittest.TestCase):
             for command in () if index else (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "x")):
                 subprocess.run(["git", *command], cwd=folder, env=self.environment, check=True)
         return name, rows, self.rows(self.run_tool("HEAD", "--strict", "--json", folder=folder))
+
+    # Locked packages
+
+    WEAKER = FILES["util/bits.slop"].replace("ensures out==42 = 42", "ensures out>=42 = 42")
+    ALLOWS = "number has another clause: ensures out>=42. It was ensures out==42. Its contract now allows more: number() can give out=43"
+    LOST = "answer was proved and is now not proved: the result can violate the postcondition"
+
+    def packages(self, top="."):
+        """A project with the packages of tools/test_pkg.py, and the folder that has the repository."""
+        proj = project(self.work, {"proj/tests.tsv": "one\tmain.slop\t\t42\\n\t\t0\n"})
+        if top != ".":
+            shutil.rmtree(self.work / ".git")
+            subprocess.run(["git", "init", "-q", proj], env=self.environment, check=True)
+        self.git("-C", top, "add", "-A")
+        self.git("-C", top, "commit", "-q", "-m", "x")
+        return proj
+
+    def test_a_locked_package_changes(self):
+        proj = self.packages()
+        (self.work / "util/bits.slop").write_text(self.WEAKER)
+        relock(self.work)
+        self.assertEqual(self.changes(), [f"! {self.ALLOWS}", f"! {self.LOST}"])
+        rooted = self.run_tool("HEAD", "--root", "proj", "--suite", "proj/tests.tsv", "--json", "--strict")
+        self.assertCountEqual(self.rows(rooted), [f"! {self.ALLOWS}", f"! {self.LOST}", " changed, and nothing measures the coverage of a locked package"])
+        self.assertEqual({row["file"] for row in json.loads(rooted.stdout)["changes"]}, {"../util/bits.slop", "../pkg/calc.slop"})
+        self.assertEqual(self.rows(self.run_tool("HEAD", "--json", "--strict", folder=proj))[:2], [f"! {self.ALLOWS}", f"! {self.LOST}"])
+        found = json.loads(self.run_tool("HEAD", "--affected", "--json", folder=proj).stdout)
+        causes = ["../pkg/slop.packages", "../util/bits.slop", "slop.packages"]
+        self.assertEqual(found["files"], causes)
+        self.assertEqual(found["stale_checks"], [{"file": "main.slop", "changed": causes, "removed": False}])
+        self.assertEqual([(test["name"], test["changed"]) for test in found["affected_tests"]], [("one", causes)])
+
+    def test_a_lock_that_no_longer_holds(self):
+        proj = self.packages()
+        lock = proj / "slop.packages"
+        before = lock.read_text()
+        cases = [
+            # Nobody has locked the change, so the compiler refuses every program that uses it.
+            ("util/bits.slop", FILES["util/bits.slop"] + "// more\n", "! pkg/slop.packages after: line 1: util: expected SHA-256"),
+            # A manifest matters to a program even if no Slop file changes.
+            ("proj/slop.packages", before[:-2] + ("1\n" if before[-2] == "0" else "0\n"), "! proj/slop.packages after: line 1: math: expected SHA-256"),
+            ("proj/slop.packages", "math ../pkg\n", "! proj/slop.packages after: line 1: math: expected NAME DIRECTORY SHA256"),
+            ("proj/slop.packages", None, "! proj/main.slop after: one of its imports is missing: math.calc"),
+        ]
+        for path, text, message in cases:
+            with self.subTest(message):
+                was = (self.work / path).read_text()
+                self.write({path: text})
+                rows = self.changes()
+                self.assertEqual([row[:len(message)] for row in rows], [message], rows)
+                found = json.loads(self.run_tool("HEAD", "--affected", "--json", folder=proj).stdout)
+                self.assertEqual([row["file"] for row in found["stale_checks"]], ["main.slop"])
+                self.assertEqual([test["name"] for test in found["affected_tests"]], ["one"])
+                self.write({path: was})
+        self.assertEqual(self.changes(), [])
+
+    def test_a_package_outside_the_repository(self):
+        proj = self.packages("proj")
+        self.assertEqual(self.rows(self.run_tool("HEAD", "--json", "--strict", folder=proj)), [])
+        (self.work / "util/bits.slop").write_text(self.WEAKER)
+        # Git doesn't know that this package changed, but its lock does.
+        rows = self.rows(self.run_tool("HEAD", "--json", "--strict", folder=proj))
+        self.assertEqual([row.partition(", actual")[0].rpartition(" ")[0] for row in rows], ["! ../pkg/slop.packages after: line 1: util: expected SHA-256"])
+        relock(self.work)
+        rows = self.rows(self.run_tool("HEAD", "--json", "--strict", folder=proj))
+        self.assertEqual(rows[0], "answer is not proved: the result can violate the postcondition")
+        self.assertTrue(rows[1].startswith("! slop.packages before: line 1: math: expected SHA-256"), rows)
 
     def test_every_case(self):
         cases = (ROOT / "tools/changes_cases.txt").read_text().rstrip().split("\n## ")[1:]

@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from names import CLAUSES, Binding, Problem, Program  # noqa: E402
 import holes  # noqa: E402
 from rename import walk  # noqa: E402
+from tools.test_pkg import project  # noqa: E402
 
 COMPILER = Path(shutil.which(os.environ.get("SLOPC", str(ROOT / "build/slopc")))).resolve()
 
@@ -60,6 +61,59 @@ class HoleTests(unittest.TestCase):
         if line:
             self.assertEqual(problem.module.position(problem.start)[0], line)
         return problem
+
+    def test_a_pattern_can_skip_a_value(self):
+        """The compiler has no name for it, so a _ in the arm is still a hole."""
+        record = "type Page = {lines:Vec[usize],size:u8}\nfn page()->Page = Page(Vec[usize](),1)\n"
+        self.types("fn f(r:Result[usize,u8])->Bool = match r { Ok(_) => _, Err(_) => false }\nfn main()->Unit = ()\n", "Bool")
+        self.types("type E = A(u8) | B\nfn f(e:E)->usize = match e { A(_) => _, B => _ }\nfn main()->Unit = ()\n", "usize", "usize")
+        self.assertEqual(self.find("fn f(r:Result[usize,u8])->usize = match r { Ok(_) => 1, Err(_) => 2 }\nfn main()->Unit = ()\n"), [])
+        row, = self.find(record + "fn f()->usize = match page() { Page(lines,_) => _ }\nfn main()->Unit = ()\n")
+        self.assertEqual((row["type"], [(name["name"], name["type"]) for name in row["names"]]), ("usize", [("lines", "Vec[usize]")]))
+        self.assertIn("lines.len", [item["text"] for item in row["fits"]])
+
+    def test_a_record_pattern_names_each_field(self):
+        record = "type Page[T] = {lines:Vec[T],size:u8}\nfn page()->Page[usize] = Page(Vec[usize](),1)\n"
+        main = "fn main()->Unit = ()\n"
+        row = self.fits(record + "fn f()->Vec[usize] = { let p=page()\n match move(p) { Page(lines,size) => _ } }\n" + main,
+                        "move(lines)", "Vec[usize]()", "f()")
+        self.assertEqual([(name["name"], name["type"]) for name in row["names"]], [("p", "Page[usize]"), ("lines", "Vec[usize]"), ("size", "u8")])
+        self.fits(record + "fn f()->u8 = match page() { Page(_,size) => _ }\n" + main, "size", "f()")
+        # The pattern also says what a hole in the subject is.
+        for subject in ("_", "Page(Vec[usize](),_)"):
+            row, = self.find(record + f"fn f()->usize = match {subject} {{ Page(lines,_) => lines.len }}\n" + main)
+            self.assertTrue(row["type"].startswith("Page[") if subject == "_" else row["type"] == "u8", row["type"])
+            self.assertIn("page()" if subject == "_" else None, [item["text"] for item in row["fits"]] + [None])
+
+    def test_locked_packages(self):
+        """A hole can need what a package declares, and what only another package can import."""
+        project(self.work)
+        first = "proj/main.slop"
+        (self.work / ".git").rmdir()
+        (self.work / "proj/.git").mkdir()
+        head = "use math.calc.{Point,answer,origin,wrapped}\n"
+        main = "fn main()->Unit = print_num(answer())\n"
+        row, = self.find({first: head + "fn f()->Point = _\n" + main}, first)
+        self.assertEqual((row["type"], [item["text"] for item in row["fits"]]), ("Point", ["Point(_,_)", "origin()", "f()"]))
+        row, = self.find({first: head + "fn f()->usize = { let w=wrapped(3)\n w.n+%_ }\n" + main}, first)
+        self.assertEqual(row["type"], "usize")
+        self.assertTrue({"w.n", "answer()"} <= {item["text"] for item in row["fits"]})
+        self.assertIn(("w", "Bits"), [(name["name"], name["type"]) for name in row["names"]])
+        # The project has never declared util, so it can't write the type.
+        row, = self.find({first: head + "fn f()->Bool = { let w=wrapped(3)\n let z=_\n w==z }\n" + main}, first)
+        self.assertEqual((row["type"], row["imports"]), ("Bits", []))
+        row, = self.find({first: "use math.calc.{origin}\nfn f()->u8 = { let p=_\n if p==origin() then 1 else p.y }\n" + main.replace("answer()", "1")}, first)
+        self.assertEqual((row["type"], row["imports"]), ("Point", [{"name": "Point", "from": "math.calc"}]))
+        # Inside of a package its own manifest counts.
+        row, = self.find({"pkg/new.slop": "use util.bits.{Bits}\npub fn f()->Bits = _\n"}, "pkg/new.slop")
+        self.assertEqual(row["type"], "Bits")
+        (self.work / "pkg/new.slop").unlink()
+        self.refuse({first: "use util.bits.{number}\nfn main()->Unit = print_num(_)\n"}, f"util is not declared in {self.work}/proj/slop.packages", 1,
+                    "package_undeclared", first=first)
+        (self.work / "util/bits.slop").write_text("")
+        with self.assertRaises(Problem) as caught:
+            self.find({first: head + "fn f()->Point = _\n" + main}, first)
+        self.assertEqual((caught.exception.code, caught.exception.module.path), ("package_digest", str(self.work / "pkg/slop.packages")))
 
     def test_the_type_at_every_place(self):
         for source, *types in (

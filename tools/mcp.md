@@ -170,7 +170,7 @@ Before replacing a whole declaration, the agent needs to have seen its current v
 
 ## What it can read and run
 
-- The file tools only read and write inside the root, and read the standard library. Paths with `..` and links that lead outside are refused, and searches skip them. Searches also skip hidden files and folders (unless a visible link leads there) and files over 4 MiB. Edits skip them too. An outline or edit lists the files it couldn't read.
+- The file tools only read and write inside the project root, plus read-only access to the standard library. They can also read [local packages](../docs/packages.md) next to the root (such as `../pkg`), but only when `slop.packages` locks them and every lock in the project holds. They never edit a locked package. Other paths containing `..` and links that point outside the root are refused, and searches skip them. Searches and edits also skip hidden files and folders (unless a visible link points to them) and files over 4 MiB. An outline or edit lists any files it couldn't read.
 - If `--root` or `--std-root` is a link, the server follows it once, when it starts.
 - Only `slop_edit` and `slop_rename` write to your project. They check the files again just before saving. Avoid editing the same files at the same time, since another write can still land between the check and the save. With `--read-only`, neither tool writes anything.
 - `suite` runs your project's programs, just like `slop test`. They can do whatever their effects allow, even outside the root. Without `suite`, `slop_receipt` still compiles and runs functions that have a contract but no effects, to try them on generated inputs. Pass `"skip": ["inputs"]` to leave that out.

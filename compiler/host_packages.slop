@@ -1,6 +1,11 @@
 // A package's name is its public identity. Keep physical paths in the
 // loader, separate from the names and digest shared across checkouts.
-type LocalPackage = {name:Bytes,dir:Bytes,digest:Bytes}
+// Each package can have a manifest of its own. "owner" is the first one that
+// declares this package, numbered as in SourceFile.package.
+type LocalPackage = {name:Bytes,dir:Bytes,digest:Bytes,manifest:Bytes,owner:usize,direct:Bool,open:Bool}
+type PackageRow = {name:Bytes,path:Bytes,digest:Bytes}
+// Where the row of each name starts in the text, in order.
+type PackageRows = {data:Bytes,starts:WordMap}
 
 fn package_error(in self:Compiler,name code message:Bytes)->Unit = {
  let text=if name=="" then message else sentence(name,": ",message)
@@ -17,7 +22,10 @@ fn package_tree(in self:Compiler,name dir:Bytes)->PathTree = {
  scan_tree_rules(dir,32+8,1,usize_max()-1,0,"*\n!*/\n!*.slop\n")
 }
 
-fn package_digest(in self:Compiler,name dir:Bytes,files:PathTree)->Bytes = {
+// A package's own manifest adds the names and digests that it locks. A lock
+// then covers everything below it. Directories stay out, so that a checkout
+// can move. Without any rows, the digest only covers the sources.
+fn locked_digest(in self:Compiler,name dir:Bytes,files:PathTree,rows:PackageRows)->Bytes = {
  let framed=buffer()
  let start=if dir=="/" then 1 else dir.len+1
  for i in 0..tree_len(files) {
@@ -33,7 +41,23 @@ fn package_digest(in self:Compiler,name dir:Bytes,files:PathTree)->Bytes = {
    focus_frame(framed,src)
   }
  }
+ let count=map_len(rows.starts)
+ if count>0 {
+  // No source has this name, so the two kinds of fields can't be confused.
+  focus_frame(framed,"slop.packages")
+  let order=focus_order(rows.starts)
+  for i in 0..count {
+   let row=manifest_row(rows,word_get(order,i))
+   focus_frame(framed,row.name)
+   focus_frame(framed,row.digest)
+  }
+ }
  package_sha256(buf_take_bytes(framed))
+}
+
+fn package_digest(in self:Compiler,name dir:Bytes,files:PathTree)->Bytes = {
+ let rows=manifest_rows(package_manifest(root_child(dir,"slop.packages")))
+ locked_digest(name,dir,files,rows)
 }
 
 fn print_package_digest(mut self:Compiler,path:Bytes)->Unit = {
@@ -47,12 +71,30 @@ fn print_package_digest(mut self:Compiler,path:Bytes)->Unit = {
   package_error("","package_root","expected a package directory without symlinks")
  }
  let dir=real_path(chosen)
- print_line(package_digest("",dir,package_tree("",dir)))
+ let files=package_tree("",dir)
+ self.diag_path=root_child(dir,"slop.packages")
+ let rows=manifest_rows(package_manifest(self.diag_path))
+ self.diag_path=path
+ print_line(locked_digest("",dir,files,rows))
 }
 
-// One leading ../ selects the project's parent. Never normalize away
-// a later .. or a symlink in the manifest's relative path.
-fn package_directory(in self:Compiler,name path:Bytes)->Bytes = {
+// The project is number 0 and self.packages[i] is number i+1.
+fn owner_directory(in self:Compiler,owner:usize)->Bytes =
+ if owner==0 then self.root_dir else self.packages[owner-1].dir
+
+fn owner_manifest(in self:Compiler,owner:usize)->Bytes = root_child(owner_directory(owner),"slop.packages")
+
+fn package_number(in self:Compiler,name:Bytes)->usize = {
+ let mut number=0
+ for i in 0..self.packages.len {
+  if self.packages[i].name==name { number=i+1 }
+ }
+ number
+}
+
+// One leading ../ selects the parent of the folder with the manifest. Never
+// normalize away a later .. or a symlink in the manifest's relative path.
+fn package_directory(in self:Compiler,owner:usize,name path:Bytes)->Bytes = {
  let sibling=starts_with(path,0,"../")
  let first=if sibling then 3 else 0
  let mut i=first
@@ -64,10 +106,18 @@ fn package_directory(in self:Compiler,name path:Bytes)->Bytes = {
   }
   i=end+1
  }
- let base=if sibling then entry_directory(self.root_dir) else self.root_dir
- let dir=root_child(base,path[first..path.len])
+ let from=owner_directory(owner)
+ root_child(if sibling then entry_directory(from) else from,path[first..path.len])
+}
+
+// Package names are shared by the whole program. A project directory must
+// not hide one, and a package must not hide what its own manifest declares.
+fn check_package_directory(in self:Compiler,owner:usize,name dir:Bytes)->Unit = {
  if under_root(dir,self.root_dir) || is_directory(root_child(self.root_dir,name)) {
   package_error(name,"package_conflict","package conflicts with a project directory")
+ }
+ if owner!=0 && is_directory(root_child(owner_directory(owner),name)) {
+  package_error(name,"package_conflict",join_bytes("package conflicts with a directory in ",self.packages[owner-1].name))
  }
  for j in 0..self.packages.len {
   let other=self.packages[j]
@@ -75,7 +125,6 @@ fn package_directory(in self:Compiler,name path:Bytes)->Bytes = {
    package_error(name,"package_conflict",join_bytes("package overlaps ",other.name))
   }
  }
- dir
 }
 
 fn check_package_roots(in self:Compiler)->Unit = if self.std_dir!="" {
@@ -87,7 +136,7 @@ fn check_package_roots(in self:Compiler)->Unit = if self.std_dir!="" {
  }
 }
 
-fn package_row(mut self:Compiler,row:Bytes)->Unit = {
+fn package_row(in self:Compiler,row:Bytes)->PackageRow = {
  let sep=" \t"
  let split=find_any(row,0,sep)
  let name=row[0..split]
@@ -99,17 +148,77 @@ fn package_row(mut self:Compiler,row:Bytes)->Unit = {
  if name=="std" || !letter(name[0]) || keyword(name) || token_end(word(name,0))!=name.len {
   package_error(name,"package_name","expected a package identifier other than std")
  }
- for j in 0..self.packages.len {
-  if self.packages[j].name==name { package_error(name,"package_name","duplicate package name") }
- }
  if start==end || digest.len!=64 || skip_any(digest,0,"0123456789abcdef")!=64 || skip_any(row,last,sep)!=row.len {
   package_error(name,"package_manifest","expected NAME DIRECTORY SHA256 with a lowercase hex digest")
  }
- let dir=package_directory(name,row[start..end])
+ PackageRow(name,row[start..end],digest)
+}
+
+fn manifest_rows(in self:Compiler,data:Bytes)->PackageRows = {
+ let starts=word_map()
+ let mut start=0
+ while start<data.len decreases data.len-start {
+  let end=find_any(data,start,"\r\n")
+  let i=skip_any(data,start," \t")
+  if i<end && data[i]!=35 {
+   let name=package_row(data[i..end]).name
+   if map_has(starts,name) { package_error(name,"package_name","duplicate package name") }
+   map_put(starts,name,i)
+  }
+  start=end+1
+ }
+ PackageRows(data,starts)
+}
+
+fn manifest_row(in self:Compiler,rows:PackageRows,index:usize)->PackageRow = {
+ let start=map_get(rows.starts,map_key(rows.starts,index))
+ let data=rows.data
+ package_row(data[start..find_any(data,start,"\r\n")])
+}
+
+// Only packages whose own manifests are still loading are open. They come in
+// the order in which each one led to the next.
+fn package_loop(in self:Compiler,number:usize)->Bytes = {
+ let mut text=self.packages[number-1].name
+ for i in number..self.packages.len {
+  if self.packages[i].open { text=sentence(text," -> ",self.packages[i].name) }
+ }
+ sentence(text," -> ",self.packages[number-1].name)
+}
+
+// Two manifests can share a package, but only the same copy of it.
+fn share_package(mut self:Compiler,owner number:usize,row:PackageRow)->Unit = {
+ let known=self.packages[number-1]
+ if known.open { package_error(row.name,"package_cycle",join_bytes("packages depend on each other: ",package_loop(number))) }
+ let first=join_bytes(" in ",owner_manifest(known.owner))
+ if known.digest!=row.digest {
+  package_error(row.name,"package_conflict",sentence("locked as ",row.digest,sentence(" here but as ",known.digest,first)))
+ }
+ let dir=package_directory(owner,row.name,row.path)
+ if known.dir!=dir {
+  package_error(row.name,"package_conflict",sentence("found at ",dir,sentence(" here but at ",known.dir,first)))
+ }
+ if owner==0 { self.packages[number-1].direct=true }
+}
+
+fn load_package(mut self:Compiler,owner:usize,row:PackageRow)->Unit = {
+ let number=package_number(row.name)
+ if number!=0 then share_package(owner,number,row) else add_package(owner,row)
+}
+
+fn add_package(mut self:Compiler,owner:usize,row:PackageRow)->Unit = {
+ let name=row.name
+ let dir=package_directory(owner,name,row.path)
+ check_package_directory(owner,name,dir)
  let files=package_tree(name,dir)
- let actual=package_digest(name,dir,files)
- if actual!=digest {
-  package_error(name,"package_digest",sentence("expected SHA-256 ",digest,join_bytes(", actual ",actual)))
+ let here=self.diag_path
+ // Report a problem in the package's own manifest there.
+ self.diag_path=root_child(dir,"slop.packages")
+ let rows=manifest_rows(package_manifest(self.diag_path))
+ self.diag_path=here
+ let actual=locked_digest(name,dir,files,rows)
+ if actual!=row.digest {
+  package_error(name,"package_digest",sentence("expected SHA-256 ",row.digest,join_bytes(", actual ",actual)))
  }
  for i in 1..tree_len(files) {
   if tree_kind(files,i)==1 {
@@ -117,7 +226,12 @@ fn package_row(mut self:Compiler,row:Bytes)->Unit = {
    self.package_sources.push(tree_bytes(files,i))
   }
  }
- self.packages.push(LocalPackage(name,dir,digest))
+ self.packages.push(LocalPackage(name,dir,row.digest,rows.data,owner,owner==0,true))
+ let added=self.packages.len
+ self.diag_path=root_child(dir,"slop.packages")
+ for i in 0..map_len(rows.starts) { load_package(added,manifest_row(rows,i)) }
+ self.diag_path=here
+ self.packages[added-1].open=false
 }
 
 fn package_manifest(in self:Compiler,path:Bytes)->Bytes = {
@@ -142,13 +256,8 @@ fn load_packages(mut self:Compiler)->Unit = {
  if data!="" {
   self.manifest=data
   self.package_files=word_map()
-  let mut start=0
-  while start<data.len decreases data.len-start {
-   let end=find_any(data,start,"\r\n")
-   let i=skip_any(data,start," \t")
-   if i<end && data[i]!=35 { package_row(data[i..end]) }
-   start=end+1
-  }
+  let rows=manifest_rows(data)
+  for i in 0..map_len(rows.starts) { load_package(0,manifest_row(rows,i)) }
   check_package_roots()
  }
 }
@@ -177,13 +286,31 @@ fn import_root(in self:Compiler,item:usize)->ImportRoot = {
  let mut package=if standard then 0 else self.modules[module_of(item)].package
  let mut first=if standard then 1 else 0
  if self.packages.len>0 && !standard && arity(site)>1 {
-  let name=original(child(site,0))
-  for i in 0..self.packages.len {
-   if self.packages[i].name==name {
-    package=i+1
-    first=1
-   }
+  let number=package_number(original(child(site,0)))
+  if number!=0 {
+   package=number
+   first=1
   }
  }
  ImportRoot(standard,package,first)
+}
+
+// The project and each package with a manifest can only import what their own
+// manifest declares. A package without one sees the project's packages. Never
+// fall back to a local directory with the name of another package.
+fn check_package_import(mut self:Compiler,item:usize)->Unit = {
+ let base=self.modules[module_of(item)]
+ let site=child(item,0)
+ if self.packages.len>0 && !base.standard && arity(site)>1 {
+  let name=original(child(site,0))
+  let number=package_number(name)
+  if number!=0 {
+   let rows=manifest_rows(if base.package==0 then "" else self.packages[base.package-1].manifest)
+   let strict=map_len(rows.starts)>0
+   if !(if strict then map_has(rows.starts,name) else self.packages[number-1].direct) {
+    let owner=if strict then base.package else 0
+    module_issue(site,"package_undeclared",sentence(name," is not declared in ",owner_manifest(owner)))
+   }
+  }
+ }
 }

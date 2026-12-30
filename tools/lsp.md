@@ -109,6 +109,8 @@ A project is a folder that you open in the editor, or the one after `--root DIR`
 
 Every `.slop` file below that folder counts, except in folders whose name starts with a dot. A Git repository or worktree in such a folder is a project of its own. So is a folder inside your project that you open too: each file belongs to the innermost project.
 
+The server also follows the locks in `slop.packages` to [local packages](../docs/packages.md) next to the project. You can complete their names in a `use` line, view their signatures, and jump to their files. If a lock doesn't match, the error appears on its line in `slop.packages`, or in the program if that manifest lives outside the project. Renaming a symbol inside a locked package is refused.
+
 For a file outside any project, or a new file without a name, the server only checks the syntax and builds the outline.
 
 `--std-root DIR` chooses another standard library.

@@ -16,6 +16,8 @@ import tempfile
 import textwrap
 import unittest
 
+from bootstrap.test_packages import digest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REAL_CC = shutil.which("cc")
@@ -1057,6 +1059,110 @@ exit $status""", compiler)
                 self.assertEqual(self.records(), [])
                 self.tool("compiler", f"exec {real}", compiler)
                 self.run_suite("one", *flags, ran="one", status=1)
+
+    PACKAGES = {
+        "pkg/calc.slop": "use more.deep.{hi}\nuse util.bits.{end}\npub fn word()->Bytes = if end()==\"!\" then hi() else end()\n",
+        "pkg/more/deep.slop": "use local.{as_is}\npub fn hi()->Bytes = as_is()\n",
+        "pkg/local.slop": 'pub fn as_is()->Bytes = "hi"\n',
+        "pkg/spare.slop": "pub fn spare()->usize = 1\n",
+        "util/bits.slop": 'pub fn end()->Bytes = "!"\n',
+        "util/spare.slop": "// Nothing imports this.\n",
+        "project/pack.slop": 'use math.calc.{word}\nfn main()->usize = if word()=="hi" then 0 else 1\n',
+    }
+
+    def packages(self):
+        """Lock a package next to the project, which locks another one. The test pack uses both, and the test alone neither."""
+        for name, text in self.PACKAGES.items():
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.suite.write_text("pack\tpack.slop\t\t\t\t0\nalone\talone.slop\t\t\t\t0\n")
+        self.lock, self.nested = self.project / "slop.packages", self.work / "pkg/slop.packages"
+        self.relock()
+
+    def relock(self):
+        self.nested.write_text(f"util ../util {digest(self.work / 'util')}\n")
+        self.lock.write_text(f"math ../pkg {digest(self.work / 'pkg')}\n")
+
+    def test_locked_packages(self):
+        self.packages()
+        self.run_suite(ran="pack alone")
+        self.run_suite(ran="")
+        # A lock covers every file of a package, so a change in any of them counts for every program of the project.
+        for name in ("pkg/calc.slop", "pkg/more/deep.slop", "pkg/spare.slop", "util/bits.slop", "util/spare.slop"):
+            with self.subTest(name):
+                self.change(self.work / name)
+                self.relock()
+                self.run_suite(ran="pack alone")
+                self.run_suite(ran="")
+                (self.work / name).write_text(self.PACKAGES[name])
+                self.relock()
+                self.run_suite(ran="")
+        (self.work / "util/bits.slop").write_text(self.PACKAGES["util/bits.slop"].replace("!", "BROKEN"))
+        self.relock()
+        self.run_suite("pack", ran="pack", status=1)
+        self.run_suite("pack", ran="pack", status=1)
+        # Only what a manifest says matters, not how.
+        (self.work / "util/bits.slop").write_text(self.PACKAGES["util/bits.slop"])
+        self.relock()
+        self.lock.write_text("# Numbers\n\n" + self.lock.read_text().replace(" ", "\t"))
+        self.run_suite(ran="")
+
+    def test_a_broken_lock_is_never_an_old_pass(self):
+        """Nobody locks these changes, so every program of the project has to fail, whatever it uses."""
+        self.packages()
+        self.run_suite(ran="pack alone")
+        lock, nested = self.lock.read_text(), self.nested.read_text()
+        cases = {
+            "a file that the program uses": lambda: self.change(self.work / "pkg/calc.slop"),
+            "a file further down": lambda: self.change(self.work / "util/bits.slop"),
+            "a file that no program uses": lambda: self.change(self.work / "util/spare.slop"),
+            "a new file": lambda: (self.work / "pkg/new.slop").write_text(""),
+            "a file is gone": (self.work / "pkg/spare.slop").unlink,
+            "a link to the same file": lambda: ((self.work / "pkg/spare.slop").rename(self.work / "spare"), (self.work / "pkg/spare.slop").symlink_to(self.work / "spare")),
+            "the lock of the project": lambda: self.lock.write_text(lock.replace(lock[-9:-1], "00000000")),
+            "the lock of the package": lambda: self.nested.write_text(nested.replace(nested[-9:-1], "00000000")),
+            "the package has no manifest": self.nested.unlink,
+            "a row without a digest": lambda: self.lock.write_text("math ../pkg\n"),
+            "a zero byte": lambda: self.lock.write_text(lock + "\0"),
+            "the manifest is a link": lambda: (self.lock.rename(self.work / "lock"), self.lock.symlink_to(self.work / "lock")),
+            "a folder with the name of the package": (self.project / "math").mkdir,
+        }
+        for name, damage in cases.items():
+            with self.subTest(name):
+                damage()
+                for flags in ((), ("--jobs", "1")):
+                    shown = self.run_suite(*flags, ran="pack alone", status=2)
+                    self.assertNotIn("PASS", shown)
+                    self.assertNotIn("unchanged", shown)
+                for path in (self.work / "pkg", self.work / "util", self.project / "math"):
+                    shutil.rmtree(path, ignore_errors=True)
+                self.lock.unlink()
+                self.packages()
+                # The old passes are still about these files.
+                self.run_suite(ran="")
+        # Without a manifest, only one of the programs still compiles.
+        self.lock.unlink()
+        self.run_suite(ran="pack alone", status=2)
+
+    def test_a_manifest_that_changes_during_the_build_is_noticed(self):
+        self.packages()
+        shutil.copytree(self.work / "pkg", self.work / "good")
+        (self.work / "pkg/local.slop").write_text(self.PACKAGES["pkg/local.slop"].replace("hi", "BROKEN"))
+        good = self.work / "manifest"
+        good.write_text(f"math ../good {digest(self.work / 'good')}\n")
+        self.relock()
+        compiler, real = self.slop / "build/slopc", f'"{self.work}/slopc" --std-root "{ROOT}/std" "$@"'
+        self.tool("compiler", f"""case "$*" in *--index*|*--module-map*) exec {real} ;; esac
+mv "{self.lock}" "{self.work}/aside"; cp "{good}" "{self.lock}"
+{real}
+status=$?
+mv "{self.work}/aside" "{self.lock}"
+exit $status""", compiler)
+        self.run_suite("pack", ran="pack")
+        self.assertEqual(self.records(), [])
+        self.tool("compiler", f"exec {real}", compiler)
+        self.run_suite("pack", ran="pack", status=1)
 
     def test_an_edit_next_to_a_look_at_the_files_is_noticed(self):
         """The files are read between the two looks. Change one right before the first and right after the second."""

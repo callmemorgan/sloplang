@@ -23,7 +23,7 @@ Read and edit
   slop changes [BASE [HEAD]]          Compare revisions
 
 More commands
-  refs  rename  holes  migrate  cover  receipt  fuzz  cache
+  refs  rename  holes  migrate  cover  receipt  fuzz  cache  pkg
   certify  lib  wasm  verify  mcp  lsp  completions  --version
   grep  fd  du  jq  awk  csv  diff  parallel  xargs
 
@@ -76,6 +76,7 @@ print_help() {
         '       slop doctor [--json]' \
         '       slop cache (status | prune | clear) [--json]' \
         '       slop init [DIR]' \
+        '       slop pkg (digest DIR | lock NAME DIR [--root DIR | --manifest FILE] | check [DIR])' \
         '       slop completions (bash | zsh | fish)' \
         '       slop guide' \
         '       slop --version' \
@@ -110,6 +111,7 @@ print_help() {
         'Use refs to find where a name is declared, every place that uses it, or the functions that do.' \
         'Use mcp to give a coding agent these tools through the Model Context Protocol.' \
         'Use lsp to give an editor these tools through the Language Server Protocol.' \
+        'Use pkg to lock a local package in slop.packages, or to check every lock that a project leads to.' \
         'Use changes to see what an edit or a branch does to effects, contracts, proofs and signatures. Add --strict to fail after a regression.' \
         'Use --no-z3 to make a fresh proof with check, build, run, test, lib, wasm or focus --prove.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
@@ -551,7 +553,7 @@ case $asked in
             "$SLOP_TEST_PYTHON" -I -S "$SLOP_TEST_HELPER" publish </dev/null 2>/dev/null || :
         fi
         exit "$status" ;;
-    doctor|cache|init|completions|wasm|lib|certify|verify|fmt|fuzz|rename|migrate|holes|cover|receipt|changes|refs|mcp|lsp)
+    doctor|cache|init|pkg|completions|wasm|lib|certify|verify|fmt|fuzz|rename|migrate|holes|cover|receipt|changes|refs|mcp|lsp)
         mode=$1
         shift
         if [ "$mode" = fmt ] && [ -t 0 ]; then
@@ -572,6 +574,7 @@ case $asked in
             receipt) need='A receipt needs Python.' ;;
             refs) need='Finding uses needs Python.' ;;
             changes) need='Comparing versions needs Python.' ;;
+            pkg) need='Locking packages needs Python.' ;;
             mcp) script=mcp_server need='The MCP server needs Python.' ;;
             lsp) script=lsp_server need='The language server needs Python.' ;;
         esac
