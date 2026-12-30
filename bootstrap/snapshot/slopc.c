@@ -176,8 +176,23 @@ typedef struct {
 Bytes f_name;
 Bytes f_dir;
 Bytes f_digest;
+Bytes f_manifest;
+size_t f_owner;
+bool f_direct;
+bool f_open;
 } ty_LocalPackage;
-SL_LOCAL ty_LocalPackage sl_LocalPackage(Bytes v_name, Bytes v_dir, Bytes v_digest) { return (ty_LocalPackage){v_name, v_dir, v_digest}; }
+SL_LOCAL ty_LocalPackage sl_LocalPackage(Bytes v_name, Bytes v_dir, Bytes v_digest, Bytes v_manifest, size_t v_owner, bool v_direct, bool v_open) { return (ty_LocalPackage){v_name, v_dir, v_digest, v_manifest, v_owner, v_direct, v_open}; }
+typedef struct {
+Bytes f_name;
+Bytes f_path;
+Bytes f_digest;
+} ty_PackageRow;
+SL_LOCAL ty_PackageRow sl_PackageRow(Bytes v_name, Bytes v_path, Bytes v_digest) { return (ty_PackageRow){v_name, v_path, v_digest}; }
+typedef struct {
+Bytes f_data;
+WordMap f_starts;
+} ty_PackageRows;
+SL_LOCAL ty_PackageRows sl_PackageRows(Bytes v_data, WordMap v_starts) { return (ty_PackageRows){v_data, v_starts}; }
 typedef struct {
 bool f_standard;
 size_t f_package;
@@ -1437,15 +1452,27 @@ static bool sl_separates_by(const Compiler * v_self, size_t v_branch, size_t v_x
 static bool sl_guarded_split(const Compiler * v_self, size_t v_call, size_t v_a, size_t v_b);
 static void sl_package_error(const Compiler * v_self, Bytes v_name, Bytes v_code, Bytes v_message);
 static PathTree sl_package_tree(const Compiler * v_self, Bytes v_name, Bytes v_dir);
+static Bytes sl_locked_digest(const Compiler * v_self, Bytes v_name, Bytes v_dir, PathTree v_files, ty_PackageRows v_rows);
 static Bytes sl_package_digest(const Compiler * v_self, Bytes v_name, Bytes v_dir, PathTree v_files);
 static void sl_print_package_digest(Compiler * v_self, Bytes v_path);
-static Bytes sl_package_directory(const Compiler * v_self, Bytes v_name, Bytes v_path);
+static Bytes sl_owner_directory(const Compiler * v_self, size_t v_owner);
+static Bytes sl_owner_manifest(const Compiler * v_self, size_t v_owner);
+static size_t sl_package_number(const Compiler * v_self, Bytes v_name);
+static Bytes sl_package_directory(const Compiler * v_self, size_t v_owner, Bytes v_name, Bytes v_path);
+static void sl_check_package_directory(const Compiler * v_self, size_t v_owner, Bytes v_name, Bytes v_dir);
 static void sl_check_package_roots(const Compiler * v_self);
-static void sl_package_row(Compiler * v_self, Bytes v_row);
+static ty_PackageRow sl_package_row(const Compiler * v_self, Bytes v_row);
+static ty_PackageRows sl_manifest_rows(const Compiler * v_self, Bytes v_data);
+static ty_PackageRow sl_manifest_row(const Compiler * v_self, ty_PackageRows v_rows, size_t v_index);
+static Bytes sl_package_loop(const Compiler * v_self, size_t v_number);
+static void sl_share_package(Compiler * v_self, size_t v_owner, size_t v_number, ty_PackageRow v_row);
+static void sl_load_package(Compiler * v_self, size_t v_owner, ty_PackageRow v_row);
+static void sl_add_package(Compiler * v_self, size_t v_owner, ty_PackageRow v_row);
 static Bytes sl_package_manifest(const Compiler * v_self, Bytes v_path);
 static void sl_load_packages(Compiler * v_self);
 static void sl_package_frames(const Compiler * v_self, Buffer v_dst);
 static ty_ImportRoot sl_import_root(const Compiler * v_self, size_t v_item);
+static void sl_check_package_import(Compiler * v_self, size_t v_item);
 static ty_Lookahead sl_scan_one(Bytes v_src, size_t v_start, bool v_newline);
 static ty_Lookahead sl_look(Bytes v_src, size_t v_start);
 static void sl_set_current(Parser * v_self, ty_Lookahead v_t);
@@ -24073,8 +24100,8 @@ size_t t_49;
 size_t t_102;
 size_t t_131;
 size_t t_125;
-Bytes t_181;
-size_t t_170;
+Bytes t_185;
+size_t t_174;
 {
 Buffer v_name = sl_buffer();
 (void)v_name;
@@ -24126,12 +24153,13 @@ if (((v_i>((size_t)0)) && (!(t_131 = (t_125 = (v_unit.f_root).f_raw, sl_child(v_
 sl_module_issue(v_self, v_item, SL_BYTES("use_order"), SL_BYTES("use must precede declarations"));
 }
 }
+sl_check_package_import(v_self, v_item);
 ty_ImportRoot v_base = sl_import_root(v_self, v_item);
 (void)v_base;
 sl_import_path(v_self, v_item, v_base, v_name);
 Bytes v_path = sl_buf_bytes(v_name);
 (void)v_path;
-(t_181 = ((t_170 = v_base.f_package, (t_170==((size_t)0))) ? sl_real_path(v_path) : v_path), sl_visit_module(v_self, t_181, v_item, v_base));
+(t_185 = ((t_174 = v_base.f_package, (t_174==((size_t)0))) ? sl_real_path(v_path) : v_path), sl_visit_module(v_self, t_185, v_item, v_base));
 }
 }
 }
@@ -24615,12 +24643,13 @@ sl_package_error(v_self, v_name, SL_BYTES("package_root"), SL_BYTES("expected a 
 }
 return (t_41 = add(((size_t)32), ((size_t)8)), t_48 = (t_45 = sl_usize_max(), sub(t_45, ((size_t)1))), sl_scan_tree_rules(v_dir, t_41, ((size_t)1), t_48, ((size_t)0), SL_BYTES("*\n!*/\n!*.slop\n")));
 }
-static Bytes sl_package_digest(const Compiler * v_self, Bytes v_name, Bytes v_dir, PathTree v_files) {
+static Bytes sl_locked_digest(const Compiler * v_self, Bytes v_name, Bytes v_dir, PathTree v_files, ty_PackageRows v_rows) {
 (void)v_self;
 (void)v_name;
 (void)v_dir;
 (void)v_files;
-size_t t_62;
+(void)v_rows;
+size_t t_65;
 Buffer v_framed = sl_buffer();
 (void)v_framed;
 size_t v_start = (equal(v_dir, SL_BYTES("/")) ? ((size_t)1) : add(v_dir.len, ((size_t)1)));
@@ -24633,7 +24662,7 @@ size_t v_kind = sl_tree_kind(v_files, v_i);
 (void)v_kind;
 Bytes v_path = sl_tree_path(v_files, v_i);
 (void)v_path;
-if ((((t_62 = sl_tree_error(v_files, v_i), (t_62!=((size_t)0))) || ((v_i==((size_t)0)) && (v_kind!=((size_t)2)))) || ((v_kind!=((size_t)1)) && (v_kind!=((size_t)2))))) {
+if ((((t_65 = sl_tree_error(v_files, v_i), (t_65!=((size_t)0))) || ((v_i==((size_t)0)) && (v_kind!=((size_t)2)))) || ((v_kind!=((size_t)1)) && (v_kind!=((size_t)2))))) {
 {
 sl_package_error(v_self, v_name, SL_BYTES("package_source"), sl_join_bytes(SL_BYTES("cannot read package tree or found a non-regular source at "), v_path));
 }
@@ -24652,7 +24681,34 @@ sl_focus_frame(v_framed, v_src);
 }
 }
 }}
+size_t v_count = sl_map_len(v_rows.f_starts);
+(void)v_count;
+if (v_count>((size_t)0)) {
+{
+sl_focus_frame(v_framed, SL_BYTES("slop.packages"));
+Words v_order = sl_focus_order(v_rows.f_starts);
+(void)v_order;
+{
+size_t v_i = ((size_t)0);
+size_t stop = v_count;
+for (; v_i < stop; ++v_i) {
+ty_PackageRow v_row = sl_manifest_row(v_self, v_rows, sl_word_get(v_order, v_i));
+(void)v_row;
+sl_focus_frame(v_framed, v_row.f_name);
+sl_focus_frame(v_framed, v_row.f_digest);
+}}
+}
+}
 return sl_package_sha256(sl_buf_take_bytes(v_framed));
+}
+static Bytes sl_package_digest(const Compiler * v_self, Bytes v_name, Bytes v_dir, PathTree v_files) {
+(void)v_self;
+(void)v_name;
+(void)v_dir;
+(void)v_files;
+ty_PackageRows v_rows = sl_manifest_rows(v_self, sl_package_manifest(v_self, sl_root_child(v_dir, SL_BYTES("slop.packages"))));
+(void)v_rows;
+return sl_locked_digest(v_self, v_name, v_dir, v_files, v_rows);
 }
 static void sl_print_package_digest(Compiler * v_self, Bytes v_path) {
 (void)v_self;
@@ -24693,16 +24749,57 @@ sl_package_error(v_self, SL_BYTES(""), SL_BYTES("package_root"), SL_BYTES("expec
 }
 Bytes v_dir = sl_real_path(v_chosen);
 (void)v_dir;
-sl_print_line(sl_package_digest(v_self, SL_BYTES(""), v_dir, sl_package_tree(v_self, SL_BYTES(""), v_dir)));
+PathTree v_files = sl_package_tree(v_self, SL_BYTES(""), v_dir);
+(void)v_files;
+{
+Bytes value = sl_root_child(v_dir, SL_BYTES("slop.packages"));
+v_self->f_diag_path = value;
+}
+ty_PackageRows v_rows = sl_manifest_rows(v_self, sl_package_manifest(v_self, v_self->f_diag_path));
+(void)v_rows;
+{
+Bytes value = v_path;
+v_self->f_diag_path = value;
+}
+sl_print_line(sl_locked_digest(v_self, SL_BYTES(""), v_dir, v_files, v_rows));
 }
 }
-static Bytes sl_package_directory(const Compiler * v_self, Bytes v_name, Bytes v_path) {
+static Bytes sl_owner_directory(const Compiler * v_self, size_t v_owner) {
+(void)v_self;
+(void)v_owner;
+return ((v_owner==((size_t)0)) ? v_self->f_root_dir : (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (sub(v_owner, ((size_t)1))))).f_dir);
+}
+static Bytes sl_owner_manifest(const Compiler * v_self, size_t v_owner) {
+(void)v_self;
+(void)v_owner;
+Bytes t_13;
+return (t_13 = sl_owner_directory(v_self, v_owner), sl_root_child(t_13, SL_BYTES("slop.packages")));
+}
+static size_t sl_package_number(const Compiler * v_self, Bytes v_name) {
 (void)v_self;
 (void)v_name;
+Bytes t_28;
+size_t v_number = ((size_t)0);
+(void)v_number;
+{
+size_t v_i = ((size_t)0);
+size_t stop = (v_self->f_packages).len;
+for (; v_i < stop; ++v_i) {
+if ((t_28 = (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (v_i))).f_name, equal(t_28, v_name))) {
+{
+v_number = SL_NEXT_PROVEN(v_i, ((size_t)1));
+}
+}
+}}
+return v_number;
+}
+static Bytes sl_package_directory(const Compiler * v_self, size_t v_owner, Bytes v_name, Bytes v_path) {
+(void)v_self;
+(void)v_owner;
+(void)v_name;
 (void)v_path;
-size_t t_45;
-Bytes t_149;
-Bytes t_184;
+size_t t_48;
+Bytes t_130;
 bool v_sibling = sl_starts_with(v_path, ((size_t)0), SL_BYTES("../"));
 (void)v_sibling;
 size_t v_first = (v_sibling ? ((size_t)3) : ((size_t)0));
@@ -24714,9 +24811,9 @@ size_t previous = 0;
 bool entered = false;
 (void)previous; (void)entered;
 while (v_i<=v_path.len) {
-size_t before = (t_45 = add(v_path.len, ((size_t)1)), sub(t_45, v_i));
+size_t before = (t_48 = add(v_path.len, ((size_t)1)), sub(t_48, v_i));
 if (entered) {
-progress(t_45, previous, v_i);
+progress(t_48, previous, v_i);
 }
 previous = before;
 entered = true;
@@ -24731,13 +24828,27 @@ sl_package_error(v_self, v_name, SL_BYTES("package_path"), SL_BYTES("expected a 
 }
 v_i = add(v_end, ((size_t)1));
 }}
-Bytes v_base = (v_sibling ? sl_entry_directory(v_self->f_root_dir) : v_self->f_root_dir);
-(void)v_base;
-Bytes v_dir = sl_root_child(v_base, slice(v_path, v_first, v_path.len));
+Bytes v_from = sl_owner_directory(v_self, v_owner);
+(void)v_from;
+return (t_130 = (v_sibling ? sl_entry_directory(v_from) : v_from), sl_root_child(t_130, slice(v_path, v_first, v_path.len)));
+}
+static void sl_check_package_directory(const Compiler * v_self, size_t v_owner, Bytes v_name, Bytes v_dir) {
+(void)v_self;
+(void)v_owner;
+(void)v_name;
 (void)v_dir;
-if ((sl_under_root(v_dir, v_self->f_root_dir) || sl_is_directory((t_149 = v_self->f_root_dir, sl_root_child(t_149, v_name))))) {
+Bytes t_24;
+Bytes t_51;
+Bytes t_99;
+{
+if ((sl_under_root(v_dir, v_self->f_root_dir) || sl_is_directory((t_24 = v_self->f_root_dir, sl_root_child(t_24, v_name))))) {
 {
 sl_package_error(v_self, v_name, SL_BYTES("package_conflict"), SL_BYTES("package conflicts with a project directory"));
+}
+}
+if (((v_owner!=((size_t)0)) && sl_is_directory((t_51 = sl_owner_directory(v_self, v_owner), sl_root_child(t_51, v_name))))) {
+{
+sl_package_error(v_self, v_name, SL_BYTES("package_conflict"), sl_join_bytes(SL_BYTES("package conflicts with a directory in "), (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (sub(v_owner, ((size_t)1))))).f_name));
 }
 }
 {
@@ -24746,13 +24857,13 @@ size_t stop = (v_self->f_packages).len;
 for (; v_j < stop; ++v_j) {
 ty_LocalPackage v_other = SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (v_j));
 (void)v_other;
-if (((t_184 = v_other.f_dir, sl_under_root(t_184, v_dir)) || sl_under_root(v_dir, v_other.f_dir))) {
+if (((t_99 = v_other.f_dir, sl_under_root(t_99, v_dir)) || sl_under_root(v_dir, v_other.f_dir))) {
 {
 sl_package_error(v_self, v_name, SL_BYTES("package_conflict"), sl_join_bytes(SL_BYTES("package overlaps "), v_other.f_name));
 }
 }
 }}
-return v_dir;
+}
 }
 static void sl_check_package_roots(const Compiler * v_self) {
 (void)v_self;
@@ -24777,17 +24888,13 @@ if (((t_32 = v_self->f_std_dir, sl_under_root(t_32, v_pkg.f_dir)) || (t_40 = v_p
 }
 }
 }
-static void sl_package_row(Compiler * v_self, Bytes v_row) {
+static ty_PackageRow sl_package_row(const Compiler * v_self, Bytes v_row) {
 (void)v_self;
 (void)v_row;
 size_t t_105;
-Bytes t_137;
-size_t t_174;
-size_t t_187;
-size_t t_272;
-WordMap t_280;
-Bytes t_286;
-{
+size_t t_143;
+size_t t_156;
+Bytes t_181;
 Bytes v_sep = SL_BYTES(" \t");
 (void)v_sep;
 size_t v_split = sl_find_any(v_row, ((size_t)0), v_sep);
@@ -24809,44 +24916,213 @@ if ((((equal(v_name, SL_BYTES("std")) || (!sl_letter(at(v_name, ((size_t)0))))) 
 sl_package_error(v_self, v_name, SL_BYTES("package_name"), SL_BYTES("expected a package identifier other than std"));
 }
 }
-{
-size_t v_j = ((size_t)0);
-size_t stop = (v_self->f_packages).len;
-for (; v_j < stop; ++v_j) {
-if ((t_137 = (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (v_j))).f_name, equal(t_137, v_name))) {
-{
-sl_package_error(v_self, v_name, SL_BYTES("package_name"), SL_BYTES("duplicate package name"));
-}
-}
-}}
-if (((((v_start==v_end) || (v_digest.len!=((size_t)64))) || (t_174 = sl_skip_any(v_digest, ((size_t)0), SL_BYTES("0123456789abcdef")), (t_174!=((size_t)64)))) || (t_187 = sl_skip_any(v_row, v_last, v_sep), (t_187!=v_row.len)))) {
+if (((((v_start==v_end) || (v_digest.len!=((size_t)64))) || (t_143 = sl_skip_any(v_digest, ((size_t)0), SL_BYTES("0123456789abcdef")), (t_143!=((size_t)64)))) || (t_156 = sl_skip_any(v_row, v_last, v_sep), (t_156!=v_row.len)))) {
 {
 sl_package_error(v_self, v_name, SL_BYTES("package_manifest"), SL_BYTES("expected NAME DIRECTORY SHA256 with a lowercase hex digest"));
 }
 }
-Bytes v_dir = sl_package_directory(v_self, v_name, slice(v_row, v_start, v_end));
+return (t_181 = slice(v_row, v_start, v_end), sl_PackageRow(v_name, t_181, v_digest));
+}
+static ty_PackageRows sl_manifest_rows(const Compiler * v_self, Bytes v_data) {
+(void)v_self;
+(void)v_data;
+uint8_t t_59;
+WordMap v_starts = sl_word_map();
+(void)v_starts;
+size_t v_start = ((size_t)0);
+(void)v_start;
+{
+size_t previous = 0;
+bool entered = false;
+(void)previous; (void)entered;
+while (v_start<v_data.len) {
+size_t before = sub(v_data.len, v_start);
+if (entered) {
+progress(v_data.len, previous, v_start);
+}
+previous = before;
+entered = true;
+size_t v_end = sl_find_any(v_data, v_start, SL_BYTES("\r\n"));
+(void)v_end;
+size_t v_i = sl_skip_any(v_data, v_start, SL_BYTES(" \t"));
+(void)v_i;
+if (((v_i<v_end) && (t_59 = at(v_data, v_i), (t_59!=((size_t)35))))) {
+{
+Bytes v_name = (sl_package_row(v_self, slice(v_data, v_i, v_end))).f_name;
+(void)v_name;
+if (sl_map_has(v_starts, v_name)) {
+{
+sl_package_error(v_self, v_name, SL_BYTES("package_name"), SL_BYTES("duplicate package name"));
+}
+}
+sl_map_put(v_starts, v_name, v_i);
+}
+}
+v_start = add(v_end, ((size_t)1));
+}}
+return sl_PackageRows(v_data, v_starts);
+}
+static ty_PackageRow sl_manifest_row(const Compiler * v_self, ty_PackageRows v_rows, size_t v_index) {
+(void)v_self;
+(void)v_rows;
+(void)v_index;
+WordMap t_16;
+WordMap t_20;
+size_t v_start = (t_16 = v_rows.f_starts, sl_map_get(t_16, (t_20 = v_rows.f_starts, sl_map_key(t_20, v_index))));
+(void)v_start;
+Bytes v_data = v_rows.f_data;
+(void)v_data;
+return sl_package_row(v_self, slice(v_data, v_start, sl_find_any(v_data, v_start, SL_BYTES("\r\n"))));
+}
+static Bytes sl_package_loop(const Compiler * v_self, size_t v_number) {
+(void)v_self;
+(void)v_number;
+Bytes v_text = (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (sub(v_number, ((size_t)1))))).f_name;
+(void)v_text;
+{
+size_t v_i = v_number;
+size_t stop = (v_self->f_packages).len;
+for (; v_i < stop; ++v_i) {
+if ((SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (v_i))).f_open) {
+{
+v_text = sl_sentence(v_text, SL_BYTES(" -> "), (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (v_i))).f_name);
+}
+}
+}}
+return sl_sentence(v_text, SL_BYTES(" -> "), (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (sub(v_number, ((size_t)1))))).f_name);
+}
+static void sl_share_package(Compiler * v_self, size_t v_owner, size_t v_number, ty_PackageRow v_row) {
+(void)v_self;
+(void)v_owner;
+(void)v_number;
+(void)v_row;
+Bytes t_30;
+Bytes t_57;
+Bytes t_66;
+Bytes t_74;
+Bytes t_80;
+Bytes t_94;
+Bytes t_102;
+Bytes t_110;
+Bytes t_123;
+{
+ty_LocalPackage v_known = SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (sub(v_number, ((size_t)1))));
+(void)v_known;
+if (v_known.f_open) {
+{
+(t_30 = v_row.f_name, sl_package_error(v_self, t_30, SL_BYTES("package_cycle"), sl_join_bytes(SL_BYTES("packages depend on each other: "), sl_package_loop(v_self, v_number))));
+}
+}
+Bytes v_first = sl_join_bytes(SL_BYTES(" in "), sl_owner_manifest(v_self, v_known.f_owner));
+(void)v_first;
+if ((t_57 = v_known.f_digest, !equal(t_57, v_row.f_digest))) {
+{
+(t_66 = v_row.f_name, sl_package_error(v_self, t_66, SL_BYTES("package_conflict"), (t_74 = v_row.f_digest, sl_sentence(SL_BYTES("locked as "), t_74, (t_80 = v_known.f_digest, sl_sentence(SL_BYTES(" here but as "), t_80, v_first))))));
+}
+}
+Bytes v_dir = (t_94 = v_row.f_name, sl_package_directory(v_self, v_owner, t_94, v_row.f_path));
 (void)v_dir;
+if ((t_102 = v_known.f_dir, !equal(t_102, v_dir))) {
+{
+(t_110 = v_row.f_name, sl_package_error(v_self, t_110, SL_BYTES("package_conflict"), sl_sentence(SL_BYTES("found at "), v_dir, (t_123 = v_known.f_dir, sl_sentence(SL_BYTES(" here but at "), t_123, v_first)))));
+}
+}
+if (v_owner==((size_t)0)) {
+{
+{
+size_t pos = sub(v_number, ((size_t)1));
+bool value = true;
+SL_STATE_SLOT(ty_LocalPackage, v_self->f_packages, pos).f_direct = value;
+}
+}
+}
+}
+}
+static void sl_load_package(Compiler * v_self, size_t v_owner, ty_PackageRow v_row) {
+(void)v_self;
+(void)v_owner;
+(void)v_row;
+{
+size_t v_number = sl_package_number(v_self, v_row.f_name);
+(void)v_number;
+if (v_number!=((size_t)0)) {
+sl_share_package(v_self, v_owner, v_number, v_row);
+} else {
+sl_add_package(v_self, v_owner, v_row);
+}
+}
+}
+static void sl_add_package(Compiler * v_self, size_t v_owner, ty_PackageRow v_row) {
+(void)v_self;
+(void)v_owner;
+(void)v_row;
+Bytes t_103;
+size_t t_126;
+WordMap t_134;
+Bytes t_140;
+Bytes t_172;
+Bytes t_175;
+bool t_183;
+{
+Bytes v_name = v_row.f_name;
+(void)v_name;
+Bytes v_dir = sl_package_directory(v_self, v_owner, v_name, v_row.f_path);
+(void)v_dir;
+sl_check_package_directory(v_self, v_owner, v_name, v_dir);
 PathTree v_files = sl_package_tree(v_self, v_name, v_dir);
 (void)v_files;
-Bytes v_actual = sl_package_digest(v_self, v_name, v_dir, v_files);
-(void)v_actual;
-if (!equal(v_actual, v_digest)) {
+Bytes v_here = v_self->f_diag_path;
+(void)v_here;
 {
-sl_package_error(v_self, v_name, SL_BYTES("package_digest"), sl_sentence(SL_BYTES("expected SHA-256 "), v_digest, sl_join_bytes(SL_BYTES(", actual "), v_actual)));
+Bytes value = sl_root_child(v_dir, SL_BYTES("slop.packages"));
+v_self->f_diag_path = value;
+}
+ty_PackageRows v_rows = sl_manifest_rows(v_self, sl_package_manifest(v_self, v_self->f_diag_path));
+(void)v_rows;
+{
+Bytes value = v_here;
+v_self->f_diag_path = value;
+}
+Bytes v_actual = sl_locked_digest(v_self, v_name, v_dir, v_files, v_rows);
+(void)v_actual;
+if (!equal(v_actual, v_row.f_digest)) {
+{
+sl_package_error(v_self, v_name, SL_BYTES("package_digest"), (t_103 = v_row.f_digest, sl_sentence(SL_BYTES("expected SHA-256 "), t_103, sl_join_bytes(SL_BYTES(", actual "), v_actual))));
 }
 }
 {
 size_t v_i = ((size_t)1);
 size_t stop = sl_tree_len(v_files);
 for (; v_i < stop; ++v_i) {
-if (t_272 = sl_tree_kind(v_files, v_i), (t_272==((size_t)1))) {
+if (t_126 = sl_tree_kind(v_files, v_i), (t_126==((size_t)1))) {
 {
-(t_280 = v_self->f_package_files, t_286 = sl_tree_path(v_files, v_i), sl_map_put(t_280, t_286, (v_self->f_package_sources).len));
+(t_134 = v_self->f_package_files, t_140 = sl_tree_path(v_files, v_i), sl_map_put(t_134, t_140, (v_self->f_package_sources).len));
 SL_VEC_PUSH(Bytes, &v_self->f_package_sources, (sl_tree_bytes(v_files, v_i)));
 }
 }
 }}
-SL_VEC_PUSH(ty_LocalPackage, &v_self->f_packages, (sl_LocalPackage(v_name, v_dir, v_digest)));
+SL_VEC_PUSH(ty_LocalPackage, &v_self->f_packages, ((t_172 = v_row.f_digest, t_175 = v_rows.f_data, t_183 = (v_owner==((size_t)0)), sl_LocalPackage(v_name, v_dir, t_172, t_175, v_owner, t_183, true))));
+size_t v_added = (v_self->f_packages).len;
+(void)v_added;
+{
+Bytes value = sl_root_child(v_dir, SL_BYTES("slop.packages"));
+v_self->f_diag_path = value;
+}
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_map_len(v_rows.f_starts);
+for (; v_i < stop; ++v_i) {
+sl_load_package(v_self, v_added, sl_manifest_row(v_self, v_rows, v_i));
+}}
+{
+Bytes value = v_here;
+v_self->f_diag_path = value;
+}
+{
+size_t pos = sub(v_added, ((size_t)1));
+bool value = false;
+SL_STATE_SLOT(ty_LocalPackage, v_self->f_packages, pos).f_open = value;
+}
 }
 }
 static Bytes sl_package_manifest(const Compiler * v_self, Bytes v_path) {
@@ -24882,7 +25158,6 @@ return v_data;
 static void sl_load_packages(Compiler * v_self) {
 (void)v_self;
 Bytes t_12;
-uint8_t t_88;
 {
 {
 Bytes value = (t_12 = v_self->f_root_dir, sl_root_child(t_12, SL_BYTES("slop.packages")));
@@ -24900,29 +25175,13 @@ v_self->f_manifest = value;
 WordMap value = sl_word_map();
 v_self->f_package_files = value;
 }
-size_t v_start = ((size_t)0);
-(void)v_start;
+ty_PackageRows v_rows = sl_manifest_rows(v_self, v_data);
+(void)v_rows;
 {
-size_t previous = 0;
-bool entered = false;
-(void)previous; (void)entered;
-while (v_start<v_data.len) {
-size_t before = sub(v_data.len, v_start);
-if (entered) {
-progress(v_data.len, previous, v_start);
-}
-previous = before;
-entered = true;
-size_t v_end = sl_find_any(v_data, v_start, SL_BYTES("\r\n"));
-(void)v_end;
-size_t v_i = sl_skip_any(v_data, v_start, SL_BYTES(" \t"));
-(void)v_i;
-if (((v_i<v_end) && (t_88 = at(v_data, v_i), (t_88!=((size_t)35))))) {
-{
-sl_package_row(v_self, slice(v_data, v_i, v_end));
-}
-}
-v_start = add(v_end, ((size_t)1));
+size_t v_i = ((size_t)0);
+size_t stop = sl_map_len(v_rows.f_starts);
+for (; v_i < stop; ++v_i) {
+sl_load_package(v_self, ((size_t)0), sl_manifest_row(v_self, v_rows, v_i));
 }}
 sl_check_package_roots(v_self);
 }
@@ -24962,7 +25221,6 @@ static ty_ImportRoot sl_import_root(const Compiler * v_self, size_t v_item) {
 (void)v_item;
 size_t t_53;
 size_t t_65;
-Bytes t_96;
 size_t v_site = sl_child(v_self, v_item, ((size_t)0));
 (void)v_site;
 bool v_standard = sl_standard_import(v_self, v_item);
@@ -24973,22 +25231,56 @@ size_t v_first = (v_standard ? ((size_t)1) : ((size_t)0));
 (void)v_first;
 if ((((t_53 = (v_self->f_packages).len, (t_53>((size_t)0))) && (!v_standard)) && (t_65 = sl_arity(v_self, v_site), (t_65>((size_t)1))))) {
 {
-Bytes v_name = sl_original(v_self, sl_child(v_self, v_site, ((size_t)0)));
-(void)v_name;
+size_t v_number = sl_package_number(v_self, sl_original(v_self, sl_child(v_self, v_site, ((size_t)0))));
+(void)v_number;
+if (v_number!=((size_t)0)) {
 {
-size_t v_i = ((size_t)0);
-size_t stop = (v_self->f_packages).len;
-for (; v_i < stop; ++v_i) {
-if ((t_96 = (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (v_i))).f_name, equal(t_96, v_name))) {
-{
-v_package = SL_NEXT_PROVEN(v_i, ((size_t)1));
+v_package = v_number;
 v_first = ((size_t)1);
 }
 }
-}}
 }
 }
 return sl_ImportRoot(v_standard, v_package, v_first);
+}
+static void sl_check_package_import(Compiler * v_self, size_t v_item) {
+(void)v_self;
+(void)v_item;
+size_t t_31;
+size_t t_44;
+size_t t_76;
+size_t t_88;
+size_t t_103;
+WordMap t_114;
+{
+ty_SourceFile v_base = SL_VEC_AT(ty_SourceFile, v_self->f_modules, (sl_module_of(v_self, v_item)));
+(void)v_base;
+size_t v_site = sl_child(v_self, v_item, ((size_t)0));
+(void)v_site;
+if ((((t_31 = (v_self->f_packages).len, (t_31>((size_t)0))) && (!v_base.f_standard)) && (t_44 = sl_arity(v_self, v_site), (t_44>((size_t)1))))) {
+{
+Bytes v_name = sl_original(v_self, sl_child(v_self, v_site, ((size_t)0)));
+(void)v_name;
+size_t v_number = sl_package_number(v_self, v_name);
+(void)v_number;
+if (v_number!=((size_t)0)) {
+{
+ty_PackageRows v_rows = sl_manifest_rows(v_self, ((t_76 = v_base.f_package, (t_76==((size_t)0))) ? SL_BYTES("") : (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, ((t_88 = v_base.f_package, sub(t_88, ((size_t)1)))))).f_manifest));
+(void)v_rows;
+bool v_strict = (t_103 = sl_map_len(v_rows.f_starts), (t_103>((size_t)0)));
+(void)v_strict;
+if ((!(v_strict ? (t_114 = v_rows.f_starts, sl_map_has(t_114, v_name)) : (SL_VEC_AT(ty_LocalPackage, v_self->f_packages, (sub(v_number, ((size_t)1))))).f_direct))) {
+{
+size_t v_owner = (v_strict ? v_base.f_package : ((size_t)0));
+(void)v_owner;
+sl_module_issue(v_self, v_site, SL_BYTES("package_undeclared"), sl_sentence(v_name, SL_BYTES(" is not declared in "), sl_owner_manifest(v_self, v_owner)));
+}
+}
+}
+}
+}
+}
+}
 }
 static ty_Lookahead sl_scan_one(Bytes v_src, size_t v_start, bool v_newline) {
 (void)v_src;
