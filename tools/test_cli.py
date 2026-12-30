@@ -468,6 +468,160 @@ exit 23
                     args.insert(0, "--xargs")
                 self.assertEqual(output.decode().splitlines(), args)
 
+    def test_check_proof_fast_path_without_python_and_fail_closed(self):
+        verifier = ROOT / "build/slop-verify"
+        if not verifier.is_file():
+            self.skipTest("needs build/slop-verify")
+        inc_src = ROOT / "examples/contracts/increment.slop"
+        inc_proof = ROOT / "examples/contracts/increment.proof"
+
+        def run_check(*args, env_override=None, status=0):
+            env = dict(self.env)
+            env.pop("SLOP_VERIFY", None)
+            if env_override:
+                env.update(env_override)
+            done = subprocess.run([SLOP, "check", *args], cwd=self.work, env=env,
+                                  capture_output=True, timeout=30, check=False)
+            self.assertEqual(done.returncode, status, (args, done.stdout[:300], done.stderr[:500]))
+            self.assertEqual(list(self.tmp.iterdir()), [], f"leaked temp files for {args}")
+            return done
+
+        # 1. Native fast path succeeds with PYTHON=/nonexistent (ZERO Python!).
+        ok = run_check(inc_src, "--proof", inc_proof, env_override={"PYTHON": "/nonexistent"})
+        self.assertEqual(ok.stderr, b"")
+        self.assertIn(b"verified source", ok.stdout)
+        self.assertIn(b"Replayed ", ok.stdout)
+
+        # 2. --library fast path on std/bounds.slop + bounds-64.proof with PYTHON=/nonexistent.
+        if sys.maxsize > 2**32:
+            lib_ok = run_check(
+                ROOT / "std/bounds.slop", "--library", "fits_range",
+                "--proof", ROOT / "tools/ts/translate/bounds-64.proof",
+                env_override={"PYTHON": "/nonexistent"},
+            )
+            self.assertEqual(lib_ok.stderr, b"")
+            self.assertIn(b"verified source", lib_ok.stdout)
+            self.assertIn(b"Replayed ", lib_ok.stdout)
+
+        # 3. --root and --std-root forwarding on the Python-free fast path.
+        copied = self.write("proj/increment.slop", inc_src.read_text())
+        root_ok = run_check(
+            copied, "--root", copied.parent, "--std-root", ROOT / "std", "--proof", inc_proof,
+            env_override={"PYTHON": "/nonexistent"},
+        )
+        self.assertEqual(root_ok.stderr, b"")
+        self.assertIn(b"Replayed ", root_ok.stdout)
+
+        # Sentinel Python that fails and records a marker if ever invoked.
+        py_marker = self.work / "python_invoked"
+        sentinel_py = self.write(
+            "sentinel_py",
+            f"#!/bin/sh\necho invoked > {shlex.quote(str(py_marker))}\nexit 99\n",
+            executable=True,
+        )
+
+        # 4. Tampered .proof fails closed with ZERO fallback (both PYTHON=/nonexistent and sentinel Python).
+        orig_doc = json.loads(inc_proof.read_bytes())
+        bad_hash = json.loads(inc_proof.read_bytes())
+        bad_hash["questions"][0]["question"] = "0" * 64
+        missing_q = json.loads(inc_proof.read_bytes())
+        missing_q["questions"].pop()
+        symlink_cert = self.work / "symlink.proof"
+        symlink_cert.symlink_to(inc_proof)
+        tampered_cases = [
+            ("bad_hash", self.write("bad_hash.proof", json.dumps(bad_hash, separators=(",", ":")))),
+            ("missing_question", self.write("missing_q.proof", json.dumps(missing_q, separators=(",", ":")))),
+            ("empty_json", self.write("empty.proof", "{}")),
+            ("symlink", symlink_cert),
+        ]
+        for label, bad_cert in tampered_cases:
+            for py in ("/nonexistent", str(sentinel_py)):
+                with self.subTest(case=label, py=py):
+                    fail = run_check(inc_src, "--proof", bad_cert, env_override={"PYTHON": py}, status=1)
+                    self.assertEqual(fail.stdout, b"")
+                    self.assertTrue(fail.stderr)
+                    self.assertFalse(py_marker.exists(), f"Python fallback ran on {label}")
+
+        # 5. Modified .slop source fails closed with ZERO fallback.
+        altered = self.write("altered.slop", inc_src.read_text().replace("= n+1", "= n+2"))
+        for py in ("/nonexistent", str(sentinel_py)):
+            with self.subTest(case="altered_source", py=py):
+                fail = run_check(altered, "--proof", inc_proof, env_override={"PYTHON": py}, status=1)
+                self.assertEqual(fail.stdout, b"")
+                self.assertTrue(fail.stderr)
+                self.assertFalse(py_marker.exists())
+
+        # 6. Spoofed SLOP_VERIFY (exit 0 with empty stdout or 0 accepted) fails closed with ZERO fallback.
+        empty_ok = self.write("empty_ok", "#!/bin/sh\nexit 0\n", executable=True)
+        zero_ok = self.write("zero_ok", "#!/bin/sh\necho '0 accepted, 0 rejected'\n", executable=True)
+        for name, fake in (("empty_stdout", empty_ok), ("zero_accepted", zero_ok)):
+            with self.subTest(spoof=name):
+                fail = run_check(
+                    inc_src, "--proof", inc_proof,
+                    env_override={"SLOP_VERIFY": str(fake), "PYTHON": str(sentinel_py)},
+                    status=1,
+                )
+                self.assertEqual(fail.stdout, b"")
+                self.assertIn(b"unexpected response", fail.stderr)
+                self.assertFalse(py_marker.exists())
+
+        # 7. Exit 2 with non-unsupported stderr fails closed with ZERO fallback.
+        other_exit2 = self.write("other_exit2", "#!/bin/sh\necho 'corrupt_unit_json' >&2\nexit 2\n", executable=True)
+        fail2 = run_check(
+            inc_src, "--proof", inc_proof,
+            env_override={"SLOP_VERIFY": str(other_exit2), "PYTHON": str(sentinel_py)},
+            status=2,
+        )
+        self.assertEqual(fail2.stdout, b"")
+        self.assertIn(b"corrupt_unit_json", fail2.stderr)
+        self.assertFalse(py_marker.exists())
+
+        # 8. slopc compile failure fails closed with ZERO fallback.
+        broken = self.write("broken.slop", "fn main()->usize = false\n")
+        comp_fail = run_check(
+            broken, "--proof", inc_proof,
+            env_override={"PYTHON": str(sentinel_py)},
+            status=1,
+        )
+        self.assertEqual(comp_fail.stdout, b"")
+        self.assertTrue(comp_fail.stderr)
+        self.assertFalse(py_marker.exists())
+
+        # 9. Out-of-scope proof falls back cleanly to Python when available.
+        if sys.maxsize > 2**32:
+            newline_ok = run_check(
+                ROOT / "examples/contracts/newline.slop", "--proof", ROOT / "examples/contracts/newline-native.proof",
+                env_override={"PYTHON": sys.executable},
+            )
+            self.assertEqual(newline_ok.stderr, b"")
+            self.assertIn(b"Replayed ", newline_ok.stdout)
+
+        # Deterministic fallback check via exact `unsupported_native_encode` stderr + exit 2.
+        stub_unsupported = self.write(
+            "stub_unsupported", "#!/bin/sh\necho unsupported_native_encode >&2\nexit 2\n", executable=True,
+        )
+        fb_ok = run_check(
+            inc_src, "--proof", inc_proof,
+            env_override={"SLOP_VERIFY": str(stub_unsupported), "PYTHON": sys.executable},
+        )
+        self.assertEqual(fb_ok.stderr, b"")
+        self.assertIn(b"Replayed ", fb_ok.stdout)
+        fb_nopy = run_check(
+            inc_src, "--proof", inc_proof,
+            env_override={"SLOP_VERIFY": str(stub_unsupported), "PYTHON": "/nonexistent"},
+            status=2,
+        )
+        self.assertIn(b"needs Python", fb_nopy.stderr)
+
+        # 10. Python-only flags (--json) still route to Python (not fast path).
+        json_nopy = run_check(
+            inc_src, "--proof", inc_proof, "--json",
+            env_override={"PYTHON": "/nonexistent"},
+            status=2,
+        )
+        self.assertEqual(json.loads(json_nopy.stderr)["code"], "proof_dependencies")
+        self.assertTrue(orig_doc["questions"])
+
 
 class ProjectCli(unittest.TestCase):
     def setUp(self):

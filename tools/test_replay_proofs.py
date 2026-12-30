@@ -304,5 +304,115 @@ class NativeKernelReplayTests(unittest.TestCase):
         self.assertIn("--verifier requires --native-kernel", ran.stderr)
 
 
+class NativeEncodeReplayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.verifier = shared_native_binary()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name).resolve()
+        for name in ("area.slop", "area-wasm.proof", "max_index.slop", "max_index-wasm.proof"):
+            shutil.copy(EXAMPLES/name, self.work)
+
+    def run_cli(self, status, *expected, extra=(), folder=None, env_extra=None):
+        env = {**os.environ, "SLOPC": str(os.environ.get("SLOPC", ROOT/"build/slopc"))}
+        if env_extra:
+            env.update(env_extra)
+        cmd = [sys.executable, "-I", "-S", ROOT/"tools/replay_proofs.py", *extra, folder or self.work]
+        ran = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
+        for text in expected:
+            self.assertIn(text, ran.stdout + ran.stderr)
+        return ran
+
+    def test_native_encode_replays_and_reports_counts_single_and_parallel(self):
+        self.run_cli(
+            0, "Replayed 2 saved proofs (", "native-encoded,", "fallback). 0 failed.",
+            extra=("--native-encode", "--verifier", str(self.verifier), "--jobs", "1"),
+        )
+        self.run_cli(
+            0, "Replayed 2 saved proofs (", "native-encoded,", "fallback). 0 failed.",
+            extra=("--native-encode", "--jobs", "2"),
+            env_extra={"SLOP_VERIFY": str(self.verifier)},
+        )
+
+    def test_native_encode_does_not_invoke_python_encoder_for_supported_proofs(self):
+        compiler = Path(os.environ.get("SLOPC", ROOT/"build/slopc"))
+        bits = replay_proofs.word_size(compiler)
+        _, sources = replay_proofs.find(self.work)
+
+        def forbid(*args, **kwargs):
+            raise AssertionError("Python question encoder must not run for natively encoded proofs")
+
+        with mock.patch.object(replay_proofs.verified, "prove_unit", side_effect=forbid):
+            left_out, problem, mode = replay_proofs.replay_native_encode(
+                self.work/"area-wasm.proof", sources, bits, compiler, self.verifier, strict=True,
+            )
+        self.assertEqual((left_out, problem, mode), ("", "", "native"))
+
+    def test_strict_native_encode_passes_on_supported_and_fails_on_unsupported(self):
+        supported_dir = self.work/"supported"
+        supported_dir.mkdir()
+        for name in ("area.slop", "area-wasm.proof"):
+            shutil.copy(EXAMPLES/name, supported_dir)
+        self.run_cli(
+            0, "Replayed 1 saved proofs (1 native-encoded, 0 fallback). 0 failed.",
+            extra=("--strict-native-encode", "--verifier", str(self.verifier)),
+            folder=supported_dir,
+        )
+        # Deterministic unsupported_native_encode wrapper (stable even once all saved proofs are natively encoded).
+        stub = self.work/"stub-unsupported"
+        stub.write_text("#!/bin/sh\necho unsupported_native_encode >&2\nexit 2\n")
+        stub.chmod(0o755)
+        self.run_cli(
+            1, "unsupported_native_encode", "0 native-encoded, 0 fallback, 1 unsupported). 1 failed.",
+            extra=("--strict-native-encode", "--verifier", str(stub)),
+            folder=supported_dir,
+        )
+
+    def test_native_encode_fails_closed_on_tampered_proof_and_spoofed_verifier(self):
+        supported_dir = self.work/"tamper"
+        supported_dir.mkdir()
+        for name in ("area.slop", "area-wasm.proof"):
+            shutil.copy(EXAMPLES/name, supported_dir)
+        area = supported_dir/"area-wasm.proof"
+        orig = area.read_bytes()
+
+        # 1. Tampered refutation fails closed without falling back.
+        doc = json.loads(orig)
+        for row in doc["questions"]:
+            if "refutation" in row:
+                row["refutation"] = []
+                break
+        area.write_text(json.dumps(doc, separators=(",", ":")))
+        with mock.patch.object(replay_proofs, "replay_native", side_effect=AssertionError("must not fall back")):
+            _, sources = replay_proofs.find(supported_dir)
+            compiler = Path(os.environ.get("SLOPC", ROOT/"build/slopc"))
+            left_out, problem, mode = replay_proofs.replay_native_encode(
+                area, sources, replay_proofs.word_size(compiler), compiler, self.verifier,
+            )
+            self.assertEqual((left_out, mode), ("", ""))
+            self.assertIn("invalid evidence", problem)
+        area.write_bytes(orig)
+
+        # 2. Spoofed verifier exiting 0 with empty stdout fails closed.
+        spoof = self.work/"spoof-true"
+        spoof.write_text("#!/bin/sh\nexit 0\n")
+        spoof.chmod(0o755)
+        self.run_cli(
+            1, "unexpected output", "0 native-encoded, 0 fallback). 1 failed.",
+            extra=("--native-encode", "--verifier", str(spoof)),
+            folder=supported_dir,
+        )
+
+    def test_native_encode_cli_conflicts(self):
+        self.run_cli(
+            2, "--native-kernel cannot be combined with --native-encode",
+            extra=("--native-kernel", "--native-encode", "--verifier", str(self.verifier)),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

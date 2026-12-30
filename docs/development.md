@@ -27,7 +27,7 @@ Archive timestamps default to zero. Set `SOURCE_DATE_EPOCH` to use a fixed times
 
 On x86-64 Linux, install [Zig](#development-setup) and run `make check-dist-musl` to build and test both the regular archives and a static musl archive. All 13 native programs—including `slopc` and `slop-verify`—run without glibc. Keep in mind that the `slop` launcher still needs a shell, and some commands still need Python or a C compiler.
 
-To rehearse a release, trigger the **Release** workflow manually. Leave `tag` blank to use `slop --version`, or try a matching candidate like `v0.4.0-rc1` for Slop 0.4.0. Set `previous` to pick a different `v*` tag for `api-diff.txt` (if there is no earlier release, the report lists the current API). Manual runs upload a downloadable artifact and leave GitHub Releases untouched.
+To rehearse a release, trigger the **Release** workflow manually. Leave `tag` blank to use `slop --version`, or enter a matching candidate like `v0.5.0-rc1` for Slop 0.5.0. You can also set `previous` to choose a different `v*` tag for `api-diff.txt` (if there is no earlier release, the report lists the current API). Manual runs upload a downloadable artifact without touching GitHub Releases.
 
 To create a draft release, push a signed annotated `v*` tag that GitHub can verify. The workflow runs the Linux and Apple Silicon checks, compares the source archive byte for byte across all three runners, and tests the extracted toolchains on Linux x86-64, Linux ARM64, and macOS ARM64. Review the five archives, `api-diff.txt`, and `SHA256SUMS` before clicking **Publish release**. Release candidates are marked as prereleases.
 

@@ -6,7 +6,9 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -16,6 +18,8 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from lab import certificates, integer_kernel as kernel, native_kernel, verified
+
+ACCEPTED_RE = re.compile(r"^[1-9][0-9]* accepted, 0 rejected\n\Z")
 
 
 def digest(path):
@@ -139,6 +143,49 @@ def replay_native(proof, sources, bits, compiler, verifier):
     return "", ""
 
 
+def replay_native_encode(proof, sources, bits, compiler, verifier, strict=False):
+    """Replay one saved proof directly via slopc --proof-unit|--proof-library and slop-verify --verify-unit."""
+    try:
+        source, target, width, library = locate(proof, sources)
+    except ValueError as exc:
+        return "", str(exc), ""
+    if target == "native" and width != bits:
+        return f"needs a {width}-bit compiler", "", ""
+    rerun = [sys.executable, "-I", "-S", ROOT/"tools/replay_proofs.py",
+             "--strict-native-encode" if strict else "--native-encode",
+             "--verifier", str(verifier), proof.parent]
+    command = verified.command_for(compiler, ROOT, source.absolute(), target=target, subject=library or "main")
+    unit_flag = "--proof-library" if library else "--proof-unit"
+    env = dict(os.environ, SLOP_FOCUS_EXE=shutil.which(str(compiler)) or os.fspath(compiler))
+    try:
+        tree = subprocess.run([*command, unit_flag], stdin=subprocess.DEVNULL,
+                              capture_output=True, env=env)
+    except OSError as exc:
+        return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+    if tree.returncode:
+        detail = tree.stderr.decode(errors="replace").strip() or f"{compiler} exited with {tree.returncode}"
+        return "", f"{detail}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+    try:
+        ran = subprocess.run([str(verifier), "--target", target, "--verify-unit", "-", str(proof)],
+                             input=tree.stdout, capture_output=True)
+    except OSError as exc:
+        return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+    stdout = ran.stdout.decode(errors="replace")
+    stderr = ran.stderr.decode(errors="replace")
+    if ran.returncode == 0:
+        if not ACCEPTED_RE.fullmatch(stdout):
+            detail = stdout.strip() or "unexpected verifier response"
+            return "", f"slop-verify returned unexpected output: {detail}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+        return "", "", "native"
+    if ran.returncode == 2 and stdout == "" and stderr == "unsupported_native_encode\n":
+        if strict:
+            return "", f"unsupported_native_encode\nRun it again with: {shlex.join(map(str, rerun))}", "unsupported"
+        left_out, problem = replay_native(proof, sources, bits, compiler, verifier)
+        return left_out, problem, "" if problem else "fallback"
+    detail = stderr.strip() or f"slop-verify exited with {ran.returncode}"
+    return "", f"{detail}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+
+
 def replay(proof, sources, bits, *, compiler=None, verifier=None):
     """Return why a proof was left out and why it failed. Both are empty when it replays."""
     if verifier is not None:
@@ -162,13 +209,20 @@ def main():
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="proofs to replay at once")
     parser.add_argument("--native-kernel", action="store_true",
                         help="check certificate evidence with the native Slop proof kernel (build/slop-verify)")
+    parser.add_argument("--native-encode", action="store_true",
+                        help="encode and check saved proofs directly with slop-verify --verify-unit (falling back to --native-kernel when unsupported)")
+    parser.add_argument("--strict-native-encode", action="store_true",
+                        help="like --native-encode, but fail if any proof falls back with unsupported_native_encode")
     parser.add_argument("--verifier", type=Path, default=None,
-                        help="path to the compiled slop-verify binary (requires --native-kernel)")
+                        help="path to the compiled slop-verify binary (requires --native-kernel or --native-encode)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    if args.verifier is not None and not args.native_kernel:
-        parser.error("--verifier requires --native-kernel")
+    use_native_encode = args.native_encode or args.strict_native_encode
+    if args.native_kernel and use_native_encode:
+        parser.error("--native-kernel cannot be combined with --native-encode")
+    if args.verifier is not None and not (args.native_kernel or use_native_encode):
+        parser.error("--verifier requires --native-kernel or --native-encode")
     proofs, sources = find(args.folder)
     if not proofs:
         parser.error(f"found no proofs in {args.folder}")
@@ -177,7 +231,27 @@ def main():
         bits = word_size(compiler)
     except (verified.Failure, OSError) as exc:
         parser.error(f"cannot use this compiler. {exc}")
-    if args.native_kernel:
+    native_count = fallback_count = unsupported_count = 0
+    if use_native_encode:
+        verifier = Path(args.verifier or os.environ.get("SLOP_VERIFY", ROOT/"build/slop-verify"))
+        verifier = Path(os.path.abspath(verifier))
+        if not verifier.is_file() or not os.access(verifier, os.X_OK):
+            parser.error(f"cannot use native proof kernel at {verifier}. Build it with: make build/slop-verify")
+        strict = args.strict_native_encode
+        if args.jobs == 1 or len(proofs) == 1:
+            encoded = [replay_native_encode(proof, sources, bits, compiler, verifier, strict) for proof in proofs]
+        else:
+            count = len(proofs)
+            with ProcessPoolExecutor(args.jobs) as pool:
+                encoded = list(pool.map(
+                    replay_native_encode, proofs, [sources]*count, [bits]*count,
+                    [compiler]*count, [verifier]*count, [strict]*count,
+                ))
+        results = [(left_out, problem) for left_out, problem, _ in encoded]
+        native_count = sum(mode == "native" for _, _, mode in encoded)
+        fallback_count = sum(mode == "fallback" for _, _, mode in encoded)
+        unsupported_count = sum(mode == "unsupported" for _, _, mode in encoded)
+    elif args.native_kernel:
         verifier = Path(args.verifier or os.environ.get("SLOP_VERIFY", ROOT/"build/slop-verify"))
         verifier = Path(os.path.abspath(verifier))
         if not verifier.is_file() or not os.access(verifier, os.X_OK):
@@ -201,7 +275,10 @@ def main():
             failed += 1
             print(f"{name}: {problem}", file=sys.stderr)
     skipped = sum(bool(left_out) for left_out, _ in results)
-    if args.native_kernel:
+    if use_native_encode:
+        extra = f", {unsupported_count} unsupported" if unsupported_count else ""
+        print(f"Replayed {len(proofs)-skipped-failed} saved proofs ({native_count} native-encoded, {fallback_count} fallback{extra}). {failed} failed.")
+    elif args.native_kernel:
         print(f"Replayed {len(proofs)-skipped-failed} saved proofs with the native kernel. {failed} failed.")
     else:
         print(f"Replayed {len(proofs)-skipped-failed} saved proofs without Z3. {failed} failed.")

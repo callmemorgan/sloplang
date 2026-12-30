@@ -739,8 +739,114 @@ else
     dir=${TMPDIR:-/tmp}
 fi
 
+try_native_check_proof() {
+    verifier=${SLOP_VERIFY:-$root/build/slop-verify}
+    verifier_bin=''
+    case $verifier in
+        */*) if [ -f "$verifier" ] && [ -x "$verifier" ]; then verifier_bin=$verifier; fi ;;
+        ?*) verifier_bin=$(command -v "$verifier" 2>/dev/null || :)
+            if [ -n "$verifier_bin" ] && { [ ! -f "$verifier_bin" ] || [ ! -x "$verifier_bin" ]; }; then verifier_bin=''; fi ;;
+    esac
+    [ -n "$verifier_bin" ] || return 0
+
+    fast_dir=$dir
+    case $fast_dir in -*|@*) fast_dir=./$fast_dir ;; esac
+    fast_work=''
+    trap 'rm -rf -- ${fast_work:+"$fast_work"}' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 131' QUIT
+    trap 'exit 143' TERM
+    fast_work=$(mktemp -d "$fast_dir/.slop-verify.XXXXXXXX")
+
+    subject=${library:-main}
+    unit_flag=--proof-unit
+    if [ -n "$library" ]; then unit_flag=--proof-library; fi
+    compiler_exe=$(command -v "$compiler")
+    set -- --project "$root" --focus "$subject" --json --file "$file"
+    if [ -n "$imports" ]; then set -- "$@" --root "$imports"; fi
+    if [ -n "$stdroot" ]; then set -- "$@" --std-root "$stdroot"; fi
+    set -- "$@" "$unit_flag"
+
+    slopc_status=0
+    SLOP_FOCUS_EXE=$compiler_exe "$compiler" "$@" </dev/null >"$fast_work/unit.json" 2>"$fast_work/slopc.err" || slopc_status=$?
+    if [ "$slopc_status" -ne 0 ]; then
+        if [ -z "$library" ] && [ "$slopc_status" -eq 1 ]; then
+            slopc_err=$(cat "$fast_work/slopc.err"; printf x)
+            case $slopc_err in
+                *'"message":"opaque records are outside the proof profile"'*|*'"message":"proof modules support functions, records, tagged unions and static function types"'*|*'"message":"a generic proof needs an ensures clause"'*)
+                    rm -rf -- "$fast_work"
+                    fast_work=''
+                    trap - EXIT HUP INT QUIT TERM
+                    return 0 ;;
+            esac
+        fi
+        if [ -s "$fast_work/slopc.err" ]; then
+            cat "$fast_work/slopc.err" >&2
+        else
+            printf 'slop: %s exited with status %s\n' "$compiler" "$slopc_status" >&2
+        fi
+        rm -rf -- "$fast_work"
+        fast_work=''
+        exit "$slopc_status"
+    fi
+
+    verify_status=0
+    "$verifier_bin" --target native --verify-unit "$fast_work/unit.json" "$proof" </dev/null >"$fast_work/verify.out" 2>"$fast_work/verify.err" || verify_status=$?
+    if [ "$verify_status" -eq 0 ]; then
+        verify_out=$(cat "$fast_work/verify.out"; printf x)
+        verify_count=''
+        case $verify_out in
+            *' accepted, 0 rejected
+x')
+                verify_count=${verify_out%' accepted, 0 rejected
+x'}
+                case $verify_count in
+                    ''|0*|*[!0-9]*) verify_count='' ;;
+                esac ;;
+        esac
+        rm -rf -- "$fast_work"
+        fast_work=''
+        if [ -n "$verify_count" ]; then
+            if [ "$verify_count" = 1 ]; then
+                verify_noun='source question'
+            else
+                verify_noun='source questions'
+            fi
+            printf 'verified source\nReplayed %s %s\n' "$verify_count" "$verify_noun"
+            exit 0
+        fi
+        printf 'slop: slop-verify returned an unexpected response\n' >&2
+        exit 1
+    fi
+    if [ "$verify_status" -eq 2 ] && [ ! -s "$fast_work/verify.out" ]; then
+        verify_err=$(cat "$fast_work/verify.err"; printf x)
+        if [ "$verify_err" = 'unsupported_native_encode
+x' ]; then
+            rm -rf -- "$fast_work"
+            fast_work=''
+            trap - EXIT HUP INT QUIT TERM
+            return 0
+        fi
+    fi
+    if [ -s "$fast_work/verify.err" ]; then
+        printf 'slop: slop-verify rejected the proof: ' >&2
+        cat "$fast_work/verify.err" >&2
+    else
+        printf 'slop: slop-verify rejected the proof\n' >&2
+    fi
+    rm -rf -- "$fast_work"
+    fast_work=''
+    exit "$verify_status"
+}
+
 compiler=${SLOPC:-$root/build/slopc}
 command -v "$compiler" >/dev/null || missing_tool slopc check
+if [ "$mode" = check ] && [ -n "$proof" ] && \
+   [ -z "$json$recheck$expect$baseline$baseline_root$outcomes$keep$no_z3$module_proofs$cache$stats" ] && \
+   [ "$verify" != --partial ] && [ "$verify" != --no-verify ]; then
+    try_native_check_proof
+fi
 if [ "$proof_driver" = yes ]; then
     find_python
     if ! command -v "$python" >/dev/null; then

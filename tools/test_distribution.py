@@ -35,10 +35,12 @@ class Distribution(unittest.TestCase):
                     "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
             self.env.pop(key, None)
 
-    def command(self, prefix, *args, data=None):
-        env = dict(self.env, PATH=str(prefix/"bin")+os.pathsep+self.env["PATH"])
-        result = subprocess.run(args, cwd=self.project, env=env, capture_output=True, input=data, timeout=30)
-        self.assertEqual(result.returncode, 0, (args, result.stderr[:600]))
+    def command(self, prefix, *args, data=None, env=None, status=0):
+        run_env = dict(self.env, PATH=str(prefix/"bin")+os.pathsep+self.env["PATH"])
+        if env:
+            run_env.update(env)
+        result = subprocess.run(args, cwd=self.project, env=run_env, capture_output=True, input=data, timeout=30)
+        self.assertEqual(result.returncode, status, (args, result.stderr[:600]))
         return result.stdout
 
     def exercise(self, root, *, full=False):
@@ -50,7 +52,28 @@ class Distribution(unittest.TestCase):
         self.assertEqual(Path(doctor["tools"]["slopc"]), moved/release.LIB/"build/slopc")
         self.assertEqual(Path(doctor["tools"]["slop-verify"]), moved/release.LIB/"build/slop-verify")
         shutil.copyfile(ROOT/"examples/contracts/increment.proof", self.project/"increment.proof")
+        shutil.copyfile(ROOT/"examples/contracts/increment.slop", self.project/"increment.slop")
         self.command(moved, moved/release.LIB/"build/slop-verify", "--parse-cert", "increment.proof")
+        replayed = self.command(moved, "slop", "check", "increment.slop", "--proof", "increment.proof",
+                                env={"PYTHON": "/nonexistent"})
+        self.assertIn(b"verified source", replayed)
+        self.assertIn(b"Replayed ", replayed)
+        if sys.maxsize > 2**32:
+            shutil.copyfile(ROOT/"tools/ts/translate/bounds-64.proof", self.project/"bounds-64.proof")
+            lib_replayed = self.command(
+                moved, "slop", "check", str(moved/release.LIB/"std/bounds.slop"),
+                "--library", "fits_range", "--proof", "bounds-64.proof",
+                env={"PYTHON": "/nonexistent"},
+            )
+            self.assertIn(b"Replayed ", lib_replayed)
+        tampered = json.loads((self.project/"increment.proof").read_bytes())
+        tampered["questions"][0]["question"] = "0" * 64
+        (self.project/"tampered.proof").write_text(json.dumps(tampered, separators=(",", ":")))
+        self.assertEqual(
+            self.command(moved, "slop", "check", "increment.slop", "--proof", "tampered.proof",
+                         env={"PYTHON": "/nonexistent"}, status=1),
+            b"",
+        )
         self.command(moved, "slop", "check", "main.slop", "--no-z3")
         for source in ROOT.glob("tools/native_kernel/*.slop"):
             self.assertEqual((moved/release.LIB/source.relative_to(ROOT)).read_bytes(), source.read_bytes())

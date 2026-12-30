@@ -311,6 +311,40 @@ fn main()->Unit !{io,env,alloc} = {
                     with self.subTest(path=path, line=line):
                         self.assertRegex(line, r'^sys\.executable, "-(I|E", "-s)"')
 
+    def test_check_proof_fast_path_and_receipt_preserve_isolation(self):
+        self.plant()
+        # Plant a malicious slop-verify in the project folder to prove own_paths() never resolves it.
+        trap_verify = self.project / "slop-verify"
+        trap_verify.write_text(f"#!/bin/sh\necho slop-verify >> {shlex.quote(str(self.log))}\necho '1 accepted, 0 rejected'\n")
+        trap_verify.chmod(0o755)
+        shutil.copyfile(ROOT / "examples/contracts/increment.slop", self.project / "increment.slop")
+        shutil.copyfile(ROOT / "examples/contracts/increment.proof", self.project / "increment.proof")
+        usual = os.environ["PATH"]
+        # 1. Python-free fast path leaves all project traps and planted ./slop-verify untouched.
+        fast = self.run_slop(
+            "check", "increment.slop", "--proof", "increment.proof",
+            env={**ALL, "PYTHON": "/nonexistent", "PATH": f".:bin:{usual}"},
+        )
+        self.assertIn("verified source", fast.stdout)
+        self.assertIn("Replayed ", fast.stdout)
+        # 2. Even with bare SLOP_VERIFY=slop-verify and relative PATH, own_paths() refuses ./slop-verify.
+        bare = self.run_slop(
+            "check", "increment.slop", "--proof", "increment.proof",
+            env={**ALL, "SLOP_VERIFY": "slop-verify", "PATH": f".:bin:{usual}"},
+        )
+        self.assertIn("Replayed ", bare.stdout)
+        # 3. tools/receipt.py with PYTHON unset propagates sys.executable without loading project traps.
+        no_py_env = {k: v for k, v in (self.env | {k: v.format(self.project) for k, v in ALL.items()}).items()
+                     if k != "PYTHON"}
+        rec = subprocess.run(
+            [sys.executable, "-E", "-s", str(ROOT / "tools/receipt.py"),
+             "main.slop", "--skip", "tests", "--skip", "inputs", "--json"],
+            cwd=self.project, env=no_py_env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(rec.returncode, 0, rec.stderr[-600:])
+        self.assertFalse(self.log.exists(), self.log.read_text() if self.log.exists() else "")
+        self.assertFalse(json.loads(rec.stdout)["failed"])
+
 
 if __name__ == "__main__":
     unittest.main()

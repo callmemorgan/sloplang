@@ -588,6 +588,56 @@ fn main()->Unit = {
         done = run()
         self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "main.slop:1:19: unknown function one\n"))
 
+    def test_python_defaults_to_running_interpreter_without_overriding_explicit_env(self):
+        """Without PYTHON or .venv, tools/receipt.py passes its own interpreter to ./slop instead of falling back to an older python3 on PATH."""
+        fake_root = self.work / "no_venv"
+        (fake_root / "tools").mkdir(parents=True)
+        shutil.copy2(ROOT / "slop", fake_root / "slop")
+        for name in ("lab", "std", "build", "bootstrap", "compiler"):
+            if (ROOT / name).exists():
+                (fake_root / name).symlink_to(ROOT / name)
+        for path in (ROOT / "tools").iterdir():
+            dest = fake_root / "tools" / path.name
+            if path.name in ("rename.py", "receipt.py"):
+                shutil.copy2(path, dest)
+            else:
+                dest.symlink_to(path)
+        fake_bin = self.work / "old_python_bin"
+        fake_bin.mkdir()
+        old_python = fake_bin / "python3"
+        old_python.write_text("#!/bin/sh\nexit 2\n")
+        old_python.chmod(0o755)
+        (self.work / "main.slop").write_text(
+            self.NEXT + "pub fn main()->usize !{}\n  ensures out==0\n= if next(2)==3 then 0 else 1\n")
+
+        base_env = {k: v for k, v in os.environ.items() if k != "PYTHON"}
+        base_env["PATH"] = f"{fake_bin}{os.pathsep}{base_env.get('PATH', '')}"
+        base_env["SLOPC"] = str(COMPILER)
+        base_env["SLOP_CACHE_DIR"] = str(self.work / "cache")
+
+        for label, extra in (("unset", {}), ("empty", {"PYTHON": ""})):
+            with self.subTest(python=label):
+                done = subprocess.run(
+                    [sys.executable, "-E", "-s", str(fake_root / "tools/receipt.py"),
+                     "main.slop", "--skip", "tests", "--skip", "inputs", "--json"],
+                    cwd=self.work, env=base_env | extra, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                report = json.loads(done.stdout)
+                self.assertFalse(report["failed"])
+                proof = next(row for row in report["checks"] if row["check"] == "proof")
+                self.assertEqual(proof["status"], "passed")
+
+        # An explicit PYTHON override must stay intact rather than being replaced.
+        explicit = subprocess.run(
+            [sys.executable, "-E", "-s", str(fake_root / "tools/receipt.py"),
+             "main.slop", "--skip", "tests", "--skip", "inputs", "--json"],
+            cwd=self.work, env=base_env | {"PYTHON": str(old_python)},
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(explicit.returncode, 2, explicit.stdout + explicit.stderr)
+        self.assertIn("Python 3.12", explicit.stderr)
+
     def test_a_signal_delivered_to_a_worker(self):
         """Only the main thread can run the handler, even when a worker gets the signal."""
         (self.work / "main.slop").write_text("fn main()->Unit = ()\n")
