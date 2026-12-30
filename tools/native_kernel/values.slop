@@ -2,6 +2,7 @@
 // only the records on its path, so earlier reads keep their old value.
 use tools.native_kernel.arithmetic.{compare}
 use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.byte_logic.{byte_equal}
 use tools.native_kernel.terms.{Terms,bundle,choose,conjunction,num,part,scalar,select_value,truth,two,unary}
 use tools.native_kernel.unit.{Layout,Program,Syntax,arity,child,integer,layout,member}
 
@@ -25,6 +26,7 @@ pub fn join_env(mut t:Terms,env yes no:WordMap,test:usize)->Unit = {
 
 pub fn fits(in t:Terms,v:usize,ty:Bytes)->Bool = {
   if scalar(t,v) { return if t.nodes[v].boolean then ty=="Bool" else integer(ty) }
+  if t.nodes[v].op=="slice" { return ty=="Bytes" && t.nodes[v].atom=="u8" }
   v!=0 && t.nodes[v].atom==ty
 }
 
@@ -35,6 +37,7 @@ pub fn fields(in p:Program,in t:Terms,d:Layout,v:usize)->WordMap = {
 }
 
 pub fn project(in p:Program,in t:Terms,v:usize,key:Bytes)->Result[usize,Fail] = {
+  if t.nodes[v].op=="slice" && key=="len" { return Ok(t.views[t.nodes[v].first].len) }
   if t.nodes[v].op!="record" { return Err(Fail) }
   let d=layout(p,t.nodes[v].atom)?
   Ok(part(t,v,member(p,d,key)?))
@@ -107,6 +110,7 @@ fn equal(mut t:Terms,a b:usize)->Result[usize,Fail] = {
   let x=t.nodes[a]
   let y=t.nodes[b]
   if a==0 || x.atom!=y.atom || x.op!=y.op || x.count!=y.count { return Err(Fail) }
+  if x.op=="slice" { return byte_equal(mut t,a,b) }
   if x.op=="marker" { return Ok(truth(mut t,true)) }
   let tests=words(0)
   if x.op=="record" {

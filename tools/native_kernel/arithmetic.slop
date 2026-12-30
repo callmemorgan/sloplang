@@ -27,7 +27,8 @@ pub fn digits(s:Bytes)->Result[Bytes,Fail] = {
 pub fn compare(mut t:Terms,op:Bytes,a b:usize)->Result[usize,Fail] = {
   let mut key=if op=="==" then "=" else op
   if op!="==" && op!="!=" && op!="<" && op!=">" && op!="<=" && op!=">=" { return Err(Fail) }
-  if t.nodes[a].op!="int" && t.nodes[b].op=="int" {
+  if (t.nodes[a].op!="int" && t.nodes[b].op=="int") ||
+     (t.nodes[a].op!="forall" && t.nodes[b].op=="forall") {
     if op=="<" then { key=">" }
     else if op==">" then { key="<" }
     else if op=="<=" then { key=">=" }

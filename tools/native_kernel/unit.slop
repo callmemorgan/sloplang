@@ -7,7 +7,7 @@ use tools.native_kernel.json.{JsonDoc,JVal,obj_get}
 use tools.native_kernel.sha256.{sha256}
 
 pub type Span = {first:usize,len:usize}
-pub type Syntax = {kind:Bytes,file:usize,start:usize,ty:Bytes,text:Bytes,args:Span}
+pub type Syntax = {kind:Bytes,file:usize,start:usize,ty:Bytes,text:Bytes,args:Span,source:Bytes}
 pub type Param = {name:Bytes,ty:Bytes,mode:Bytes}
 pub type Layout = {
   ty:Bytes,family:Bytes,kind:Bytes,file:usize,start:usize,hidden:Bool,rule:usize,
@@ -55,7 +55,7 @@ fn save(refs items:Words)->Span = {
   Span(start,word_len(items))
 }
 
-fn read_node(in d:JsonDoc,in bp:BigPool,id size file:usize,refs:Words,mut tree:Vec[Syntax])->Result[usize,Fail] = {
+fn read_node(in d:JsonDoc,in bp:BigPool,id:usize,src:Bytes,file:usize,refs:Words,mut tree:Vec[Syntax])->Result[usize,Fail] = {
   let row=j_arr(d,id)?
   if row.len<5 { return Err(Fail) }
   let i=row.start
@@ -64,18 +64,18 @@ fn read_node(in d:JsonDoc,in bp:BigPool,id size file:usize,refs:Words,mut tree:V
   let end=j_usize(d,bp,d.items[i+2])?
   let ty=j_str(d,d.items[i+3])?
   let text=j_str(d,d.items[i+4])?
-  if start>end || end>size || (k=="NAME" && !identifier(text)) { return Err(Fail) }
+  if start>end || end>src.len || (k=="NAME" && !identifier(text)) { return Err(Fail) }
   if (k=="NAME" || k=="STRING" || k=="NUMBER" || k=="CMP" || k=="OP") && row.len!=5 {
     return Err(Fail)
   }
   let first=word_len(refs)
   for j in 5..row.len { word_push(refs,0) }
   for j in 5..row.len {
-    let kid=read_node(d,bp,d.items[i+j],size,file,refs,mut tree)?
+    let kid=read_node(d,bp,d.items[i+j],src,file,refs,mut tree)?
     word_set(refs,first+j-5,kid)
   }
   if tree.len>=65536 { return Err(Fail) }
-  tree.push(Syntax(k,file,start,ty,text,Span(first,row.len-5)))
+  tree.push(Syntax(k,file,start,ty,text,Span(first,row.len-5),src[start..end]))
   Ok(tree.len-1)
 }
 
@@ -97,11 +97,27 @@ fn closed(in p:Program,n:Syntax)->Bool = {
 fn profile(mut p:Program)->Bytes = {
   let mut product=false
   let mut division=false
+  let mut slices=false
+  let mut ranges=false
+  let mut bytes=false
+  let mut output=false
+  for i in 0..p.params.len {
+    let arg=p.params[i]
+    if arg.mode=="borrowed" {
+      if arg.ty=="u8" then { bytes=true } else { slices=true }
+    }
+    if arg.ty=="Bytes" { bytes=true }
+  }
   for i in 1..p.tree.len {
     let n=p.tree[i]
-    // A literal assertion message selects range checking even when the
-    // arithmetic determines a product or division certificate format.
-    if n.kind=="string" { p.checker="ranges" }
+    if n.kind=="string" || n.ty=="Bytes" || (n.kind=="NAME" && n.text=="Bytes") { bytes=true }
+    if n.kind=="call" && arity(n)>0 {
+      let name=child(p,n,0).text
+      if name=="all" { ranges=true }
+      // Even a pure concat expression selects the output format. Calls
+      // which actually write a stream still require a separate model.
+      if name=="concat" { output=true }
+    }
     if arity(n)!=3 || (n.kind!="binary" && n.kind!="call") { continue }
     let op=child(p,n,if n.kind=="binary" then 1 else 0).text
     let right=child(p,n,2)
@@ -112,11 +128,16 @@ fn profile(mut p:Program)->Bytes = {
       product=true
     }
   }
+  // Arithmetic takes precedence in the descriptor. The checker still
+  // has to account for every array and quantifier in the unit.
+  if ranges || bytes || output { p.checker="ranges" } else if slices { p.checker="slices" }
   if division then "slop-division-1" else if product then "slop-product-1"
-  else if p.checker=="ranges" then "slop-bytes-1" else "slop-integer-1"
+  else if output then "slop-output-1"
+  else if bytes then "slop-bytes-1" else if ranges then "slop-range-1"
+  else if slices then "slop-slice-1" else "slop-integer-1"
 }
 
-pub fn declared(in p:Program,ty:Bytes)->Bool = integer(ty) || ty=="Bool" || map_has(p.types,ty)
+pub fn declared(in p:Program,ty:Bytes)->Bool = integer(ty) || ty=="Bool" || ty=="Bytes" || map_has(p.types,ty)
 
 pub fn layout(in p:Program,ty:Bytes)->Result[Layout,Fail] = {
   if !map_has(p.types,ty) { return Err(Fail) }
@@ -129,6 +150,9 @@ pub fn member(in p:Program,d:Layout,key:Bytes)->Result[usize,Fail] = {
   }
   Err(Fail)
 }
+
+fn allowed_effect(name:Bytes,stdin:Bool)->Bool =
+  name=="state" || (stdin && (name=="io" || name=="alloc"))
 
 fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result[Unit,Fail] = {
   if n.kind!="function" || arity(n)<4 { return Err(Fail) }
@@ -146,9 +170,11 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result
   let mut writes=0
   for i in 0..arity(groups) {
     let g=child(p,groups,i)
-    if (g.kind!="values" && g.kind!="exclusive" && g.kind!="shared") || arity(g)<2 { return Err(Fail) }
+    if (g.kind!="values" && g.kind!="exclusive" && g.kind!="shared" && g.kind!="borrowed") ||
+       arity(g)<2 { return Err(Fail) }
     let ty=child(p,g,arity(g)-1)
     if ty.kind!="NAME" && ty.kind!="type_apply" { return Err(Fail) }
+    if g.kind=="borrowed" && !integer(ty.text) { return Err(Fail) }
     for j in 0..arity(g)-1 {
       let v=child(p,g,j)
       if v.kind!="NAME" || v.text=="out" || map_has(seen,v.text) { return Err(Fail) }
@@ -159,11 +185,15 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result
   }
   let pre=words(0)
   let post=words(0)
+  let stdin=symbol=="main" && p.params.len==first+1 &&
+            p.params[first].mode=="borrowed" && p.params[first].ty=="u8"
   let mut measure=0
   for i in 3..arity(n)-1 {
     let c=child(p,n,i)
     if c.kind=="effects" && i==3 {
-      if arity(c)>1 || (arity(c)==1 && child(p,c,0).text!="state") { return Err(Fail) }
+      for j in 0..arity(c) {
+        if !allowed_effect(child(p,c,j).text,stdin) { return Err(Fail) }
+      }
       continue
     }
     if arity(c)!=1 { return Err(Fail) }
@@ -173,7 +203,7 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result
     else { return Err(Fail) }
   }
   let exported=visible || symbol=="main"
-  if symbol=="main" && (p.params.len!=first || word_len(pre)!=0 ||
+  if symbol=="main" && ((!stdin && p.params.len!=first) || word_len(pre)!=0 ||
       (result.text!="usize" && result.text!="Unit")) { return Err(Fail) }
   if word_len(post)==0 && ((exported && (result.text!="Unit" || writes!=0)) ||
       (symbol==p.entry && symbol!="main")) { return Err(Fail) }
@@ -184,7 +214,7 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result
 }
 
 fn register(mut p:Program,d:Layout)->Result[Unit,Fail] = {
-  if !identifier(d.ty) || integer(d.ty) || d.ty=="Bool" || d.ty=="Unit" ||
+  if !identifier(d.ty) || integer(d.ty) || d.ty=="Bool" || d.ty=="Unit" || d.ty=="Bytes" ||
      map_has(p.types,d.ty) || map_has(p.symbols,d.ty) || p.layouts.len>=256 { return Err(Fail) }
   map_put(p.types,d.ty,p.layouts.len)
   p.layouts.push(d)
@@ -339,7 +369,7 @@ fn specialize(mut p:Program,in d:JsonDoc,id file first:usize,n:Syntax)->Result[U
     if (key=="min" || key=="max") && map_has(names,head.text) {
       let ty=j_str(d,d.items[map_get(names,head.text)])?
       let idx=arg_at(p,node,0)
-      p.tree.set(idx,Syntax(head.kind,file,head.start,head.ty,ty,head.args))
+      p.tree.set(idx,Syntax(head.kind,file,head.start,head.ty,ty,head.args,head.source))
     }
   }
   Ok()
@@ -391,7 +421,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
   if !identifier(name) || (bits!=32 && bits!=64) || (target=="wasm32-wasi" && bits!=32) ||
      entry!=(if name=="main" then name else join_bytes("0_",name)) { return Err(Fail) }
   let modules=j_arr(d,field(d,r,"modules")?)?
-  let sizes=words(0)
+  let mut sources=Vec[Bytes]()
   let visible_types=word_map()
   let dst=buffer()
   buf_append(dst,"{\"modules\":[")
@@ -405,7 +435,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
       let owner=j_str(d,field(d,id,"option")?)?
       map_put(visible_types,qualified(i,owner),1)
     }
-    word_push(sizes,src.len)
+    sources.push(src)
     if i>0 { buf_push(dst,44) }
     buf_push(dst,34)
     buf_append(dst,sha256(src))
@@ -413,7 +443,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
   }
   let mut p=Program(Vec[Syntax](),words(0),Vec[Param](),Vec[Function](),word_map(),bits,entry,"","scalar",
                     word_map(),Vec[Layout](),words(0),visible_types,words(0),words(0),words(0),0)
-  p.tree.push(Syntax("",0,0,"","",Span(0,0)))
+  p.tree.push(Syntax("",0,0,"","",Span(0,0),""))
   let defs=j_arr(d,field(d,r,"definitions")?)?
   if defs.len==0 || defs.len>128 { return Err(Fail) }
 
@@ -422,16 +452,21 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
     let file=j_usize(d,bp,field(d,id,"file")?)?
     let visible=j_bool(d,field(d,id,"public")?)?
     let effects=j_arr(d,field(d,id,"effects")?)?
-    if file>=modules.len || effects.len>1 ||
-       (effects.len==1 && j_str(d,d.items[effects.start])?!="state") { return Err(Fail) }
+    if file>=modules.len { return Err(Fail) }
     let first=p.tree.len
-    let idx=read_node(d,bp,field(d,id,"node")?,word_get(sizes,file),file,p.refs,mut p.tree)?
+    let idx=read_node(d,bp,field(d,id,"node")?,sources[file],file,p.refs,mut p.tree)?
     let n=p.tree[idx]
     let generic=has(d,id,"template")
     if generic { specialize(mut p,d,id,file,first,n)? }
     if n.kind=="function" {
       read_function(mut p,n,file,visible,generic)?
+      let f=p.funcs[p.funcs.len-1]
+      let stdin=f.symbol=="main" && f.count==1
+      for j in 0..effects.len {
+        if !allowed_effect(j_str(d,d.items[effects.start+j])?,stdin) { return Err(Fail) }
+      }
     } else {
+      if effects.len!=0 { return Err(Fail) }
       let hidden=has(d,id,"private_constructor") && j_bool(d,field(d,id,"private_constructor")?)?
       let tagged=has(d,id,"union") && j_bool(d,field(d,id,"union")?)?
       if arity(n)==0 { return Err(Fail) }

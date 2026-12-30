@@ -1,15 +1,17 @@
 // Symbolic evaluation of checked proof units. A machine path includes
 // enclosing guards. The live condition separately tracks early returns.
 // A zero logical path substitutes a clause already checked for totality.
-use tools.native_kernel.arithmetic.{arithmetic,check_range,digits,divide}
+use tools.native_kernel.arithmetic.{arithmetic,check_range,compare,digits,divide}
 use tools.native_kernel.bits.{BitCache,bit_cache,combine,operation,width}
-use tools.native_kernel.bigint.{BigPool,Fail}
+use tools.native_kernel.bigint.{BigPool,Fail,big_pool,num_cmp,num_parse_decimal,num_sign}
+use tools.native_kernel.byte_logic.{concat,predicate,runtime_predicate,string_value}
 use tools.native_kernel.flow.{Jumps,freeze,jumps,ordered,place_type,resume,writes}
 use tools.native_kernel.json.{JsonDoc}
 use tools.native_kernel.order.{plan}
-use tools.native_kernel.terms.{Terms,ask,bound,bundle,choose,conjunction,fresh,fresh_tag,guarded,junction,num,outcome,part,prove_goal,scalar,select_value,terms,truth,two,unary}
-use tools.native_kernel.unit.{Function,Layout,Program,Span,Syntax,arity,at,child,constructor,integer,layout,member,read_unit,visible_in}
+use tools.native_kernel.terms.{Terms,ask,binder,bound,bundle,choose,conjunction,fresh,fresh_tag,guarded,junction,named,num,outcome,part,prove_goal,scalar,select_value,terms,truth,two,unary}
+use tools.native_kernel.unit.{Function,Layout,Program,Span,Syntax,arity,at,child,constructor,integer,layout,literal,member,read_unit,visible_in}
 use tools.native_kernel.values.{copy_env,fields,fits,join_env,lookup,place,project,relation,update}
+use tools.native_kernel.views.{access,argument,borrowed}
 use tools.native_kernel.word_types.{annotate}
 
 type Scope = {env:WordMap,old:WordMap,path:usize,machine:Bool}
@@ -29,6 +31,7 @@ fn arbitrary(in p:Program,mut c:Check,ty:Bytes)->Result[usize,Fail] = {
   if c.t.serial>=4096 || c.steps>=65536 { return Err(Fail) }
   c.steps=c.steps+1
   if integer(ty) || ty=="Bool" { return Ok(fresh(mut c.t,ty,p.bits)) }
+  if ty=="Bytes" { return Ok(borrowed(mut c.t,"u8",p.bits)) }
   let d=layout(p,ty)?
   let items=words(0)
   if d.kind=="marker" {
@@ -156,10 +159,15 @@ fn invoke(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool)->Res
     let arg=child(p,n,i+1)
     if (param.mode=="exclusive")!=(arg.kind=="borrow_mut") { return Err(Fail) }
     let v=if arg.kind=="borrow_mut" then lookup(p,c.t,s.env,place(p,arg)?)? else value(p,mut c,arg,s)?
-    if !fits(c.t,v,param.ty) { return Err(Fail) }
-    if !s.machine {
-      if param.mode!="values" || !scalar(c.t,v) { return Err(Fail) }
-      if s.path!=0 && param.ty!="Bool" { check_range(mut c.t,arg.start,v,s.path,param.ty,p.bits)? }
+    if param.mode=="borrowed" || param.ty=="Bytes" {
+      let element=if param.mode=="borrowed" then param.ty else "u8"
+      argument(mut c.t,v,element,p.bits,arg.start,if s.machine then 0 else s.path)?
+    } else {
+      if !fits(c.t,v,param.ty) { return Err(Fail) }
+      if !s.machine {
+        if param.mode!="values" || !scalar(c.t,v) { return Err(Fail) }
+        if s.path!=0 && param.ty!="Bool" { check_range(mut c.t,arg.start,v,s.path,param.ty,p.bits)? }
+      }
     }
     map_put(args,param.name,v)
   }
@@ -230,6 +238,48 @@ fn dispatch(in p:Program,mut c:Check,n:Syntax,s:Scope,ref:usize)->Result[usize,F
   Ok(result)
 }
 
+// Reject vacuous source ranges. Bounds that happen to coincide only
+// after a call substitutes its arguments are still valid.
+fn empty_range(in p:Program,in t:Terms,n:Syntax,env:WordMap,lo hi:usize)->Bool = {
+  let a=child(p,n,1)
+  let b=child(p,n,2)
+  if !literal(p,b) { return a.source==b.source }
+  let mut pool=big_pool()
+  let end=num_parse_decimal(mut pool,t.nodes[hi].atom)
+  if literal(p,a) {
+    let start=num_parse_decimal(mut pool,t.nodes[lo].atom)
+    return num_cmp(pool,end,start)<=0
+  }
+  if num_sign(pool,end)>0 || arity(a)!=2 { return false }
+  let head=child(p,a,0)
+  (a.kind=="length" && map_has(env,head.text) && t.nodes[map_get(env,head.text)].op=="slice") ||
+    (a.kind=="project" && head.kind=="slice" && child(p,a,1).text=="len")
+}
+
+fn quantify(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
+  if arity(n)!=4 { return Err(Fail) }
+  let lambda=child(p,n,3)
+  if lambda.kind!="lambda" || arity(lambda)!=2 { return Err(Fail) }
+  let key=child(p,lambda,0)
+  if key.kind!="NAME" || key.text=="out" || map_has(s.env,key.text) { return Err(Fail) }
+  let lo=value(p,mut c,child(p,n,1),s)?
+  let hi=value(p,mut c,child(p,n,2),s)?
+  if empty_range(p,c.t,n,s.env,lo,hi) { return Err(Fail) }
+  c.t.serial=c.t.serial+1
+  let serial=c.t.serial
+  let i=named(mut c.t,"Int","index",serial)
+  let lower=compare(mut c.t,"<=",lo,i)?
+  let upper=compare(mut c.t,"<",i,hi)?
+  let inside=two(mut c.t,"and",lower,upper)
+  let path=if s.path==0 then 0 else two(mut c.t,"and",s.path,inside)
+  let local=Scope(copy_env(s.env),copy_env(s.old),path,false)
+  map_put(local.env,key.text,i)
+  map_put(local.old,key.text,i)
+  let body=value(p,mut c,child(p,lambda,1),local)?
+  let claim=two(mut c.t,"=>",inside,body)
+  Ok(binder(mut c.t,"forall",i,claim))
+}
+
 fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   if arity(n)==0 || child(p,n,0).kind!="NAME" { return Err(Fail) }
   let name=child(p,n,0).text
@@ -242,6 +292,22 @@ fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   }
   if s.machine && map_has(p.symbols,name) {
     return invoke(p,mut c,n,s,map_get(p.symbols,name),false)
+  }
+  if !s.machine && name=="all" { return quantify(p,mut c,n,s) }
+  if !s.machine && name=="concat" && arity(n)>=3 {
+    let mut joined=value(p,mut c,child(p,n,1),s)?
+    for i in 2..arity(n) {
+      let next=value(p,mut c,child(p,n,i),s)?
+      joined=concat(mut c.t,joined,next)?
+    }
+    return Ok(joined)
+  }
+  if name=="starts_with" || name=="contains" || name=="is_ascii" || name=="ascii_eq" {
+    let args=words(0)
+    for i in 1..arity(n) { word_push(args,value(p,mut c,child(p,n,i),s)?) }
+    let claim=predicate(mut c.t,name,args)?
+    if s.machine { return runtime_predicate(mut c.t,claim,p.bits) }
+    return Ok(claim)
   }
   if s.machine && name=="usize_max" && arity(n)==1 {
     return Ok(num(mut c.t,bound("usize",p.bits,true)))
@@ -256,6 +322,18 @@ fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   }
   if !s.machine && name=="old" && arity(n)==2 {
     let place=child(p,n,1)
+    if (place.kind=="index" || place.kind=="slot_index") && arity(place)==2 {
+      let base=child(p,place,0)
+      let v=if base.kind=="NAME" then lookup(p,c.t,s.old,base.text)?
+            else value(p,mut c,base,Scope(s.old,word_map(),s.path,false))?
+      let env=copy_env(s.env)
+      for i in 0..map_len(s.old) {
+        let key=map_key(s.old,i)
+        map_put(env,key,map_get(s.old,key))
+      }
+      let index=value(p,mut c,child(p,place,1),Scope(env,word_map(),s.path,false))?
+      return access(mut c.t,v,index,0,place.start,s.path,p.bits)
+    }
     if place.kind!="variable" && place.kind!="field" && place.kind!="project" && place.kind!="length" { return Err(Fail) }
     return value(p,mut c,place,Scope(s.old,word_map(),s.path,false))
   }
@@ -462,6 +540,14 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,
   if k=="number" && count==1 && head.kind=="NUMBER" {
     return Ok(num(mut c.t,digits(head.text)?))
   }
+  if k=="string" && count==1 && head.kind=="STRING" { return string_value(mut c.t,head.text) }
+  if (k=="slice" && count==3) || ((k=="index" || k=="slot_index") && count==2) {
+    let v=if head.kind=="NAME" then lookup(p,c.t,s.env,head.text)? else value(p,mut c,head,s)?
+    let lo=value(p,mut c,child(p,n,1),s)?
+    let hi=if count==3 then value(p,mut c,child(p,n,2),s)? else 0
+    let path=active(mut c,s)
+    return access(mut c.t,v,lo,hi,n.start,path,p.bits)
+  }
   if k=="variable" && count==1 && head.kind=="NAME" && map_has(s.env,head.text) {
     let v=map_get(s.env,head.text)
     if v==0 { return Err(Fail) }
@@ -560,7 +646,14 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,
       if op.kind!="CMP" { return Err(Fail) }
       let hint=if scalar(c.t,left) then "" else c.t.nodes[left].atom
       let right=typed_value(p,mut c,if reverse then head else child(p,n,2*i+2),s,hint)?
-      word_push(facts,relation(mut c.t,op.text,left,right)?)
+      if s.machine && c.t.checker=="ranges" && !scalar(c.t,left) && c.t.nodes[left].op!="marker" {
+        if op.text!="==" && op.text!="!=" { return Err(Fail) }
+        let eq=relation(mut c.t,"==",left,right)?
+        let slot=runtime_predicate(mut c.t,eq,p.bits)?
+        word_push(facts,if op.text=="==" then slot else unary(mut c.t,"not",slot))
+      } else {
+        word_push(facts,relation(mut c.t,op.text,left,right)?)
+      }
       left=right
     }
     return Ok(conjunction(mut c.t,facts))
@@ -648,7 +741,7 @@ fn iteration(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[Unit,Fail] = {
   if ranged {
     counter=fresh(mut c.t,"usize",p.bits)
     let lower=two(mut c.t,"<=",start,counter)
-    let forward=two(mut c.t,"<=",start,stop)
+    let forward=compare(mut c.t,"<=",start,stop)?
     let limit=choose(mut c.t,forward,stop,start)
     let upper=two(mut c.t,"<=",counter,limit)
     for i in 0..2 {
@@ -670,7 +763,7 @@ fn iteration(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[Unit,Fail] = {
     update(p,mut c.t,head,path,v)?
   }
   loop_rules(p,mut c,n,first,end,head,s.old,entry,true)?
-  let test=if ranged then two(mut c.t,"<",counter,stop) else value(p,mut c,guard,Scope(head,s.old,entry,true))?
+  let test=if ranged then compare(mut c.t,"<",counter,stop)? else value(p,mut c,guard,Scope(head,s.old,entry,true))?
   let taken=two(mut c.t,"and",entry,test)
   let before=if ranged then 0 else value(p,mut c,measure,Scope(head,s.old,taken,true))?
   let outer=c.jumps
@@ -692,7 +785,7 @@ fn iteration(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[Unit,Fail] = {
     let next=two(mut c.t,"+",counter,one)
     map_put(step,guard.text,next)
     let grows=two(mut c.t,"<",counter,next)
-    let bounded=two(mut c.t,"<=",next,stop)
+    let bounded=compare(mut c.t,"<=",next,stop)?
     let safe=two(mut c.t,"and",grows,bounded)
     let fact=guarded(mut c.t,n.start,back,safe)?
   } else {
@@ -852,7 +945,8 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
   let mut c=start_check(f,p.checker,dst,kinds,index,"")
   for i in 0..f.count {
     let param=p.params[f.first+i]
-    map_put(initial,param.name,arbitrary(p,mut c,param.ty)?)
+    let arg=if param.mode=="borrowed" then borrowed(mut c.t,param.ty,p.bits) else arbitrary(p,mut c,param.ty)?
+    map_put(initial,param.name,arg)
     if param.mode=="exclusive" { mutable_type(c,param.name,param.ty) }
   }
   for i in 0..f.pre.len {

@@ -7,16 +7,20 @@ use tools.native_kernel.sha256.{sha256}
 use tools.native_kernel.unit.{Function}
 
 pub type Term = {op:Bytes,atom:Bytes,first:usize,count:usize,boolean:Bool}
+// A slice is a value, not an array expression in the certificate. Keep
+// the data, start and length together until a read or projection uses them.
+pub type View = {element:Bytes,data:usize,start:usize,len:usize,kind:Bytes,raw:Bytes,left:usize,right:usize}
 pub type Terms = {
   nodes:Vec[Term],args:Words,facts:Words,serial:usize,
-  owner:Function,checker:Bytes,output:Buffer,kinds:Words,invalid:Bool
+  owner:Function,checker:Bytes,output:Buffer,kinds:Words,invalid:Bool,
+  views:Vec[View],literals:WordMap
 }
 
 pub fn terms(f:Function,checker:Bytes,output:Buffer,kinds:Words)->Terms = {
   let mut nodes=Vec[Term]()
   nodes.push(Term("","",0,0,false))
   nodes.push(Term("bool","true",0,0,true))
-  Terms(move(nodes),words(0),words(0),0,f,checker,output,kinds,false)
+  Terms(move(nodes),words(0),words(0),0,f,checker,output,kinds,false,Vec[View](),word_map())
 }
 
 pub fn bound(ty:Bytes,bits:usize,high:Bool)->Bytes = {
@@ -46,13 +50,65 @@ pub fn num(mut t:Terms,digits:Bytes)->usize = add(mut t,"int",digits,0,false)
 
 pub fn truth(mut t:Terms,b:Bool)->usize = add(mut t,"bool",if b then "true" else "false",0,true)
 
-// Composite values are internal. Only their scalar leaves can reach visit.
+fn array(op:Bytes)->Bool =
+  op=="array" || op=="fill" || op=="store" || op=="lambda" || op=="array_if"
+
 pub fn scalar(in t:Terms,id:usize)->Bool = {
   let k=t.nodes[id].op
-  id!=0 && k!="record" && k!="result" && k!="tags" && k!="option" && k!="marker" && k!="static_callback"
+  id!=0 && k!="record" && k!="result" && k!="tags" && k!="option" && k!="marker" &&
+    k!="static_callback" && k!="slice" && !array(k)
 }
 
 pub fn part(in t:Terms,v i:usize)->usize = word_get(t.args,t.nodes[v].first+i)
+
+pub fn view(in t:Terms,id:usize)->Result[View,Fail] = {
+  if t.nodes[id].op!="slice" { return Err(Fail) }
+  Ok(t.views[t.nodes[id].first])
+}
+
+pub fn slice_value(mut t:Terms,v:View)->usize = {
+  t.nodes.push(Term("slice",v.element,t.views.len,0,false))
+  t.views.push(v)
+  t.nodes.len-1
+}
+
+pub fn named(mut t:Terms,op prefix:Bytes,serial:usize)->usize = {
+  let name=join_bytes(join_bytes(join_bytes("\"",prefix),number_text(serial)),"\"")
+  add(mut t,op,name,0,op=="Bool")
+}
+
+pub fn binder(mut t:Terms,op:Bytes,index body:usize)->usize = {
+  if t.nodes[index].op!="Int" || !scalar(t,body) || t.nodes[body].boolean!=(op=="forall") {
+    t.invalid=true
+  }
+  word_push(t.args,index)
+  word_push(t.args,body)
+  add(mut t,op,"",2,op=="forall")
+}
+
+pub fn read_cell(mut t:Terms,data index:usize)->usize = {
+  let a=t.nodes[data]
+  if !array(a.op) || !scalar(t,index) || t.nodes[index].boolean { t.invalid=true }
+  if a.op=="array" {
+    word_push(t.args,index)
+    return add(mut t,"read",a.atom,1,false)
+  }
+  word_push(t.args,data)
+  word_push(t.args,index)
+  add(mut t,"select","",2,false)
+}
+
+pub fn fill(mut t:Terms,value:usize)->usize = {
+  word_push(t.args,value)
+  add(mut t,"fill","",1,false)
+}
+
+pub fn store_cell(mut t:Terms,data index value:usize)->usize = {
+  word_push(t.args,data)
+  word_push(t.args,index)
+  word_push(t.args,value)
+  add(mut t,"store","",3,false)
+}
 
 pub fn bundle(mut t:Terms,kind ty:Bytes,items:Words)->usize = {
   for i in 0..word_len(items) { word_push(t.args,word_get(items,i)) }
@@ -115,6 +171,18 @@ pub fn select_value(mut t:Terms,test yes no:usize)->usize = {
     return 0
   }
   if a.op=="marker" { return yes }
+  if a.op=="slice" {
+    let x=t.views[a.first]
+    let y=t.views[b.first]
+    word_push(t.args,test)
+    word_push(t.args,x.data)
+    word_push(t.args,y.data)
+    let data=add(mut t,"array_if","",3,false)
+    let start=choose(mut t,test,x.start,y.start)
+    let size=choose(mut t,test,x.len,y.len)
+    let kind=if x.kind=="literal" && y.kind=="literal" then "choice" else ""
+    return slice_value(mut t,View(x.element,data,start,size,kind,"",yes,no))
+  }
   let items=words(0)
   for i in 0..a.count {
     let x=part(t,yes,i)
@@ -135,9 +203,8 @@ pub fn limits(mut t:Terms,value:usize,ty:Bytes,bits:usize)->usize = {
 
 fn symbol(mut t:Terms,ty:Bytes)->usize = {
   t.serial=t.serial+1
-  let name=join_bytes(join_bytes("\"v",number_text(t.serial)),"\"")
-  if ty=="Bool" { return add(mut t,"Bool",name,0,true) }
-  add(mut t,"Int",name,0,false)
+  let serial=t.serial
+  named(mut t,if ty=="Bool" then "Bool" else "Int","v",serial)
 }
 
 pub fn fresh_tag(mut t:Terms,count:usize)->usize = {
@@ -163,13 +230,28 @@ pub fn fresh(mut t:Terms,ty:Bytes,bits:usize)->usize = {
   v
 }
 
-type Rows = {memo:Words,positions:WordMap,dst:Buffer}
+type Rows = {memo:Words,positions:WordMap,dst:Buffer,binders:Words,work:Words}
 
-fn visit(in t:Terms,id depth:usize,rows:Rows)->Result[usize,Fail] = {
-  if depth>max_depth() || !scalar(t,id) { return Err(Fail) }
-  let known=word_get(rows.memo,id)
+// An index is free in questions about the safety of the body. Only the
+// final quantified claim binds it. Share row numbers across scopes, but
+// give each body its own cache of term identities.
+fn visit(in t:Terms,id depth level:usize,rows:Rows,local:WordMap)->Result[usize,Fail] = {
+  if depth>max_depth() || (!scalar(t,id) && !array(t.nodes[id].op)) { return Err(Fail) }
+  let key=if level==0 then "" else number_text(id)
+  let known=if level==0 then word_get(rows.memo,id) else if map_has(local,key) then map_get(local,key) else 0
   if known!=0 { return Ok(known-1) }
-  let n=t.nodes[id]
+  let work=word_get(rows.work,0)
+  if work>=262144 { return Err(Fail) }
+  word_set(rows.work,0,work+1)
+  let mut n=t.nodes[id]
+  if n.op=="Int" {
+    for i in 0..level {
+      if word_get(rows.binders,level-i-1)==id {
+        n=Term("bound",number_text(i),0,0,false)
+        break
+      }
+    }
+  }
   let dst=buffer()
   buf_append(dst,"[\"")
   buf_append(dst,n.op)
@@ -178,10 +260,17 @@ fn visit(in t:Terms,id depth:usize,rows:Rows)->Result[usize,Fail] = {
     buf_push(dst,44)
     buf_append(dst,n.atom)
   }
-  for i in 0..n.count {
-    let index=visit(t,word_get(t.args,n.first+i),depth+1,rows)?
+  if n.op=="forall" || n.op=="lambda" {
+    word_set(rows.binders,level,part(t,id,0))
+    let index=visit(t,part(t,id,1),depth+1,level+1,rows,word_map())?
     buf_push(dst,44)
     buf_append(dst,number_text(index))
+  } else {
+    for i in 0..n.count {
+      let index=visit(t,word_get(t.args,n.first+i),depth+1,level,rows,local)?
+      buf_push(dst,44)
+      buf_append(dst,number_text(index))
+    }
   }
   buf_push(dst,93)
   let row=buf_take_bytes(dst)
@@ -193,7 +282,7 @@ fn visit(in t:Terms,id depth:usize,rows:Rows)->Result[usize,Fail] = {
     map_put(rows.positions,row,index)
   }
   let index=map_get(rows.positions,row)
-  word_set(rows.memo,id,index+1)
+  if level==0 then word_set(rows.memo,id,index+1) else map_put(local,key,index+1)
   Ok(index)
 }
 
@@ -208,8 +297,8 @@ fn write_question(in t:Terms,root site:usize)->Result[Unit,Fail] = {
   buf_append(dst,"],")
   let start=buf_size(dst)
   buf_push(dst,91)
-  let rows=Rows(words(t.nodes.len),word_map(),dst)
-  let index=visit(t,root,0,rows)?
+  let rows=Rows(words(t.nodes.len),word_map(),dst,words(max_depth()+1),words(1))
+  let index=visit(t,root,0,0,rows,word_map())?
   buf_append(dst,"]]")
   let data=buf_take_bytes(dst)
   if word_len(t.kinds)!=0 { buf_push(t.output,44) }

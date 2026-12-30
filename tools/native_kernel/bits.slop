@@ -25,7 +25,7 @@ pub fn width(ty:Bytes,bits:usize)->usize = {
 fn power(i:usize)->u64 = u64(1)<<i
 fn mask(w:usize)->u64 = if w==64 then 18446744073709551615 else power(w)-1
 
-fn decimal(n:u64)->Bytes = {
+pub fn decimal(n:u64)->Bytes = {
   if n<=u64(usize_max()) { return number_text(usize(n)) }
   join_bytes(decimal(n/10),number_text(usize(n%10)))
 }

@@ -1,0 +1,259 @@
+// Byte literals keep their spelling-independent content for small pattern
+// matches and their full array for indexing and witness checks.
+use tools.native_kernel.arithmetic.{compare}
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.terms.{Terms,View,binder,choose,conjunction,fill,fresh,junction,named,num,part,read_cell,scalar,slice_value,store_cell,two,unary,view}
+use tools.native_kernel.views.{item}
+
+fn literal(mut t:Terms,raw:Bytes)->Result[usize,Fail] = {
+  if map_has(t.literals,raw) { return Ok(map_get(t.literals,raw)) }
+  if raw.len>65536 || t.nodes.len+3*raw.len>262144 { return Err(Fail) }
+  let zero=num(mut t,"0")
+  let mut data=fill(mut t,zero)
+  for i in 0..raw.len {
+    let pos=num(mut t,number_text(i))
+    let byte=num(mut t,number_text(widen(raw[i])))
+    data=store_cell(mut t,data,pos,byte)
+  }
+  let size=num(mut t,number_text(raw.len))
+  let id=slice_value(mut t,View("u8",data,zero,size,"literal",raw,0,0))
+  map_put(t.literals,raw,id)
+  Ok(id)
+}
+
+pub fn string_value(mut t:Terms,text:Bytes)->Result[usize,Fail] = {
+  if text.len<2 || text[0]!=34 || text[text.len-1]!=34 { return Err(Fail) }
+  let raw=buffer()
+  let mut escape=false
+  for i in 1..text.len-1 {
+    let b=text[i]
+    if escape {
+      if b==34 || b==92 { buf_push(raw,b) }
+      else if b==110 { buf_push(raw,10) }
+      else if b==114 { buf_push(raw,13) }
+      else if b==116 { buf_push(raw,9) }
+      else { return Err(Fail) }
+      escape=false
+    } else if b==92 { escape=true }
+    else if b==0 || b==10 || b==13 || b==34 { return Err(Fail) }
+    else { buf_push(raw,b) }
+  }
+  if escape { return Err(Fail) }
+  literal(mut t,buf_take_bytes(raw))
+}
+
+fn bytes(in t:Terms,id:usize)->Result[View,Fail] = {
+  let v=view(t,id)?
+  if v.element!="u8" { return Err(Fail) }
+  Ok(v)
+}
+
+pub fn concat(mut t:Terms,a b:usize)->Result[usize,Fail] = {
+  let x=bytes(t,a)?
+  let y=bytes(t,b)?
+  if x.kind=="literal" && x.raw.len==0 { return Ok(b) }
+  if y.kind=="literal" && y.raw.len==0 { return Ok(a) }
+  if x.kind=="literal" && y.kind=="literal" && x.raw.len+y.raw.len<=128 {
+    return literal(mut t,join_bytes(x.raw,y.raw))
+  }
+  let i=named(mut t,"Int","output_offset",0)
+  let test=compare(mut t,"<",i,x.len)?
+  let left=item(mut t,x,i)
+  let offset=two(mut t,"+",y.start,i)
+  let pos=two(mut t,"-",offset,x.len)
+  let right=read_cell(mut t,y.data,pos)
+  let cell=choose(mut t,test,left,right)
+  let data=binder(mut t,"lambda",i,cell)
+  let zero=num(mut t,"0")
+  let size=two(mut t,"+",x.len,y.len)
+  Ok(slice_value(mut t,View("u8",data,zero,size,"concat","",a,b)))
+}
+
+fn every(mut t:Terms,index size test:usize)->Result[usize,Fail] = {
+  let zero=num(mut t,"0")
+  let lower=two(mut t,">=",index,zero)
+  let upper=compare(mut t,"<",index,size)?
+  let inside=two(mut t,"and",lower,upper)
+  let body=two(mut t,"=>",inside,test)
+  Ok(binder(mut t,"forall",index,body))
+}
+
+fn same_content(mut t:Terms,x y:View,offset:usize)->Result[usize,Fail] = {
+  let start=two(mut t,"+",x.start,offset)
+  if y.kind=="literal" && y.raw.len<=128 {
+    let raw=y.raw
+    let tests=words(0)
+    for j in 0..y.raw.len {
+      let index=num(mut t,number_text(j))
+      let pos=two(mut t,"+",start,index)
+      let cell=read_cell(mut t,x.data,pos)
+      let byte=num(mut t,number_text(widen(raw[j])))
+      word_push(tests,two(mut t,"=",cell,byte))
+    }
+    return Ok(conjunction(mut t,tests))
+  }
+  let i=named(mut t,"Int","byte_offset",0)
+  let pos=two(mut t,"+",start,i)
+  let left=read_cell(mut t,x.data,pos)
+  let right=item(mut t,y,i)
+  let same=two(mut t,"=",left,right)
+  every(mut t,i,y.len,same)
+}
+
+// Equality can drop a common prefix and suffix before comparing cells.
+// Bound the expansion of shared concat trees, as in the source verifier.
+fn gather(in t:Terms,id depth:usize,parts:Words)->Result[Bool,Fail] = {
+  if depth>=128 || word_len(parts)>=128 { return Ok(false) }
+  let v=bytes(t,id)?
+  if v.kind!="concat" {
+    word_push(parts,id)
+    return Ok(true)
+  }
+  if !gather(t,v.left,depth+1,parts)? { return Ok(false) }
+  gather(t,v.right,depth+1,parts)
+}
+
+fn pieces(in t:Terms,id:usize)->Result[Words,Fail] = {
+  let parts=words(0)
+  if gather(t,id,0,parts)? { return Ok(parts) }
+  let one=words(0)
+  word_push(one,id)
+  Ok(one)
+}
+
+fn residual(mut t:Terms,parts:Words,lo hi:usize)->Result[usize,Fail] = {
+  let mut id=word_get(parts,lo)
+  for i in lo+1..hi { id=concat(mut t,id,word_get(parts,i))? }
+  Ok(id)
+}
+
+fn cancel(mut t:Terms,a b:usize)->Result[usize,Fail] = {
+  let x=pieces(t,a)?
+  let y=pieces(t,b)?
+  let n=if word_len(x)<word_len(y) then word_len(x) else word_len(y)
+  // All equal literal contents share the same ID in the literal table.
+  let mut lo=0
+  while lo<n && word_get(x,lo)==word_get(y,lo) decreases n-lo { lo=lo+1 }
+  let mut end_x=word_len(x)
+  let mut end_y=word_len(y)
+  while end_x>lo && end_y>lo && word_get(x,end_x-1)==word_get(y,end_y-1) decreases end_x {
+    end_x=end_x-1
+    end_y=end_y-1
+  }
+  if lo==0 && end_x==word_len(x) { return Ok(0) }
+  if lo==end_x || lo==end_y {
+    let parts=if lo==end_x then y else x
+    let end=if lo==end_x then end_y else end_x
+    let empty=words(0)
+    let zero=num(mut t,"0")
+    for i in lo..end {
+      let v=bytes(t,word_get(parts,i))?
+      word_push(empty,two(mut t,"=",v.len,zero))
+    }
+    return Ok(conjunction(mut t,empty))
+  }
+  let left=residual(mut t,x,lo,end_x)?
+  let right=residual(mut t,y,lo,end_y)?
+  byte_equal(mut t,left,right)
+}
+
+pub fn byte_equal(mut t:Terms,a b:usize)->Result[usize,Fail] = {
+  let x=bytes(t,a)?
+  let y=bytes(t,b)?
+  if x.kind=="choice" || y.kind=="choice" {
+    let left=x.kind=="choice"
+    let v=if left then x else y
+    let test=part(t,v.data,0)
+    let yes=if left then byte_equal(mut t,v.left,b)? else byte_equal(mut t,a,v.left)?
+    let no=if left then byte_equal(mut t,v.right,b)? else byte_equal(mut t,a,v.right)?
+    return Ok(choose(mut t,test,yes,no))
+  }
+  if x.kind=="concat" || y.kind=="concat" {
+    let reduced=cancel(mut t,a,b)?
+    if reduced!=0 { return Ok(reduced) }
+  }
+  let l=if x.kind=="literal" then y else x
+  let r=if x.kind=="literal" then x else y
+  let size=compare(mut t,"==",l.len,r.len)?
+  let zero=num(mut t,"0")
+  let same=same_content(mut t,l,r,zero)?
+  Ok(two(mut t,"and",size,same))
+}
+
+fn member(mut t:Terms,v:View,byte:usize)->Result[usize,Fail] = {
+  if v.kind=="literal" {
+    let present=words(256)
+    let raw=v.raw
+    for j in 0..v.raw.len { word_set(present,widen(raw[j]),1) }
+    let tests=words(0)
+    for j in 0..256 {
+      if word_get(present,j)!=0 {
+        let n=num(mut t,number_text(j))
+        word_push(tests,two(mut t,"=",byte,n))
+      }
+    }
+    return Ok(junction(mut t,"or",tests))
+  }
+  let i=named(mut t,"Int","byte_member",0)
+  let cell=item(mut t,v,i)
+  let missing=compare(mut t,"!=",cell,byte)?
+  let absent=every(mut t,i,v.len,missing)?
+  Ok(unary(mut t,"not",absent))
+}
+
+fn fold(mut t:Terms,x:usize)->usize = {
+  let lo=num(mut t,"65")
+  let hi=num(mut t,"90")
+  let lower=two(mut t,">=",x,lo)
+  let upper=two(mut t,"<=",x,hi)
+  let test=two(mut t,"and",lower,upper)
+  let offset=num(mut t,"32")
+  let lower_case=two(mut t,"+",x,offset)
+  choose(mut t,test,lower_case,x)
+}
+
+pub fn predicate(mut t:Terms,name:Bytes,args:Words)->Result[usize,Fail] = {
+  let count=word_len(args)
+  if count==0 { return Err(Fail) }
+  let x=bytes(t,word_get(args,0))?
+  if (name=="contains" && count==2) || (name=="starts_with" && count==3) {
+    let n=word_get(args,1)
+    if !scalar(t,n) || t.nodes[n].boolean { return Err(Fail) }
+    if name=="contains" { return member(mut t,x,n) }
+    let y=bytes(t,word_get(args,2))?
+    let tests=words(0)
+    let zero=num(mut t,"0")
+    word_push(tests,two(mut t,">=",n,zero))
+    word_push(tests,compare(mut t,"<=",n,x.len)?)
+    let rest=two(mut t,"-",x.len,n)
+    word_push(tests,compare(mut t,"<=",y.len,rest)?)
+    word_push(tests,same_content(mut t,x,y,n)?)
+    return Ok(conjunction(mut t,tests))
+  }
+  let i=named(mut t,"Int","ascii_offset",0)
+  let cell=item(mut t,x,i)
+  if name=="is_ascii" && count==1 {
+    let limit=num(mut t,"128")
+    let small=two(mut t,"<",cell,limit)
+    return every(mut t,i,x.len,small)
+  }
+  if name=="ascii_eq" && count==2 {
+    let y=bytes(t,word_get(args,1))?
+    let size=compare(mut t,"==",x.len,y.len)?
+    let a=fold(mut t,cell)
+    let other=item(mut t,y,i)
+    let b=fold(mut t,other)
+    let match_cell=two(mut t,"=",a,b)
+    let all_match=every(mut t,i,x.len,match_cell)?
+    return Ok(two(mut t,"and",size,all_match))
+  }
+  Err(Fail)
+}
+
+// Runtime predicates get a concrete Boolean slot in witness models.
+pub fn runtime_predicate(mut t:Terms,claim bits:usize)->Result[usize,Fail] = {
+  let value=fresh(mut t,"Bool",bits)
+  let eq=compare(mut t,"==",value,claim)?
+  word_push(t.facts,eq)
+  Ok(value)
+}
