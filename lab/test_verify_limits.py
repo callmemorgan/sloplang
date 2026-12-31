@@ -142,11 +142,13 @@ exec {shlex.quote(self.bare['PYTHON'])} "$@"
 
     def test_the_answer_does_not_depend_on_what_the_caller_closed_or_ignored(self):
         self.output.write_bytes(honest())
-        usual, missing = self.verify(self.output).stdout, self.work/"missing.wasm"
+        missing = self.work/"missing.wasm"
 
         def answer(file, before):
             run = self.start(sys.executable, "-I", "-S", VERIFY, file, before=before)
             return run.communicate(timeout=60), run.returncode
+        (usual, usual_err), usual_status = answer(self.output, lambda: None)
+        self.assertEqual((usual_err, usual_status), (b"", 0))
         self.assertEqual(answer(self.output, lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN)), ((usual, b""), 0))
         for closed in (0,), (1,), (2,), (0, 2), (0, 1, 2):
             with self.subTest(closed=closed):

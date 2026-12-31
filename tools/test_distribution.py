@@ -21,6 +21,40 @@ fn main()->usize ensures out==0 = if fits_range(2,3,5) then 0 else 1
 """
 
 
+def certified_selected(compiler, root, work):
+    """Build a small certified Wasm library and a tampered copy without Zig or Z3."""
+    from lab import bundle, certificates, codeproof, verified
+    from tools import wasm
+
+    def sec(tag, data):
+        return bytes([tag, len(data)]) + data
+
+    src = work / "certified_filter"
+    src.mkdir(exist_ok=True)
+    entry = src / "filter.slop"
+    entry.write_text("pub fn selected(code:u32)->Bool !{} ensures out==(500<=code<600) = code>=500 && code<600\n")
+    # Minimal Wasm 1 library exporting memory and selected: (code - 500) <u 100.
+    body = b"\x00" + bytes.fromhex("20 00 41 8c 7c 6a 41 e4 00 49") + b"\x0b"
+    header = (b"\0asm\x01\0\0\0"
+              + sec(1, b"\x01\x60\x01\x7f\x01\x7f")
+              + sec(3, b"\x01\x00")
+              + sec(5, b"\x01\x00\x01")
+              + sec(7, b"\x02\x06memory\x02\x00\x08selected\x00\x00"))
+    code = header + sec(10, b"\x01" + bytes([len(body)]) + body)
+    cmd = verified.command_for(compiler, root, entry, src, root / "std", bundle.TARGET, subject="selected")
+    program = verified.build_unit(cmd, library=True, no_z3=True)[2]
+    modules = bundle.collect(program, src, root / "std")
+    cert = certificates.packed(program.evidence.document)
+    code_cert = wasm.code_certificate(code, codeproof.library_profile(program, ("selected",), wasm=True), {})
+    valid = bundle.attach(code, bundle.encode(("selected",), modules, cert, code_certificate=code_cert))
+    bad_body = b"\x00" + bytes.fromhex("20 00 41 8c 7c 6a 41 e3 00 49") + b"\x0b"
+    bad_code = header + sec(10, b"\x01" + bytes([len(bad_body)]) + bad_body)
+    bad_cert = json.loads(json.dumps(code_cert))
+    bad_cert["functions"][0]["body_sha256"] = sha256(bad_body).hexdigest()
+    tampered = bundle.attach(bad_code, bundle.encode(("selected",), modules, cert, code_certificate=bad_cert))
+    return valid, tampered
+
+
 class Distribution(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="Slop release "))).resolve()
@@ -72,6 +106,16 @@ class Distribution(unittest.TestCase):
         self.assertEqual(
             self.command(moved, "slop", "check", "increment.slop", "--proof", "tampered.proof",
                          env={"PYTHON": "/nonexistent"}, status=1),
+            b"",
+        )
+        valid_wasm, tampered_wasm = certified_selected(moved/release.LIB/"build/slopc", moved/release.LIB, self.work)
+        (self.project/"selected.wasm").write_bytes(valid_wasm)
+        (self.project/"tampered.wasm").write_bytes(tampered_wasm)
+        verified_wasm = self.command(moved, "slop", "verify", "selected.wasm", env={"PYTHON": "/nonexistent"})
+        self.assertIn(b"Verified selected.wasm", verified_wasm)
+        self.assertIn(b"the native verifier", verified_wasm)
+        self.assertEqual(
+            self.command(moved, "slop", "verify", "tampered.wasm", env={"PYTHON": "/nonexistent"}, status=1),
             b"",
         )
         self.command(moved, "slop", "check", "main.slop", "--no-z3")

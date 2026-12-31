@@ -343,7 +343,7 @@ verified-code:
 verified-wasm:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_byte_sets lab.test_caller_promises \
-	    tools.test_native_bundle tools.test_native_wasm_verify
+	    tools.test_native_bundle
 
 # Byte comparisons, searches and nested loops in linked libraries.
 verified-searches:
@@ -353,7 +353,8 @@ verified-searches:
 # proof and hand-written modules. The second compiles its programs with Zig.
 verified-writes:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_loan_check lab.test_write_proofs lab.test_linked_memory lab.test_smaller_claims
+	    lab.test_loan_check lab.test_write_proofs lab.test_linked_memory lab.test_smaller_claims \
+	    tools.test_native_wasm_verify
 
 verified-buffers:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

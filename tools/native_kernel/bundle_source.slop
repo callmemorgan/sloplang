@@ -2,9 +2,11 @@
 // and a caller may use only the exports of already checked dependencies.
 use std.fs.{cancel_new,create_new,finish_new,write_chunk}
 use std.process.{Status,capture}
+use tools.native_kernel.ast.{j_usize}
 use tools.native_kernel.bigint.{big_pool}
 use tools.native_kernel.bundle.{Graph,Library}
 use tools.native_kernel.bundle_report.{Report,include_node}
+use tools.native_kernel.bundle_text.{printable}
 use tools.native_kernel.wasm_cert.{code_certificate}
 use tools.native_kernel.wasm_exec.{verify_code}
 use tools.native_kernel.canonical.{array,field,has,object,string,value}
@@ -50,8 +52,8 @@ fn write(dir name data:Bytes,created:WordMap)->Result[Unit,Bytes] = {
   }
 }
 
-fn unpack(in lib:Library,dir:Bytes)->Result[Unit,Bytes] = {
-  mkdir(dir)?
+fn unpack(in lib:Library,dir:Bytes,make_dir:Bool)->Result[Unit,Bytes] = {
+  if make_dir { mkdir(dir)? }
   let created=word_map()
   mkdir(path(dir,"project"))?
   mkdir(path(dir,"std"))?
@@ -72,6 +74,74 @@ fn unpack(in lib:Library,dir:Bytes)->Result[Unit,Bytes] = {
   Ok()
 }
 
+fn replace_text(text needle replacement:Bytes)->Bytes = {
+  if needle.len==0 || needle.len>text.len { return text }
+  let dst=buffer()
+  let mut i=0
+  while i<text.len decreases text.len-i {
+    if i+needle.len<=text.len && starts_with(text,i,needle) {
+      buf_append(dst,replacement)
+      i=i+needle.len
+    } else {
+      buf_push(dst,text[i])
+      i=i+1
+    }
+  }
+  buf_take_bytes(dst)
+}
+
+fn tidy_text(in lib:Library,dir text:Bytes)->Bytes = {
+  let mut out=text
+  for i in 0..lib.modules.len {
+    out=replace_text(out,path(dir,lib.modules[i].file),lib.modules[i].path)
+  }
+  replace_text(out,dir,"the carried files")
+}
+
+fn compile_error(in lib:Library,dir stderr:Bytes)->Bytes = {
+  let mut pool=big_pool()
+  match parse_json(stderr,mut pool) {
+    Err(e)=>"slopc refused the carried source unit",
+    Ok(doc)=>match value(doc,doc.root,"message") {
+      Err(e)=>"slopc refused the carried source unit",
+      Ok(msg)=>{
+        let dst=buffer()
+        if has(doc,doc.root,"file") && has(doc,doc.root,"line") && has(doc,doc.root,"column") {
+          match value(doc,doc.root,"file") {
+            Ok(file)=>{
+              if file!="" {
+                match field(doc,doc.root,"line") {
+                  Ok(line_id)=>match field(doc,doc.root,"column") {
+                    Ok(col_id)=>match j_usize(doc,pool,line_id) {
+                      Ok(line)=>match j_usize(doc,pool,col_id) {
+                        Ok(col)=>{
+                          printable(dst,tidy_text(lib,dir,file))
+                          buf_push(dst,58)
+                          buf_append(dst,number_text(line))
+                          buf_push(dst,58)
+                          buf_append(dst,number_text(col))
+                          buf_push(dst,32)
+                        },
+                        Err(e)=>()
+                      },
+                      Err(e)=>()
+                    },
+                    Err(e)=>()
+                  },
+                  Err(e)=>()
+                }
+              }
+            },
+            Err(e)=>()
+          }
+        }
+        printable(dst,tidy_text(lib,dir,msg))
+        buf_take_bytes(dst)
+      }
+    }
+  }
+}
+
 fn compile(in lib:Library,dir project compiler:Bytes)->Result[Bytes,Bytes] = {
   let mut args=Vec[Bytes]()
   args.push(compiler)
@@ -90,7 +160,7 @@ fn compile(in lib:Library,dir project compiler:Bytes)->Result[Bytes,Bytes] = {
   args.push("wasm32-wasi")
   args.push("--proof-library")
   let reply=capture(args,"")
-  if reply.status!=Exited(0) { return Err("slopc refused the carried source unit") }
+  if reply.status!=Exited(0) { return Err(compile_error(lib,dir,reply.stderr)) }
   Ok(reply.stdout)
 }
 
@@ -310,9 +380,9 @@ fn resolve(in lib:Library,dir bytes:Bytes)->Result[Program,Bytes] = {
   }
 }
 
-fn check(r:Report,in g:Graph,in lib:Library,dir project compiler:Bytes,mut checked:Vec[Interface])->Result[usize,Bytes] = {
+fn check(r:Report,in g:Graph,in lib:Library,dir:Bytes,make_dir:Bool,project compiler:Bytes,mut checked:Vec[Interface])->Result[usize,Bytes] = {
   if lib.certificate.len>=max_cert_size() { return Err("bundle source certificate exceeds size limit") }
-  unpack(lib,dir)?
+  unpack(lib,dir,make_dir)?
   let bytes=compile(lib,dir,project,compiler)?
   let mut p=resolve(lib,dir,bytes)?
   match plan(mut p,true) { Ok()=>(), Err(e)=>{ return Err("invalid source call graph") } }
@@ -332,7 +402,11 @@ fn check(r:Report,in g:Graph,in lib:Library,dir project compiler:Bytes,mut check
       Err(e)=>{ buf_append(issue,e) }
     }
   }
-  if count==0 { return Err(buf_take_bytes(issue)) }
+  if count==0 {
+    let err=buf_take_bytes(issue)
+    if r.full && err=="cannot encode source questions" { return Err("unsupported_native_verify") }
+    return Err(err)
+  }
   if r.full {
     if lib.code_certificate=="" {
       word_set(r.pending,0,1)
@@ -366,8 +440,9 @@ pub fn replay(r:Report,in g:Graph,work project compiler:Bytes)->Result[usize,Byt
       if map_has(names,name) { return Err("conflicting component export") }
       map_put(names,name,1)
     }
-    let folder=path(dir,join_bytes("n",number_text(i)))
-    total=total+check(r,g,g.nodes[i],folder,project,exe,mut checked)?
+    let direct=r.full && g.nodes.len==1
+    let folder=if direct then dir else path(dir,join_bytes("n",number_text(i)))
+    total=total+check(r,g,g.nodes[i],folder,!direct,project,exe,mut checked)?
   }
   Ok(total)
 }

@@ -204,7 +204,13 @@ fn visit(in p:Packed,table:Table,in sources:Vec[Module],mut g:Graph,key:Bytes)->
 }
 
 fn load(data:Bytes,leaf:Bool,mut g:Graph)->Result[Unit,Bytes] = {
-  let sections=split(data)?
+  let sections=match split(data) {
+    Ok(s)=>s,
+    Err(e)=>{ return Err(join_bytes("cannot validate this WebAssembly module. ",e)) }
+  }
+  if sections.evidence=="" {
+    return Err("this module carries no Slop evidence. Build it with ./slop wasm --certified, or use --recheck with its sources")
+  }
   let p=packed(sections.evidence)?
   let r=p.doc.root
   let format=value(p.doc,r,"format")?

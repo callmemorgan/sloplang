@@ -345,6 +345,28 @@ fn main()->Unit !{io,env,alloc} = {
         self.assertFalse(self.log.exists(), self.log.read_text() if self.log.exists() else "")
         self.assertFalse(json.loads(rec.stdout)["failed"])
 
+    def test_verify_bundle_fast_path_preserves_isolation(self):
+        self.plant()
+        trap_verify = self.project / "slop-verify"
+        trap_verify.write_text(f"#!/bin/sh\necho slop-verify >> {shlex.quote(str(self.log))}\necho 'Verified fake'\n")
+        trap_verify.chmod(0o755)
+        library = self.work / "isolated.wasm"
+        library.write_bytes(test_bundle.honest())
+        usual = os.environ["PATH"]
+        # 1. Python-free slop verify leaves all project traps and planted ./slop-verify untouched.
+        fast = self.run_slop(
+            "verify", library,
+            env={**ALL, "PYTHON": "/nonexistent", "PATH": f".:bin:{usual}"},
+        )
+        self.assertIn("Verified ", fast.stdout)
+        self.assertIn("the native verifier", fast.stdout)
+        # 2. Bare SLOP_VERIFY=slop-verify with relative PATH never resolves ./slop-verify.
+        bare = self.run_slop(
+            "verify", library,
+            env={**ALL, "SLOP_VERIFY": "slop-verify", "PATH": f".:bin:{usual}"},
+        )
+        self.assertIn("Verified ", bare.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

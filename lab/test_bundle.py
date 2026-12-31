@@ -310,8 +310,8 @@ class RoundTrips(BundleCase):
                      "  WebAssembly (i32) -> i32\n  The contract states this value directly.\n",
                      "\n  validated\n  status\n", "15 source questions, replayed without Z3", "for every input. It never traps.\n",
                      "low bits of their word", "imports nothing", "Your engine",
-                     "slopc, the Python verifier, the proof kernel and the WebAssembly model",
-                     "Python and this computer", "Its memory starts with 64 KiB and can grow to 4 GiB.",
+                     "slopc, the native verifier, the proof kernel and the WebAssembly model",
+                     "This computer works correctly.", "Its memory starts with 64 KiB and can grow to 4 GiB.",
                      "Nothing here says who built the file"):
             self.assertIn(part, text)
         self.assertNotIn("WARNING", text)

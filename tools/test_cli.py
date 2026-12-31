@@ -672,6 +672,188 @@ exit 23
         self.assertEqual(json.loads(json_nopy.stderr)["code"], "proof_dependencies")
         self.assertTrue(orig_doc["questions"])
 
+    def test_verify_bundle_fast_path_without_python_and_fail_closed(self):
+        from hashlib import sha256
+        from bootstrap.test_packages import digest
+        from lab import bundle, certificates, test_bundle, wasm_binary
+        from tools import wasm
+
+        verifier = ROOT / "build/slop-verify"
+        compiler = ROOT / "build/slopc"
+        if not verifier.is_file():
+            self.skipTest("needs build/slop-verify")
+
+        def run_verify(*args, env_override=None, status=0):
+            env = dict(self.env)
+            env.pop("SLOP_VERIFY", None)
+            if env_override:
+                env.update(env_override)
+            done = subprocess.run([SLOP, "verify", *args], cwd=self.work, env=env,
+                                  capture_output=True, timeout=180, check=False)
+            self.assertEqual(done.returncode, status, (args, done.stdout[:300], done.stderr[:500]))
+            self.assertEqual(list(self.tmp.iterdir()), [], f"leaked temp files for {args}")
+            return done
+
+        # 1. Scalar certified bundle verifies with PYTHON=/nonexistent (ZERO Python).
+        scalar_wasm = self.work / "filter.wasm"
+        scalar_wasm.write_bytes(test_bundle.honest())
+        ok = run_verify(scalar_wasm, env_override={"PYTHON": "/nonexistent"})
+        self.assertEqual(ok.stderr, b"")
+        self.assertIn(f"Verified {scalar_wasm}".encode(), ok.stdout)
+        self.assertIn(b"the native verifier", ok.stdout)
+        self.assertIn(b"This computer works correctly.", ok.stdout)
+
+        # 2. Symlinked TMPDIR and symlinked parent directory (macOS /var -> /private/var),
+        # while a symlink leaf bypasses the fast path cleanly.
+        tmp_link = self.work / "tmp_verify_link"
+        tmp_link.symlink_to(self.tmp)
+        bundle_dir = self.work / "bundle_real"
+        bundle_dir.mkdir()
+        (bundle_dir / "filter.wasm").write_bytes(test_bundle.honest())
+        (bundle_dir / "leaf_link.wasm").symlink_to(bundle_dir / "filter.wasm")
+        bundle_dir_link = self.work / "bundle_dir_link"
+        bundle_dir_link.symlink_to(bundle_dir)
+        via_sym = run_verify(
+            bundle_dir_link / "filter.wasm",
+            env_override={"PYTHON": "/nonexistent", "TMPDIR": str(tmp_link) + "/"},
+        )
+        self.assertEqual(via_sym.stderr, b"")
+        self.assertIn(b"Verified ", via_sym.stdout)
+        leaf_sym = run_verify(
+            bundle_dir_link / "leaf_link.wasm",
+            env_override={"PYTHON": "/nonexistent", "TMPDIR": str(tmp_link) + "/"},
+            status=2,
+        )
+        self.assertEqual(leaf_sym.stdout, b"")
+        self.assertIn(b"needs Python", leaf_sym.stderr)
+
+        # Sentinel Python that fails and records a marker if ever invoked.
+        py_marker = self.work / "verify_python_invoked"
+        sentinel_py = self.write(
+            "verify_sentinel_py",
+            f"#!/bin/sh\necho invoked > {shlex.quote(str(py_marker))}\nexit 99\n",
+            executable=True,
+        )
+
+        # 3. Tampered bytecode (with updated body_sha256), tampered source, and tampered
+        # certificate all FAIL CLOSED with ZERO fallback to Python.
+        orig_code, orig_doc = bundle.split(test_bundle.honest())
+        bad_doc = json.loads(orig_doc)
+        reader = wasm_binary.Reader(test_bundle.SHORT)
+        reader.take(8)
+        while not reader.done():
+            tag, sec_data = reader.byte(), reader.block()
+            if tag == 10:
+                sec_data.integer()
+                bad_doc["code_certificate"]["functions"][0]["body_sha256"] = sha256(sec_data.block().data).hexdigest()
+        rehashed_bad_code = self.work / "rehashed_bad_code.wasm"
+        rehashed_bad_code.write_bytes(bundle.attach(test_bundle.SHORT, certificates.packed(bad_doc)))
+        tampered_src = self.work / "tampered_src.wasm"
+        tampered_src.write_bytes(test_bundle.edit(test_bundle.honest(), lambda d: d["modules"][0].update(
+            source=d["modules"][0]["source"] + "// altered\n")))
+        tampered_cert = self.work / "tampered_cert.wasm"
+        tampered_cert.write_bytes(test_bundle.edit(test_bundle.honest(), lambda d: d["certificate"]["questions"].pop()))
+        tampered_code_cert = self.work / "tampered_code_cert.wasm"
+        tampered_code_cert.write_bytes(test_bundle.edit(
+            test_bundle.honest(), lambda d: d["code_certificate"]["functions"][0].update(result_check="body")))
+        for label, bad_file in (
+                ("rehashed_bytecode", rehashed_bad_code),
+                ("tampered_source", tampered_src),
+                ("tampered_cert", tampered_cert),
+                ("tampered_code_cert", tampered_code_cert)):
+            for py in ("/nonexistent", str(sentinel_py)):
+                with self.subTest(case=label, py=py):
+                    fail = run_verify(bad_file, env_override={"PYTHON": py}, status=1)
+                    self.assertEqual(fail.stdout, b"")
+                    self.assertNotIn(b"Verified", fail.stderr)
+                    self.assertTrue(fail.stderr)
+                    self.assertFalse(py_marker.exists(), f"Python fallback ran on {label}")
+
+        # 4. Spoofed SLOP_VERIFY and non-unsupported exit 2 fail closed with ZERO fallback.
+        empty_ok = self.write("v_empty_ok", "#!/bin/sh\nexit 0\n", executable=True)
+        bad_ok = self.write("v_bad_ok", "#!/bin/sh\necho 'looks ok'\n", executable=True)
+        other_exit2 = self.write("v_exit2", "#!/bin/sh\necho 'corrupt_bundle' >&2\nexit 2\n", executable=True)
+        noisy_exit2 = self.write("v_noisy2", "#!/bin/sh\necho partial\necho unsupported_native_verify >&2\nexit 2\n",
+                                 executable=True)
+        for name, fake, code in (("empty_stdout", empty_ok, 1), ("non_verified_stdout", bad_ok, 1),
+                                 ("other_exit2", other_exit2, 2), ("stdout_with_unsupported", noisy_exit2, 2)):
+            with self.subTest(spoof=name):
+                fail = run_verify(scalar_wasm, env_override={"SLOP_VERIFY": str(fake), "PYTHON": str(sentinel_py)},
+                                  status=code)
+                self.assertEqual(fail.stdout, b"")
+                self.assertTrue(fail.stderr)
+                self.assertFalse(py_marker.exists())
+
+        # 5. Legacy bundle (no code_certificate) falls back cleanly to Python when available,
+        # and fails closed with exit 2 when Python is absent.
+        legacy_wasm = self.work / "legacy.wasm"
+        legacy_wasm.write_bytes(test_bundle.edit(test_bundle.honest(), lambda d: d.pop("code_certificate")))
+        legacy_ok = run_verify(legacy_wasm, env_override={"PYTHON": sys.executable})
+        self.assertEqual(legacy_ok.stderr, b"")
+        self.assertIn(b"the Python verifier", legacy_ok.stdout)
+        legacy_nopy = run_verify(legacy_wasm, env_override={"PYTHON": "/nonexistent"}, status=2)
+        self.assertEqual(legacy_nopy.stdout, b"")
+        self.assertIn(b"needs Python", legacy_nopy.stderr)
+
+        # 6. Python-only flags bypass the fast path cleanly.
+        wanted = self.write("wanted.slop", "pub fn selected(code:u32)->Bool ensures code<500 ==> !out = false\n")
+        for extra in (("--json",), ("--expect", str(wanted)), ("--max-seconds", "300"), ("--max-memory", "1024")):
+            with self.subTest(flags=extra):
+                bypass = run_verify(scalar_wasm, *extra, env_override={"PYTHON": "/nonexistent"}, status=2)
+                self.assertEqual(bypass.stdout, b"")
+                self.assertIn(b"needs Python", bypass.stderr)
+
+        # 7. Zig-built slice+loop, locked-package, and --component composition bundles
+        # all verify natively with PYTHON=/nonexistent, and tampered package fails closed.
+        zig = shutil.which(os.environ.get("ZIG") or "zig")
+        if zig:
+            newline_wasm = self.work / "newline.wasm"
+            wasm.build(ROOT / "examples/contracts/newline.slop", newline_wasm, root=None,
+                       compiler=compiler, zig=zig, library="locate", no_z3=True, certified=True)
+            nl_ok = run_verify(newline_wasm, env_override={"PYTHON": "/nonexistent"})
+            self.assertIn(b"Pass src as its address and its length in bytes.", nl_ok.stdout)
+            self.assertIn(b"the native verifier", nl_ok.stdout)
+
+            # Locked package bundle + tampered package check.
+            pkg_root = self.work / "pkg_proj"
+            pkg_math = self.work / "pkg_math"
+            pkg_root.mkdir()
+            pkg_math.mkdir()
+            (pkg_math / "num.slop").write_text("pub fn twice(n:u8)->u16 !{} ensures out==2*n = 2*u16(n)\n")
+            (pkg_root / "slop.packages").write_text(f"math ../pkg_math {digest(pkg_math)}\n")
+            pkg_src = pkg_root / "answer.slop"
+            pkg_src.write_text("use math.num.{twice}\npub fn answer(n:u8)->u16 !{} ensures out==2*n = twice(n)\n")
+            pkg_wasm = self.work / "locked_pkg.wasm"
+            wasm.build(pkg_src, pkg_wasm, root=pkg_root, compiler=compiler, zig=zig,
+                       library="answer", no_z3=True, certified=True)
+            pkg_ok = run_verify(pkg_wasm, env_override={"PYTHON": "/nonexistent"})
+            self.assertIn(b"Locked packages in the file", pkg_ok.stdout)
+            self.assertIn(b"the native verifier", pkg_ok.stdout)
+            tampered_pkg = self.work / "tampered_pkg.wasm"
+            tampered_pkg.write_bytes(test_bundle.edit(
+                pkg_wasm.read_bytes(), lambda d: d["packages"].update(math="0" * 64)))
+            pkg_fail = run_verify(tampered_pkg, env_override={"PYTHON": str(sentinel_py)}, status=1)
+            self.assertEqual(pkg_fail.stdout, b"")
+            self.assertTrue(pkg_fail.stderr)
+            self.assertFalse(py_marker.exists())
+
+            # --component composition bundle verified with and without --component pin.
+            dep_wasm = self.work / "digit.wasm"
+            pair_wasm = self.work / "decimal_pair.wasm"
+            wasm.build(ROOT / "examples/contracts/digit.slop", dep_wasm, root=None,
+                       compiler=compiler, zig=zig, library="digit_value", no_z3=True, certified=True)
+            wasm.build(ROOT / "examples/contracts/decimal_pair.slop", pair_wasm,
+                       root=ROOT / "examples/contracts", compiler=compiler, zig=zig,
+                       library="parse_pair", component=(dep_wasm,), no_z3=True, certified=True)
+            comp_ok = run_verify(pair_wasm, "--component", dep_wasm, env_override={"PYTHON": "/nonexistent"})
+            self.assertIn(b"Verified components (static linking)", comp_ok.stdout)
+            self.assertIn(b"Each dependency you supplied matches a carried file byte for byte.", comp_ok.stdout)
+            self.assertIn(b"the native verifier", comp_ok.stdout)
+            # Duplicate --component path bypasses fast path (exits 2 via Python or missing Python).
+            dup_comp = run_verify(pair_wasm, "--component", dep_wasm, "--component", dep_wasm,
+                                  env_override={"PYTHON": sys.executable}, status=2)
+            self.assertEqual(dup_comp.stdout, b"")
+
 
 class ProjectCli(unittest.TestCase):
     def setUp(self):

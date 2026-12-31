@@ -361,6 +361,230 @@ missing_tool() {
     fail "cannot find $root/build/$1. Run make $2."
 }
 
+cleanup_verify_bundle() {
+    trap '' HUP INT TERM
+    if [ -n "$fast_vpid" ]; then
+        kill -TERM "$fast_vpid" 2>/dev/null || :
+        wait "$fast_vpid" 2>/dev/null || :
+        fast_vpid=''
+    fi
+    if [ -n "$fast_wfds" ]; then
+        exec 5>&- 7>&-
+        fast_wfds=''
+    fi
+    if [ -n "$fast_rfds" ]; then
+        exec 4<&- 6<&-
+        fast_rfds=''
+    fi
+    if [ -n "$fast_work" ]; then
+        rm -rf -- "$fast_work"
+        fast_work=''
+    fi
+    if [ -n "$fast_wopen" ]; then
+        printf 'ok\n' >&9 2>/dev/null || :
+        exec 9>&-
+        fast_wopen=''
+    elif [ -n "$fast_wpid" ]; then
+        kill -KILL "$fast_wpid" 2>/dev/null || :
+    fi
+    if [ -n "$fast_wpid" ]; then
+        wait "$fast_wpid" 2>/dev/null || :
+        fast_wpid=''
+    fi
+}
+
+try_native_verify_bundle() {
+    fast_bundle=''
+    fast_expect_comp=''
+    for fast_arg do
+        if [ -n "$fast_expect_comp" ]; then
+            case $fast_arg in ''|-*) return 0 ;; esac
+            [ -f "$fast_arg" ] && [ ! -L "$fast_arg" ] || return 0
+            fast_expect_comp=''
+            continue
+        fi
+        case $fast_arg in
+            --component) fast_expect_comp=yes ;;
+            ''|-*) return 0 ;;
+            *) [ -z "$fast_bundle" ] || return 0
+               [ -f "$fast_arg" ] && [ ! -L "$fast_arg" ] || return 0
+               fast_bundle=$fast_arg ;;
+        esac
+    done
+    [ -z "$fast_expect_comp" ] && [ -n "$fast_bundle" ] || return 0
+
+    # Duplicate --component paths must reach Python's CLI parser for exit 2.
+    fast_i=0
+    fast_prev=''
+    for fast_a do
+        fast_i=$((fast_i + 1))
+        if [ "$fast_prev" = --component ]; then
+            fast_prev=''
+            fast_j=0
+            fast_p2=''
+            for fast_b do
+                fast_j=$((fast_j + 1))
+                if [ "$fast_p2" = --component ]; then
+                    fast_p2=''
+                    if [ "$fast_j" -gt "$fast_i" ] && [ "$fast_a" = "$fast_b" ]; then return 0; fi
+                elif [ "$fast_b" = --component ]; then
+                    fast_p2=--component
+                fi
+            done
+        elif [ "$fast_a" = --component ]; then
+            fast_prev=--component
+        fi
+    done
+
+    fast_compiler=${SLOPC:-$root/build/slopc}
+    fast_compiler_bin=''
+    case $fast_compiler in
+        */*) if [ -f "$fast_compiler" ] && [ -x "$fast_compiler" ]; then fast_compiler_bin=$fast_compiler; fi ;;
+        ?*) fast_compiler_bin=$(command -v "$fast_compiler" 2>/dev/null || :)
+            if [ -n "$fast_compiler_bin" ] && { [ ! -f "$fast_compiler_bin" ] || [ ! -x "$fast_compiler_bin" ]; }; then fast_compiler_bin=''; fi ;;
+    esac
+    [ -n "$fast_compiler_bin" ] || return 0
+
+    fast_verifier=${SLOP_VERIFY:-$root/build/slop-verify}
+    fast_verifier_bin=''
+    case $fast_verifier in
+        */*) if [ -f "$fast_verifier" ] && [ -x "$fast_verifier" ]; then fast_verifier_bin=$fast_verifier; fi ;;
+        ?*) fast_verifier_bin=$(command -v "$fast_verifier" 2>/dev/null || :)
+            if [ -n "$fast_verifier_bin" ] && { [ ! -f "$fast_verifier_bin" ] || [ ! -x "$fast_verifier_bin" ]; }; then fast_verifier_bin=''; fi ;;
+    esac
+    [ -n "$fast_verifier_bin" ] || return 0
+    command -v mktemp >/dev/null 2>&1 && command -v rm >/dev/null 2>&1 && command -v cat >/dev/null 2>&1 || return 0
+
+    fast_dir=${TMPDIR:-/tmp}
+    case $fast_dir in -*|@*) fast_dir=./$fast_dir ;; esac
+    fast_work='' fast_vpid='' fast_wpid='' fast_wopen='' fast_rfds='' fast_wfds=''
+    trap cleanup_verify_bundle EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    fast_work=$(mktemp -d "$fast_dir/.slop-verify.XXXXXXXX")
+
+    # Capture stdout and stderr through unlinked descriptors so the private
+    # directory holds only the unpacked sources while slopc runs.
+    exec 7>"$fast_work/.out" 6<"$fast_work/.out"
+    rm -f -- "$fast_work/.out"
+    exec 5>"$fast_work/.err" 4<"$fast_work/.err"
+    rm -f -- "$fast_work/.err"
+    fast_rfds=yes
+    fast_wfds=yes
+
+    # An unlinked FIFO lets a watchdog clean up if SIGKILL or SIGQUIT ends slop.
+    fast_ctl=$fast_work/.ctl
+    if mkfifo "$fast_ctl" 2>/dev/null; then
+        (
+            trap '' HUP INT QUIT TERM
+            exec </dev/null >/dev/null 2>&1 4<&- 5>&- 6<&- 7>&- 8<"$fast_ctl"
+            IFS= read -r w_vpid <&8 || w_vpid=''
+            IFS= read -r w_done <&8 || w_done=''
+            exec 8<&-
+            if [ "$w_done" != ok ]; then
+                if [ -n "$w_vpid" ]; then
+                    kill -TERM "$w_vpid" 2>/dev/null || :
+                    w_i=0
+                    while kill -0 "$w_vpid" 2>/dev/null && [ "$w_i" -lt 100 ]; do
+                        w_i=$((w_i + 1))
+                        sleep 0.05 2>/dev/null || sleep 1 2>/dev/null || :
+                    done
+                    kill -KILL "$w_vpid" 2>/dev/null || :
+                fi
+                rm -rf -- "$fast_work"
+            fi
+        ) &
+        fast_wpid=$!
+        exec 9>"$fast_ctl"
+        fast_wopen=yes
+        rm -f -- "$fast_ctl"
+    fi
+
+    fast_n=$#
+    set -- "$@" --verify-bundle "$fast_bundle" --work-dir "$fast_work" --project "$root" --slopc "$fast_compiler_bin" --display-name "$fast_bundle"
+    fast_seen_bundle=''
+    fast_prev=''
+    while [ "$fast_n" -gt 0 ]; do
+        fast_a=$1
+        shift
+        fast_n=$((fast_n - 1))
+        if [ "$fast_prev" = --component ]; then
+            fast_prev=''
+            set -- "$@" --component "$fast_a"
+        elif [ "$fast_a" = --component ]; then
+            fast_prev=--component
+        elif [ -z "$fast_seen_bundle" ]; then
+            fast_seen_bundle=yes
+        fi
+    done
+
+    if [ -n "$fast_wopen" ]; then
+        "$fast_verifier_bin" "$@" </dev/null >&7 2>&5 4<&- 5>&- 6<&- 7>&- 9>&- &
+    else
+        "$fast_verifier_bin" "$@" </dev/null >&7 2>&5 4<&- 5>&- 6<&- 7>&- &
+    fi
+    fast_vpid=$!
+    if [ -n "$fast_wopen" ]; then
+        printf '%s\n' "$fast_vpid" >&9 2>/dev/null || :
+    fi
+    fast_status=0
+    wait "$fast_vpid" || fast_status=$?
+    fast_vpid=''
+    exec 5>&- 7>&-
+    fast_wfds=''
+
+    if [ "$fast_status" -eq 0 ]; then
+        if IFS= read -r fast_first <&6; then
+            case $fast_first in
+                'Verified '*|'WARNING '*)
+                    printf '%s\n' "$fast_first"
+                    cat <&6
+                    cleanup_verify_bundle
+                    trap - EXIT HUP INT TERM
+                    exit 0 ;;
+            esac
+        fi
+        cleanup_verify_bundle
+        trap - EXIT HUP INT TERM
+        printf 'slop: slop-verify returned an unexpected response\n' >&2
+        exit 1
+    fi
+
+    if [ "$fast_status" -eq 2 ]; then
+        fast_has_out=no
+        fast_out_head=''
+        if IFS= read -r fast_out_head <&6 || [ -n "$fast_out_head" ]; then
+            fast_has_out=yes
+        fi
+        fast_err=$(cat <&4; printf x)
+        if [ "$fast_has_out" = no ] && [ "$fast_err" = 'unsupported_native_verify
+x' ]; then
+            cleanup_verify_bundle
+            trap - EXIT HUP INT TERM
+            return 0
+        fi
+        cleanup_verify_bundle
+        trap - EXIT HUP INT TERM
+        if [ "$fast_err" != x ]; then
+            printf '%s' "${fast_err%x}" >&2
+        else
+            printf 'slop: slop-verify rejected the library\n' >&2
+        fi
+        exit "$fast_status"
+    fi
+
+    fast_err=$(cat <&4; printf x)
+    cleanup_verify_bundle
+    trap - EXIT HUP INT TERM
+    if [ "$fast_err" != x ]; then
+        printf '%s' "${fast_err%x}" >&2
+    else
+        printf 'slop: slop-verify rejected the library\n' >&2
+    fi
+    exit "$fast_status"
+}
+
 # These neither check nor build anything, and xargs starts other programs.
 case ${1-} in outline|grep|fd|du|jq|awk|csv|diff|parallel|xargs) ;; *) own_paths ;; esac
 asked=${1-}
@@ -561,6 +785,7 @@ case $asked in
         fi
         # Only the options and paths of fmt need Python.
         if [ "$mode$#" = fmt0 ] && [ -x "$root/build/slop-fmt" ]; then exec "$root/build/slop-fmt"; fi
+        if [ "$mode" = verify ]; then try_native_verify_bundle "$@"; fi
         find_python
         script=$mode need='This command needs Python. See GUIDE.md.'
         case $mode in

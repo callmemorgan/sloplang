@@ -266,14 +266,25 @@ On a 64-bit computer, the one saved proof for 32-bit computers is skipped; to in
 
 ## Replay saved proofs with the native Slop kernel
 
-To check a saved native proof without Python or Z3, build the verifier with a C11 compiler and run the usual check command.
+To check a saved native proof or a certified WebAssembly library without Python or Z3, build the verifier with a C11 compiler and run the usual command.
 
 ```sh
 make build/slop-verify
 ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof
+./slop verify build/bytes.wasm
 ```
 
-This works for supported programs and libraries, including projects with locked packages. Once the native verifier runs, the launcher falls back to Python only if the verifier exits with status 2, prints nothing to stdout, and writes exactly `unsupported_native_encode` followed by a newline to stderr. A changed source or an invalid proof stops the check immediately. Keep Python installed for unsupported units (such as writable slices and `std.fs` or `std.workers` effect contracts), for generating fresh proofs with Z3 or `--no-z3`, and for separate checks of linked Wasm and native code.
+For `slop check FILE --proof CERT`, this works for supported programs and libraries, including projects with locked packages. Once `build/slop-verify` runs, the launcher falls back to Python only if the verifier exits with status 2, prints nothing to stdout, and writes `unsupported_native_encode` followed by a newline to stderr. A changed source or an invalid proof stops the check immediately.
+
+For `slop verify LIB.wasm` (with optional `--component DEP.wasm` pins), libraries built with `slop wasm --certified` carry optional untrusted `slop-wasm-code-1` code evidence inside their `slop.evidence` section. `build/slop-verify --verify-bundle` unpacks the carried sources and locked packages into a private temporary directory, replays the source proofs across the component graph, and checks every WebAssembly instruction with no search and without Python, Z3, or Zig. Once `build/slop-verify` runs, the launcher falls back to Python only if the verifier exits with status 2, prints nothing to stdout, and writes `unsupported_native_verify` followed by a newline to stderr. That happens, for example, on an older certified library built without code evidence, or when a changed Wasm body needs Python to print a counterexample. Any invalid source, package lock, component, bytecode, or proof fails closed immediately with no fallback.
+
+Keep Python installed for these cases.
+- `slop verify` options handled by the Python driver (`--expect`, `--json`, `--max-seconds`, and `--max-memory`)
+- Legacy certified libraries built without `slop-wasm-code-1` code evidence
+- Unsupported `slop check --proof` units (such as `std.fs` or `std.workers` effect contracts)
+- Generating fresh proofs with Z3 or `--no-z3`, and separate checks of native executables, native libraries, and uncertified Wasm modules
+
+Note on version compatibility. Older versions of Slop (`<= 0.5.1`) reject new certified libraries that carry the `code_certificate` field in `slop.evidence`.
 
 To inspect the questions or check a certificate directly, export a fresh checked unit from the source.
 
@@ -283,9 +294,9 @@ build/slop-verify --encode-unit build/unit.json
 build/slop-verify --verify-unit build/unit.json examples/contracts/increment.proof
 ```
 
-For a library, pass the function name to `--focus` and use `--proof-library`. For a Wasm proof, pass `--target wasm32-wasi` to both tools. This path trusts `slopc`, the C toolchain, and `build/slop-verify`. See [the trust boundary](../design/proof-kernel.md#what-it-leaves-to-others).
+For a library, pass the function name to `--focus` and use `--proof-library`. For a Wasm proof, pass `--target wasm32-wasi` to both tools. This path trusts `slopc`, the C toolchain, and `build/slop-verify` (including its native WebAssembly executor and `cut`/`open`/`free` proof-composition rules for `--verify-bundle`). See [the trust boundary](../design/proof-kernel.md#what-it-leaves-to-others).
 
-`make check-native-kernel` uses Python to find the saved proofs and run `tools/replay_proofs.py --strict-native-encode`, where every proof must pass native encoding and checking without fallback. On a 64-bit host it checks 51 proofs. Build `build/slopc32` first to include `apps/ts/utf8-32.proof` and check all 52 proofs and 2,079 questions. For comparisons, `--native-encode` allows fallback and `--native-kernel` uses Python to build every question.
+`make check-native-kernel` uses Python to find the saved proofs and run `tools/replay_proofs.py --strict-native-encode`, where every proof must pass native encoding and checking without fallback. On a 64-bit host, it checks 51 proofs. Build `build/slopc32` first to include `apps/ts/utf8-32.proof` and check all 52 proofs and 2,079 questions. For comparisons, `--native-encode` allows fallback, and `--native-kernel` uses Python to build every question.
 
 To check only the certificate format or pass a trusted question list, use these commands.
 

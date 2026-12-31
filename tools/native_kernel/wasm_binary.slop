@@ -57,7 +57,8 @@ fn finish(r:Reader)->Result[Unit,Bytes] =
   if r.pos==r.data.len then Ok() else Err("unexpected trailing bytes in WebAssembly section")
 
 fn header(data:Bytes)->Result[Reader,Bytes] = {
-  if data.len<8 || data[0]!=0 || data[1..4]!="asm" || data[4]!=1 ||
+  if data.len<8 { return Err("truncated WebAssembly data") }
+  if data[0]!=0 || data[1..4]!="asm" || data[4]!=1 ||
      data[5]!=0 || data[6]!=0 || data[7]!=0 { return Err("expected a WebAssembly 1 module") }
   Ok(Reader(data,8))
 }

@@ -2,7 +2,7 @@
 
 A saved proof is a file from anywhere. Slop trusts none of it. It rebuilds every question from the source. A small checker then reads the file's evidence and decides whether it settles the question. That checker is the proof kernel. It checks source proofs for `slop check`, `slop build` and `slop verify`. The much larger code that builds the questions [isn't part of it](#what-it-leaves-to-others).
 
-For supported units, `slop check FILE --proof CERT` uses `slopc` and `build/slop-verify` to rebuild the questions and check the answers without Python or Z3. Lean proves the rules of a separate checker. The native binary and both source encoders remain trusted.
+For supported units, `slop check FILE --proof CERT` uses `slopc` and `build/slop-verify` to rebuild the questions and check the answers without Python or Z3. For certified WebAssembly libraries that carry optional `slop-wasm-code-1` code evidence inside `slop.evidence`, `slop verify LIB.wasm` (with optional `--component` pins) also runs through `slopc` and `build/slop-verify --verify-bundle` without Python, Z3, or Zig. Lean proves the rules of a separate checker. The native binary, both source encoders, the WebAssembly instruction executor, and the proof-composition rules remain trusted.
 
 This page walks through each rule and explains why it holds. The reference kernel lives in six Python files under `lab/`. A standalone native Slop implementation in [tools/native_kernel/](../tools/native_kernel/main.slop) compiles offline to `build/slop-verify` and follows the same rules and numbering without Python. The rules also have a [machine-checked proof in Lean](../proofs/kernel/README.md) for a third checker that follows them rule by rule. The [table near the end](#every-rule-and-its-theorem) lists the Python function and Lean theorem for each rule.
 
@@ -54,18 +54,21 @@ A finished refutation shows that no assignment can do that. So `M` cannot exist.
 
 | Part | Role |
 | --- | --- |
-| `slopc` and the C toolchain | **Trusted.** The compiler resolves and types the sources and checks package locks, and the C toolchain builds both the compiler and the verifier. |
+| `slopc` and the C toolchain | **Trusted.** The compiler resolves and types the sources and checks package locks. The C toolchain builds both the compiler and the verifier. |
 | Source rules and runtime models in [Slop](../tools/native_kernel/encode.slop) or [Python](../lab/contracts.py) | **Trusted** on whichever path uses them. They choose the questions, translate runtime helpers into arithmetic, and decide which answers prove a claim. |
 | [Native encoder](../tools/native_kernel/terms.slop) and [Python encoder](../lab/replay_terms.py) | **Trusted** on their respective paths to turn facts into nodes in the right order. |
-| [Native verifier](../tools/native_kernel/main.slop) (`build/slop-verify`) | **Trusted.** It checks the certificate format and limits, matches the unit and questions, and verifies every witness and refutation. |
-| Python and its standard library | **Trusted** for the Python source rules, encoding, and replay—including fallback, fresh proof generation with Z3 or `--no-z3`, and file and worker effect contracts. Python also runs separate checks of linked Wasm and native code. |
+| [Native verifier](../tools/native_kernel/main.slop) (`build/slop-verify`) | **Trusted.** It checks certificate and bundle formats and limits, matches units and questions, replays source proofs, unpacks carried sources and locked packages, validates component graphs, and checks every witness and refutation. |
+| WebAssembly instruction model and proof-composition rules in [Slop](../tools/native_kernel/wasm_exec.slop) or [Python](../lab/wasm_code_cert.py) | **Trusted** on whichever path verifies linked WebAssembly code. They decode the closed Wasm profile, rewrite machine words as integers, follow instructions and loop bounds, and apply three proof-composition rules outside Lean (`cut` to reuse a proved lemma as a fact, `open` to prove a universal claim for a fresh index, and `free` to abstract a subterm outside binders as an unknown). |
+| Python and its standard library | **Trusted** for the Python source rules, encoding, and replay. That covers fallback cases (legacy certified bundles without `slop-wasm-code-1` code evidence, or `slop verify` with `--expect`, `--json`, `--max-seconds`, or `--max-memory`), fresh proof generation with Z3 or `--no-z3`, file and worker effect contracts, and separate checks of native executables, native libraries, and uncertified Wasm modules. |
 | **The Python kernel:** [integer](../lab/integer_kernel.py), [product](../lab/product_kernel.py), [division](../lab/division_kernel.py), [slices](../lab/slice_terms.py), [ranges](../lab/range_kernel.py) and [counts](../lab/count_kernel.py) | **Trusted** in the default Python replay path. This page. About 1,600 lines with comments. |
-| The search in `integer_search.py`, `local_ranges.py`, `range_search.py` and others | **Never trusted.** It proposes evidence. |
-| The certificate file | **Never trusted.** |
+| The search in `integer_search.py`, `local_ranges.py`, `range_search.py`, `wasm_code_cert.py` and others | **Never trusted.** It proposes evidence. |
+| The certificate file and optional `code_certificate` (`slop-wasm-code-1`) | **Never trusted.** |
 
-Everything that the search proposes goes back through the kernel, which builds its tables again from the question.
+Everything the search proposes goes back through the kernel, which rebuilds its tables from the question.
 
-The native encoder rebuilds all 2,079 questions across the 52 saved proofs from the checked units that `slopc` exports with `--proof-unit` or `--proof-library`. `build/slop-verify --encode-unit UNIT` prints the descriptor and questions, and `--verify-unit UNIT CERT` rebuilds them and checks the certificate directly. Both commands run without Python or Z3. Always use a fresh compiler export from the sources you intend to check because the verifier trusts that export, including the resolved tree and its link to the source bytes.
+The native encoder rebuilds all 2,079 questions across the 52 saved proofs from the checked units that `slopc` exports with `--proof-unit` or `--proof-library`. `build/slop-verify --encode-unit UNIT` prints the descriptor and questions, and `--verify-unit UNIT CERT` rebuilds them and checks the certificate directly. For certified WebAssembly libraries, `slop wasm --certified` embeds optional untrusted `slop-wasm-code-1` code evidence in the `code_certificate` field of `slop.evidence`. `build/slop-verify --verify-bundle` checks carried sources, locked packages, component DAGs, and linked WebAssembly instructions with no search and without Python, Z3, or Zig. Always export fresh compiler output from the sources you plan to check, because the verifier trusts `slopc`'s resolved tree and its link to the source bytes.
+
+Because `slop.evidence` rejects unknown fields, older versions of Slop (`<= 0.5.1`) reject new certified libraries that carry `code_certificate`. Current Slop still accepts older certified libraries without `code_certificate` by falling back to the Python verifier.
 
 The runtime models assume the reviewed helpers and successful operations such as allocation and output, and the standalone verifier does not inspect the C headers. The [parity tests](../tools/test_native_kernel.py) compare the native questions with Python's and send the same questions and evidence to the pinned Lean checker when it is built.
 
@@ -388,7 +391,7 @@ The checks of WebAssembly and x86 code use level `instruction`. It adds these ru
 | `d < 0` | `a >= 0` | rounded up | `q <= x` exactly when `z <= a` |
 | `d < 0` | `a < 0` | rounded down | `x <= q` exactly when `a <= z` |
 
-Rewriting machine words as integers happens before the kernel, in [machine_words.py](../lab/machine_words.py). That part is trusted and has no proof in Lean.
+Machine words are rewritten as integers before they reach the kernel, in [machine_words.py](../lab/machine_words.py) on the Python path and [wasm_words.slop](../tools/native_kernel/wasm_words.slop) on the native path. When `slop wasm --certified` embeds `slop-wasm-code-1` evidence, `build/slop-verify --verify-bundle` replays each instruction proof using the same `linked` and `ranges` kernel rules plus the three composition rules (`cut`, `open`, and `free`) in [wasm_cert.slop](../tools/native_kernel/wasm_cert.slop) and [wasm_state.slop](../tools/native_kernel/wasm_state.slop). The machine-word rewrites, the WebAssembly executor, and those three composition rules are trusted and have no proof in Lean.
 
 ## Every rule and its theorem
 
