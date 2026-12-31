@@ -1112,7 +1112,7 @@ client 1  next  |--|  2
         self.assertEqual([found[0], found[4]], ['client 1 called get on x and got "", and nothing is wrong up to there.\n', 'client 5 called get on y and got "", and nothing is wrong up to there.\n'])
         self.assertEqual(found[3].split("\n")[0], "client 4 called put 1 on x and got no.")
 
-    def limited(self, calls, *more, service="register", seconds=10, megabytes=100):
+    def limited(self, calls, *more, service="register", seconds=30, megabytes=100):
         """What the player prints with little memory and some seconds on the processor. Most of these need less than one."""
         memory = "" if sys.platform == "darwin" else f"ulimit -v {megabytes * 1024}; "
         command = f'ulimit -t {seconds}; {memory}exec "$0"'

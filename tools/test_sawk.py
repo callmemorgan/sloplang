@@ -14,7 +14,9 @@ from tools.app_test import AppTests
 
 
 # The sign of infinity minus infinity depends on the processor.
+# So does whether arithmetic keeps the sign of a NaN. RISC-V drops it.
 NAN = b"-nan" if math.copysign(1, math.inf - math.inf) < 0 else b"+nan"
+NEGATIVE_NAN = b"-nan" if math.copysign(1, -math.nan + 0) < 0 else b"+nan"
 
 
 class AwkTests(AppTests):
@@ -2504,7 +2506,7 @@ class AwkTests(AppTests):
         self.assertEqual(
             self.invoke('{print $1+0, ($1>100), ($1<10), ($1==$1)}',
                         data=b"+inf\n-inf\n+nan\n-nan\ninf\nnan\n"),
-            b"+inf 1 0 1\n-inf 0 1 1\n+nan 0 0 0\n-nan 0 0 0\n0 1 0 1\n0 1 0 1\n",
+            b"+inf 1 0 1\n-inf 0 1 1\n+nan 0 0 0\n" + NEGATIVE_NAN + b" 0 0 0\n0 1 0 1\n0 1 0 1\n",
         )
         self.assertEqual(self.invoke('BEGIN{print "a" !0, "b" !1}'), b"a1 b0\n")
         self.assertEqual(self.invoke('{print NR "-" ++c[$1]}', data=b"a\nb\na\n"), b"1-1\n2-1\n3-2\n")

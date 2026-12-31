@@ -4,6 +4,7 @@
 
 | Start here | What to try |
 | --- | --- |
+| [Next release: v0.6.0 · 0.6-M1 to 0.6-M3](#next-release-v060) | In progress: native builds, checked machine code and release archives for 64-bit RISC-V Linux. |
 | [Shipped in v0.5.0 · 0.5-M1 to 0.5-M10](#shipped-in-v050) | Delivered in `v0.5.0`: full native-kernel checking, an independent Slop scalar question encoder, language uniformity and `std.sort`, transitive `slop.packages` and `slop pkg`, certified Wasm packages and binary-only component reuse, wider `--partial` proofs, compositional `V40` effects, Linux x86-64/ARM64 ELF slice libraries with `--header`, richer LSP/MCP workflows, and multi-seed `-O2`/ASan differential fuzzing. |
 | [Shipped in v0.4.0 · 0.4-M1 to 0.4-M10](#shipped-in-v040) | Delivered in `v0.4.0`: CLI and macOS QoL, runtime speedups, default native-kernel checking, effect proofs, Wasm and ARM64 parity, owned map values, local packages, blind trials, and automated releases. |
 | [Shipped in v0.3.0](#shipped-in-v030) | Upgrade a project, move an owned payload, or check a proof on Apple Silicon. |
@@ -13,6 +14,16 @@
 | [M13–M21 · Pipelines and edits](#pipelines-and-edits) | Borrow a slice, pass a callback, and keep the first failing row. Compare three complete repairs. |
 | [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and catch a misclassified payload. |
 | [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link, and validate UTF-8 across read boundaries. |
+
+## Next release: v0.6.0
+
+This release makes 64-bit RISC-V Linux a full platform alongside x86-64 and ARM64.
+
+| Milestone | Status | What it adds |
+| --- | --- | --- |
+| 0.6-M1 · Native builds on 64-bit RISC-V | Delivered on `main` | Slop bootstraps and reproduces its seed on a SpacemiT K3 board, and all 40 examples and all eight command-line tools work there. [`mark_byte` and `mark_any`](../bootstrap/marks.h) use the vector extension with registers of any size, recursion checks read the stack pointer directly, and the default app builds no longer ask for `-march=native`. See the [RISC-V test notes](../bootstrap/README.md#testing-on-64-bit-risc-v). |
+| 0.6-M2 · Verified RISC-V commands and libraries | In progress | `slop run`, `slop build` and `slop lib` will check the linked RV64 instructions against the contracts, just as on x86-64 and ARM64. This includes loops, borrowed slices and `--no-z3`. |
+| 0.6-M3 · RISC-V release archives | Planned | Each release will include a static Linux RISC-V archive, built and tested along with the others. |
 
 ## Shipped in v0.5.0
 

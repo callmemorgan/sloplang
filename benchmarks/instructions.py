@@ -18,7 +18,7 @@ ATTRIBUTES = struct.Struct("=IIQQQQQIIQ")
 HARDWARE, CYCLES, INSTRUCTIONS = 0, 0, 1
 ENABLED_TIME, RUNNING_TIME = 1 << 0, 1 << 1
 DISABLED, INHERIT, NO_KERNEL, NO_HYPERVISOR, START_ON_EXEC = 1 << 0, 1 << 1, 1 << 5, 1 << 6, 1 << 12
-OPEN = {"x86_64": 298, "aarch64": 241}.get(platform.machine())
+OPEN = {"x86_64": 298, "aarch64": 241, "riscv64": 241}.get(platform.machine())
 
 
 class Unavailable(RuntimeError):
@@ -27,7 +27,7 @@ class Unavailable(RuntimeError):
 
 def counter(event):
     if platform.system() != "Linux" or OPEN is None:
-        raise Unavailable("counting instructions needs Linux on x86-64 or ARM64")
+        raise Unavailable("counting instructions needs Linux on x86-64, ARM64 or RISC-V")
     flags = DISABLED | INHERIT | NO_KERNEL | NO_HYPERVISOR | START_ON_EXEC
     attributes = ATTRIBUTES.pack(HARDWARE, ATTRIBUTES.size, event, 0, 0, ENABLED_TIME | RUNNING_TIME, flags, 0, 0, 0)
     libc = ctypes.CDLL(None, use_errno=True)

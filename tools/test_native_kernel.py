@@ -67,7 +67,7 @@ def build_native_verifier(dest_dir: Path, *, sanitize: bool = False) -> Path:
         flags += ["-O2"]
     math_lib = ["-Wl,--as-needed", "-lm"] if sys.platform == "linux" else ["-lm"]
     flags += ["-x", "c", "-", *math_lib, "-o", str(bin_path)]
-    comp = subprocess.run(flags, input=gen.stdout, capture_output=True, check=False, timeout=120)
+    comp = subprocess.run(flags, input=gen.stdout, capture_output=True, check=False, timeout=600)
     if comp.returncode != 0:
         raise RuntimeError(f"cc failed:\n{comp.stderr.decode(errors='replace')}")
     return bin_path

@@ -34,6 +34,14 @@ The native Mac run covered all six `tests-*` and twelve `verified-*` groups, plu
 
 All eight tools also cross-linked for Linux x86-64 with glibc 2.17. That check covers compilation and linking. Before glibc 2.25, [temporary files](staging.h) get their random names from `/dev/urandom`. Apple and BSD systems use `arc4random_buf`. The optional shared heap needs a `memfd_create` wrapper, available in glibc 2.27 and later.
 
+### Testing on 64-bit RISC-V
+
+Use the same commands as on other Linux systems. `make bootstrap verify-seed check check-apps` passes on a SpacemiT K3 board with Ubuntu 26.10, GCC 15.3 and Python 3.14. The optimized compiler takes a while to build there because GCC needs over a minute and a half for each stage at `-O2`. Use `CFLAGS=-O1` for a faster build.
+
+Neither GCC nor Clang accepts `-march=native` for RISC-V, so the default app builds leave it out. The C compiler then targets whatever processor it assumes by default. On Ubuntu 25.10 and later, that is the RVA23 profile, which includes vectors. If your compiler assumes less and your processor has vectors, use them with `make apps APPFLAGS='-O3 -march=rv64gcv'`.
+
+CI has no RISC-V computer. It compiles the [vector code](marks.h) with Zig and runs it under QEMU, which can imitate registers of any size.
+
 ### Earlier build results
 
 Eight earlier compiler versions from `d2a9950` through `a5b7ab2` upgraded without Python on the test machine. They produced the same final compiler C and core header as the clean build. Three additional Linux targets regenerated both outputs and passed twelve examples, `outline` and all five app smoke tests. We used Zig for static musl builds, ran 32-bit x86 directly and used QEMU for ARM64 and 64-bit RISC-V.
@@ -110,7 +118,7 @@ On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and 
 
 `env_value("NAME")` needs `env` and `alloc`. It returns raw bytes, or an empty value if the name is missing, empty or invalid. Never print private settings.
 
-[`mark_byte` and `mark_any`](marks.h) compare 64 bytes at once with AVX2, SSE2 or NEON, depending on what the C compiler can use. Other builds work on eight bytes at a time with ordinary 64-bit arithmetic. A [test](test_marks.py) compares each version the computer can run against a loop over single bytes. It covers all pairs of byte values and every offset in texts of up to 199 bytes. Slop's proofs trust this code.
+[`mark_byte` and `mark_any`](marks.h) compare 64 bytes at once with AVX2, SSE2, NEON or RISC-V vectors, depending on what the C compiler can use. Other builds work on eight bytes at a time with ordinary 64-bit arithmetic. A [test](test_marks.py) compares each version the computer can run against a loop over single bytes, plus the RISC-V version if QEMU is installed. It covers all pairs of byte values and every offset in texts of up to 199 bytes. Slop's proofs trust this code.
 
 [`std.regex.pattern`](../std/regex.slop), [`std.pcre.perl_pattern` and `std.pcre.byte_pattern`](../std/pcre.slop) return `Result[Pattern,Bytes]`. The last two need native PCRE2. [`std.encoding`](../std/encoding.slop) decodes UTF-8, UTF-16 and Windows-1252, with Latin-1 names selecting Windows-1252. For those single-byte encodings, if input starts with a UTF-8 mark followed by valid UTF-8, Slop keeps the text after the mark. If the remaining bytes are invalid UTF-8, Slop uses Windows-1252. The `none` mode keeps the original bytes, including any mark.
 

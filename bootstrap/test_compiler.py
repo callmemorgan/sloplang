@@ -15,7 +15,7 @@ from bootstrap.sources import compiler_source, previous_source
 
 
 def build_native(source, exe):
-    build_c(exe, source)
+    build_c(exe, source, timeout=600)  # A small RISC-V board needs over a minute and a half for the whole compiler.
 
 
 SCANNER = """
@@ -735,7 +735,7 @@ int main(int argc, char **argv) {
         env = os.environ.copy()
         env.setdefault("CFLAGS", "-O0")
         return subprocess.run(["make", "selfhost", "PYTHON=/not-installed", f"SLOPC={compiler}"],
-                              cwd=work, env=env, capture_output=True, timeout=90, check=False)
+                              cwd=work, env=env, capture_output=True, timeout=600, check=False)
 
     @unittest.skipUnless(shutil.which("patch"), "patch is needed to recover the previous compiler source")
     def test_native_upgrade_from_previous_compiler(self):

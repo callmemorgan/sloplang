@@ -74,7 +74,8 @@ def bootstrap():
     packages = []
     for command, package in (("bwrap", "bubblewrap"), ("xz", "xz-utils"),
                              ("git", "git"), ("make", "build-essential"), ("g++", "g++"),
-                             ("patch", "patch"), ("curl", "curl"), ("zstd", "zstd"), ("prlimit", "util-linux")):
+                             ("patch", "patch"), ("curl", "curl"), ("zstd", "zstd"), ("prlimit", "util-linux"),
+                             ("qemu-riscv64", "qemu-user")):
         if not shutil.which(command):
             packages.append(package)
     for package in ("python3-venv", "clang-19", "libclang-rt-19-dev", "llvm-19"):

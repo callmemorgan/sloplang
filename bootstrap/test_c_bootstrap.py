@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -42,7 +43,7 @@ class NativeBootstrapTests(unittest.TestCase):
 
     def make(self, target, *options, error=None):
         result = subprocess.run(["make", target, "PYTHON=/no-python", *options], cwd=self.work,
-                                env=self.env, capture_output=True, text=True, timeout=120)
+                                env=self.env, capture_output=True, text=True, timeout=600)
         log = result.stdout + result.stderr
         if error is None:
             self.assertEqual(result.returncode, 0, log)
@@ -209,14 +210,15 @@ exit {status}
         tools = Path(self.env["PATH"])
         # Fail the last rename after both generated files have changed.
         move = tools / "mv"
-        move.rename(tools / "real-mv")
+        real = shlex.quote(os.readlink(move))  # Newer Ubuntu tools refuse to run under another name.
+        move.unlink()
         move.write_text(f"""#!/bin/sh
 for destination do :; done
 if [ "$destination" = "{MANIFEST}" ]; then
     echo 'manifest install failed' >&2
     exit 1
 fi
-exec real-mv "$@"
+exec {real} "$@"
 """)
         move.chmod(0o755)
         self.make("refresh-seed", "SLOPC=build/seed", error="manifest install failed")

@@ -1,10 +1,16 @@
 """Compare 64 bytes at once with a plain loop over single bytes."""
 
+from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -13,8 +19,9 @@ from bootstrap.program_test import build_c
 from bootstrap.sources import compiler_path
 
 
+ZIG = shutil.which(os.environ.get("ZIG", "zig"))
 # The portable lanes run on every processor. Undefine the macros that select the others.
-PORTABLE = ["-U__AVX2__", "-U__SSE2__", "-U__ARM_NEON"]
+PORTABLE = ["-U__AVX2__", "-U__SSE2__", "-U__ARM_NEON", "-U__riscv_v_intrinsic"]
 
 # Each text has a heap block of exactly its size, so a sanitizer sees any read past the end.
 HARNESS = rb"""
@@ -128,6 +135,26 @@ class MarkTests(unittest.TestCase):
             numbers = [int(line) for line in found if line.isdigit()]
             self.assertEqual(numbers, [i for i, c in enumerate(text) if c in b",;"])
             self.assertEqual(found.count(b"found one"), len({i // 64 for i, c in enumerate(text) if c == 33}))
+
+
+@unittest.skipUnless(ZIG and shutil.which("qemu-riscv64"), "needs Zig and QEMU for RISC-V")
+class VectorTests(unittest.TestCase):
+    """A RISC-V program only finds out how many bits a vector register has when it runs."""
+
+    def test_registers_of_every_size(self):
+        compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
+        sizes = [f"rv64,v=true,vlen={bits}" for bits in (128, 256, 512, 1024)]
+        without = "rv64,v=false"
+        for name, processor, good in (("vectors", "baseline_rv64+v", sizes), ("portable", "baseline_rv64", [without])):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CC=compiler, ZIG_LOCAL_CACHE_DIR=tmp):
+                exe, cpus = Path(tmp) / "marks", sorted({*good, without})
+                build_c(exe, HARNESS, "-mcpu=" + processor, "-Wall", "-Wextra", "-Wno-unused-function", "-Werror", timeout=120)
+                with ThreadPoolExecutor() as pool:
+                    runs = pool.map(lambda cpu: subprocess.run(["qemu-riscv64", "-cpu", cpu, exe], capture_output=True, timeout=120), cpus)
+                for cpu, run in zip(cpus, runs):
+                    with self.subTest(build=name, cpu=cpu):
+                        # Without vectors, the first of their instructions stops the program.
+                        self.assertEqual((run.returncode, run.stdout), (0, b"same\n") if cpu in good else (-signal.SIGILL, b""))
 
 
 if __name__ == "__main__":

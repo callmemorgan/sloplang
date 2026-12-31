@@ -4,7 +4,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 ## Unreleased on `main`
 
-No changes since `v0.5.1` yet.
+- **0.6-M1. [Build and run Slop on 64-bit RISC-V Linux](bootstrap/README.md#testing-on-64-bit-risc-v).** Slop bootstraps on a SpacemiT K3 board, reproduces its seed, and passes all 40 examples and the smoke tests for all eight command-line tools. The default app builds leave out `-march=native`, which neither GCC nor Clang accepts for RISC-V. On a processor with the vector extension, `mark_byte` and `mark_any` now compare 64 bytes at once with registers of any size. On that board, this is 3 to 14 times as fast as the portable code, depending on the compiler and how many byte values you search for. Recursion checks read the stack pointer directly, and the benchmarks can count instructions. CI runs the vector code under QEMU with registers of 128 to 1,024 bits.
 
 [Compare `v0.5.1` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.5.1...main)
 

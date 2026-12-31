@@ -152,7 +152,7 @@ SLOP_FALLIBLE_INTS(Unsigned, uint64_t, u64)
                         self.assertNotIn(b"__builtin_" + op + b"_overflow", body)
                         self.assertEqual(body.count(b"_fits_" + op), 2)
 
-    @unittest.skipUnless(platform.machine() in ("x86_64", "aarch64"), "knows only two instruction sets")
+    @unittest.skipUnless(platform.machine() in ("x86_64", "aarch64", "riscv64"), "knows only three instruction sets")
     def test_signed_products_need_no_division(self):
         macros = subprocess.run([*CC, "-dM", "-E", "-x", "c", "-"], input=b"", stdout=subprocess.PIPE, check=True, timeout=60)
         if b"__SIZEOF_INT128__" not in macros.stdout:

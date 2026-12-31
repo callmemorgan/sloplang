@@ -3,7 +3,7 @@
 #define SLOP_MARKS_H
 
 // Each lane sets the bits from `at` for matching bytes from p + at.
-// On x86, combine two comparisons before packing the bits. A single
+// On x86 and RISC-V, combine two comparisons before packing the bits. A single
 // search passes the same byte twice so the compiler drops one comparison.
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -33,6 +33,16 @@ static inline uint64_t slop_lanes(const uint8_t *p, uint8_t c) {
     for (unsigned i = 0; i < 4; ++i) kept[i] = vandq_u8(vceqq_u8(vld1q_u8(p + 16 * i), want), bits);
     uint8x16_t sum = vpaddq_u8(vpaddq_u8(kept[0], kept[1]), vpaddq_u8(kept[2], kept[3]));
     return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(sum, sum)), 0);
+}
+#elif __riscv_v_min_vlen >= 128 && __riscv_v_elen >= 64 && __riscv_v_intrinsic >= 12000
+#include <riscv_vector.h>
+#define SLOP_PAIR(p, c, d) slop_lanes(p, c, d)
+static inline uint64_t slop_lanes(const uint8_t *p, uint8_t c, uint8_t d) {
+    // Four registers hold 64 bytes or more, whatever their size. A comparison already packs its answers into bits.
+    vuint8m4_t bytes = __riscv_vle8_v_u8m4(p, 64);
+    vbool2_t equal = __riscv_vmseq_vx_u8m4_b2(bytes, c, 64);
+    if (c != d) equal = __riscv_vmor_mm_b2(equal, __riscv_vmseq_vx_u8m4_b2(bytes, d, 64), 64);
+    return __riscv_vmv_x_s_u64m1_u64(__riscv_vreinterpret_v_b2_u64m1(equal));
 }
 #else
 #define SLOP_LANES(p, c) (slop_lane(p, 0, c) | slop_lane(p, 8, c) | slop_lane(p, 16, c) | slop_lane(p, 24, c) | \

@@ -496,7 +496,9 @@ class ParallelTests(AppTests):
         f.write_bytes(b"echo wrong\n")
         self.invoke("--xargs", str(f), data=b"x", status=126, errors=True)
         self.invoke("--xargs", "missing", data=b"x", status=127, errors=True)
-        (self.root / "custom").symlink_to("/bin/echo")
+        custom = self.root / "custom"
+        custom.write_text('#!/bin/sh\necho "$@"\n')
+        custom.chmod(0o755)
         self.assertEqual(self.invoke("custom", ":::", "hi", env=dict(os.environ, PATH=str(self.root))).stdout,
                          b"hi\n")
         self.invoke("custom", ":::", "hi", env=dict(os.environ, PATH="/nonexistent"), status=1, errors=True)

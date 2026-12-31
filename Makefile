@@ -14,7 +14,8 @@ FILE ?= examples/hello.slop
 else
 FILE ?= examples/contracts/hello.slop
 endif
-APPFLAGS ?= -O3 -march=native
+# Neither GCC nor Clang has this option for RISC-V.
+APPFLAGS ?= -O3 $(if $(filter riscv64,$(shell uname -m 2>/dev/null)),,-march=native)
 # Touch each page of a large frame, so a thread that runs out of stack stops at
 # its guard page instead of writing into the stack of another thread. Clang
 # would warn on targets where it has no probes. Clear this for a compiler that
@@ -229,7 +230,7 @@ $(EXAMPLE_BINS): build/examples/%: examples/%.slop | build/examples ready
 
 check: all
 	$(MAKE) --no-print-directory $(EXAMPLE_BINS) SLOPC=build/slopc
-	build/slop-test --no-verify --built build/examples
+	build/slop-test --no-verify --timeout 60000 --built build/examples
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
 	printf 'fn add( a b:usize )->usize=a + b' | build/slop-fmt > build/fmt.out

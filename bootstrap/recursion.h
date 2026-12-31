@@ -77,13 +77,15 @@ __attribute__((noinline, cold)) static void slop_stack_check(uintptr_t here, con
     slop_require_stack(here > slop_stack_limit, message);
 }
 
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__arm__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__arm__) || defined(__riscv)
 static inline __attribute__((always_inline)) uintptr_t slop_stack_pointer(void) {
     uintptr_t here;
 #if defined(__x86_64__)
     __asm__ volatile("mov %%rsp, %0" : "=r"(here));
 #elif defined(__i386__)
     __asm__ volatile("mov %%esp, %0" : "=r"(here));
+#elif defined(__riscv)
+    __asm__ volatile("mv %0, sp" : "=r"(here));
 #else
     __asm__ volatile("mov %0, sp" : "=r"(here));
 #endif
