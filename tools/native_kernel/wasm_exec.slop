@@ -1,0 +1,389 @@
+// The work list follows a bounded number of paths separately. Remaining
+// paths meet at block ends. Only branches can return to a loop head.
+use tools.native_kernel.bits.{decimal}
+use tools.native_kernel.canonical.{value}
+use tools.native_kernel.unit.{Program}
+use tools.native_kernel.wasm_alu.{overflow}
+use tools.native_kernel.wasm_binary.{Body,Reader,Wasm,byte,integer}
+use tools.native_kernel.wasm_cert.{Code,cursor}
+use tools.native_kernel.wasm_loops.{Loop,access,again,copy_op,enter,memory_op,wide}
+use tools.native_kernel.wasm_memory.{bulk,load,merge_memory,store}
+use tools.native_kernel.wasm_spec.{accept,caller,finish,settle,stop}
+use tools.native_kernel.wasm_stack.{Stack,as_signed,byte_table,calculate,compare,extend,nonzero,pop,push,stack,width}
+use tools.native_kernel.wasm_state.{Machine,allowed,apart_from,either,exact,machine,require_claim,restated}
+use tools.native_kernel.wasm_terms.{bad,choose,duplicate,is_false,leaf,make,number,one,op,same,signed,truth,two}
+use tools.native_kernel.wasm_words.{wrapped}
+
+type State = {live:usize,slots:Words}
+type Path = {pos:usize,steps:usize,edges:usize,outer:Words,state:State}
+type Block = {loop_id:usize,incoming:usize,otherwise:usize}
+type Exit = {guard:usize,result:usize,memory:usize}
+type Saved = {live:usize,slots:usize,prior:usize}
+type Pending = {pos:usize,steps:usize,edges:usize,outer:usize,state:Saved}
+type Head = {changed:usize,head:usize,facts:usize,measure:usize}
+type Work = {pool:Words,paths:Vec[Pending],loops:Vec[Head],cases:Vec[Exit],widths:Words,bits:usize}
+
+// Snapshots live in a single pool. Always thaw into fresh slots so a
+// write on one path cannot change the state waiting on another path.
+fn keep(pool src:Words)->usize = {
+  let i=word_len(pool)
+  word_push(pool,word_len(src))
+  for j in 0..word_len(src) { word_push(pool,word_get(src,j)) }
+  i
+}
+
+fn thaw(pool:Words,i:usize)->Words = {
+  let out=words(0)
+  for j in 0..word_get(pool,i) { word_push(out,word_get(pool,i+j+1)) }
+  out
+}
+
+fn restore(pool:Words,s:Saved)->State = State(s.live,thaw(pool,s.slots))
+
+fn pending(pool:Words,path:Path)->Pending =
+  Pending(path.pos,path.steps,path.edges,keep(pool,path.outer),Saved(path.state.live,keep(pool,path.state.slots),0))
+
+fn identical(m:Machine,a b:Words)->Bool = {
+  let n=word_len(a)-1
+  if word_get(a,n)!=word_get(b,n) { return false }
+  for i in 0..n { if !same(m.t,word_get(a,i),word_get(b,i)) { return false } }
+  true
+}
+
+fn merge(m:Machine,a b:State)->State = {
+  let t=m.t
+  if is_false(t,b.live) { return a }
+  if is_false(t,a.live) { return b }
+  let test=apart_from(m,b.live,a.live)
+  let n=word_len(a.slots)-1
+  for i in 0..n {
+    let x=word_get(b.slots,i)
+    let y=word_get(a.slots,i)
+    if !same(t,x,y) { word_set(a.slots,i,choose(t,test,x,y)) }
+  }
+  word_set(a.slots,n,merge_memory(m,test,word_get(b.slots,n),word_get(a.slots,n)))
+  State(either(m,a.live,b.live),a.slots)
+}
+
+fn close_block(m:Machine,mut work:Work,in frames:Vec[Block],in saved:Vec[Saved],block:Block,path:Path)->State = {
+  let incoming=words(0)
+  let chain=words(0)
+  let mut at=block.incoming
+  for i in 0..saved.len {
+    if at==0 { break }
+    word_push(chain,at-1)
+    at=saved[at-1].prior
+  }
+  for i in 0..word_len(chain) { word_push(incoming,word_pop(chain)) }
+  if block.otherwise!=0 { word_push(incoming,block.otherwise-1) }
+  let mut state=path.state
+  let mut split=work.paths.len<16
+  let mut looped=false
+  let outer=words(0)
+  for i in 0..frames.len {
+    if frames[i].otherwise!=0 { split=false }
+    if frames[i].loop_id!=0 { looped=true }
+    word_push(outer,frames[i].loop_id)
+  }
+  if split && looped && word_len(m.outputs)!=0 {
+    let n=word_len(work.widths)
+    let mut idle=true
+    for i in 0..word_len(incoming) {
+      let other=restore(work.pool,saved[word_get(incoming,i)])
+      if !is_false(m.t,other.live) && word_get(state.slots,n)!=word_get(other.slots,n) { idle=false }
+    }
+    if idle { split=false }
+  }
+  if split {
+    for i in 0..word_len(incoming) {
+      if work.paths.len>=16 { break }
+      let other=restore(work.pool,saved[word_pop(incoming)])
+      if is_false(m.t,other.live) { continue }
+      if is_false(m.t,state.live) then { state=other }
+      else if word_len(m.outputs)!=0 && identical(m,state.slots,other.slots) then {
+        state.live=either(m,state.live,other.live)
+      } else { work.paths.push(pending(work.pool,Path(path.pos,path.steps,path.edges,outer,other))) }
+    }
+  }
+  for i in 0..word_len(incoming) { state=merge(m,state,restore(work.pool,saved[word_get(incoming,i)])) }
+  state
+}
+
+fn leave(m:Machine,mut work:Work,s:Stack,live mem:usize)->Result[Unit,Bytes] = {
+  let bits=work.bits
+  let result=if bits==0 then number(m.t,0) else pop(s,bits)?
+  work.cases.push(Exit(live,result,mem))
+  Ok()
+}
+
+fn permitted(in work:Work,in frames:Vec[Block],slot:usize)->Result[Bool,Bytes] = {
+  let mut looped=false
+  for i in 0..frames.len {
+    let id=frames[i].loop_id
+    if id!=0 {
+      looped=true
+      if word_get(work.pool,work.loops[id-1].changed+slot+1)==0 { return Err("unexpected write inside a loop") }
+    }
+  }
+  Ok(looped)
+}
+
+fn conversion(m:Machine,s:Stack,k:usize)->Result[Unit,Bytes] = {
+  let t=m.t
+  if k==167 { push(s,32,wrapped(t,pop(s,64)?,32)) }
+  else if k==172 {
+    let x=extend(t,s,64,as_signed(t,s,pop(s,32)?,32))
+  } else if k==173 { push(s,64,wrapped(t,pop(s,32)?,64)) }
+  else if k>=192 && k<=196 {
+    let bits=if k<194 then 32 else 64
+    let n=if k==196 then 32 else if k%2==0 then 8 else 16
+    let x=pop(s,bits)?
+    let v=extend(t,s,bits,signed(t,wrapped(t,x,n),n))
+    if x==word_get(s.prior,1) {
+      word_set(s.prior,1,v)
+      if n<word_get(s.prior,2) { word_set(s.prior,2,n) }
+    }
+  } else { return Err("unsupported WebAssembly instruction") }
+  Ok()
+}
+
+fn memory(m:Machine,in c:Code,s:Stack,mut code:Reader,k guard mem:usize)->Result[usize,Bytes] = {
+  if m.pages==0 || k>=54 && word_len(m.outputs)==0 { return Err("unexpected memory access") }
+  if k==252 {
+    let copy=copy_op(mut code)?
+    let n=pop(s,32)?
+    let v=pop(s,32)?
+    let dst=pop(s,32)?
+    return bulk(m,c,dst,v,n,guard,mem,copy)
+  }
+  let a=access(k)
+  let align=integer(mut code,false)?
+  let offset=integer(mut code,false)?
+  if align>3 || 1<<align>a.bytes { return Err("invalid memory alignment") }
+  if a.store {
+    let x=pop(s,a.width)?
+    return store(m,c,pop(s,32)?,offset,a.bytes,x,guard,mem)
+  }
+  let v=load(m,c,pop(s,32)?,offset,a.bytes,guard,mem)?
+  if a.sign {
+    let x=extend(m.t,s,a.width,signed(m.t,v,a.bytes*8))
+  } else {
+    push(s,a.width,v)
+    if a.bytes==1 && op(m.t,v)=="read" { byte_table(m.t,s,v) }
+  }
+  Ok(mem)
+}
+
+fn trace(m:Machine,in c:Code,data:Bytes,path:Path,mut work:Work)->Result[Unit,Bytes] = {
+  let t=m.t
+  let s=stack()
+  let mut code=Reader(data,path.pos)
+  let mut frames=Vec[Block]()
+  let mut saved=Vec[Saved]()
+  for i in 0..word_len(path.outer) { frames.push(Block(word_get(path.outer,i),0,0)) }
+  let mut live=path.state.live
+  let mut slots=path.state.slots
+  let mut edges=path.edges
+  let mut closed=false
+  let n=word_len(work.widths)
+  for steps in path.steps+1..2049 {
+    if bad(t) { return Err("instruction expression limit") }
+    let k=widen(byte(mut code)?)
+    if closed && k!=5 && k!=11 { return Err("unexpected instruction after control transfer") }
+    if k==3 || k==252 || memory_op(k) { live=restated(m,c,live)? }
+    if k>=2 && k<=4 {
+      if frames.len>=64 || byte(mut code)?!=64 { return Err("invalid block type or depth") }
+      let mut frame=Block(0,0,0)
+      if k==4 {
+        let test=nonzero(m,s,pop(s,32)?,live)
+        saved.push(Saved(two(t,"and",live,one(t,"not",test)),keep(work.pool,slots),0))
+        frame.otherwise=saved.len
+        live=two(t,"and",live,test)
+      }
+      if width(s)!=0 { return Err("expected empty stack on block entry") }
+      if k==3 {
+        if word_len(m.outputs)!=0 && !allowed(m,live) {
+          require_claim(m,c,live,m.valid)?
+          live=two(t,"and",m.valid,live)
+        }
+        let loop=enter(m,c,live,slots,work.widths,code)?
+        work.loops.push(Head(keep(work.pool,loop.changed),keep(work.pool,loop.head),keep(work.pool,loop.facts),loop.measure))
+        frame.loop_id=work.loops.len
+      }
+      frames.push(frame)
+    } else if k==5 {
+      if frames.len==0 || width(s)!=0 { return Err("unexpected else") }
+      let mut frame=frames.pop()
+      if frame.otherwise==0 { return Err("else without if") }
+      saved.push(Saved(live,keep(work.pool,slots),frame.incoming))
+      frame.incoming=saved.len
+      let alt=restore(work.pool,saved[frame.otherwise-1])
+      live=alt.live
+      slots=alt.slots
+      frame.otherwise=0
+      frames.push(frame)
+      closed=false
+    } else if k==11 {
+      if frames.len==0 {
+        if !closed { leave(m,mut work,s,live,word_get(slots,n))? }
+        if code.pos!=data.len || width(s)!=0 { return Err("trailing instructions or stack values") }
+        return Ok()
+      }
+      if width(s)!=0 { return Err("block leaves stack values") }
+      let block=frames.pop()
+      closed=false
+      if block.loop_id==0 {
+        let here=Path(code.pos,steps,edges,words(0),State(live,slots))
+        let state=close_block(m,mut work,frames,saved,block,here)
+        live=state.live
+        slots=state.slots
+      }
+    } else if k==12 || k==13 {
+      let depth=integer(mut code,false)?
+      edges=edges+1
+      if depth>=frames.len || edges>128 { return Err("invalid or excessive branches") }
+      closed=k==12
+      let test=if closed then truth(t,true) else nonzero(m,s,pop(s,32)?,live)
+      if width(s)!=0 { return Err("branch carries stack values") }
+      let taken=if closed then live else two(t,"and",live,test)
+      let mut target=frames[frames.len-1-depth]
+      if target.loop_id!=0 {
+        let h=work.loops[target.loop_id-1]
+        let loop=Loop(thaw(work.pool,h.changed),thaw(work.pool,h.head),thaw(work.pool,h.facts),h.measure)
+        again(m,c,loop,taken,slots)?
+        work.cases.push(Exit(taken,0,0))
+      } else {
+        saved.push(Saved(taken,keep(work.pool,slots),target.incoming))
+        target.incoming=saved.len
+        let at=frames.len-1-depth
+        frames.set(at,target)
+      }
+      live=if closed then truth(t,false) else two(t,"and",live,one(t,"not",test))
+    } else if k==0 || k==15 {
+      if k==0 {
+        stop(m,c,live)?
+        work.cases.push(Exit(live,0,0))
+      } else { leave(m,mut work,s,live,word_get(slots,n))? }
+      if width(s)!=0 { return Err("unexpected stack at early exit") }
+      live=truth(t,false)
+      closed=true
+    } else if k==1 { continue }
+    else if k==26 { let x=pop(s,0)? }
+    else if k==27 {
+      let test=pop(s,32)?
+      let bits=width(s)
+      let no=pop(s,bits)?
+      let yes=pop(s,bits)?
+      push(s,bits,choose(t,nonzero(m,s,test,live),yes,no))
+    } else if k>=32 && k<=34 {
+      let i=integer(mut code,false)?
+      if i>=n { return Err("invalid local slot") }
+      let bits=word_get(work.widths,i)
+      if k!=32 {
+        let looped=permitted(work,frames,i)?
+        let x=pop(s,bits)?
+        let v=if bits==32 && (m.pages!=0 || looped) then exact(m,c,x,live,true)? else x
+        word_set(slots,i,v)
+      }
+      if k!=33 { push(s,bits,word_get(slots,i)) }
+    } else if k==252 || memory_op(k) {
+      if k>=54 { let looped=permitted(work,frames,n)? }
+      word_set(slots,n,memory(m,c,s,mut code,k,live,word_get(slots,n))?)
+    } else if k==63 {
+      if m.pages==0 || byte(mut code)?!=0 { return Err("unexpected memory.size") }
+      push(s,32,m.pages)
+    } else if k==65 { push(s,32,number(t,integer(mut code,true)?)) }
+    else if k==66 { push(s,64,leaf(t,"int",decimal(wide(mut code)?))) }
+    else if k>=69 && k<=90 { compare(m,s,k,live)? }
+    else if k>=106 && k<=120 || k>=124 && k<=138 {
+      let bits=if k<124 then 32 else 64
+      let index=if k<124 then k-106 else k-124
+      let y=pop(s,bits)?
+      let x=pop(s,bits)?
+      if index>=3 && index<=6 && m.promised!=0 {
+        let zero=two(t,"=",y,number(t,0))
+        let fail=if index==3 then two(t,"or",zero,overflow(t,x,y,bits)) else zero
+        let trap=two(t,"and",live,fail)
+        stop(m,c,trap)?
+        work.cases.push(Exit(trap,0,0))
+        live=two(t,"and",live,one(t,"not",trap))
+      }
+      calculate(m,c,s,index,x,y,bits,live)?
+    } else { conversion(m,s,k)? }
+  }
+  Err("instruction budget exhausted")
+}
+
+fn run(m:Machine,in c:Code,in p:Program,body:Body)->Result[Unit,Bytes] = {
+  let t=m.t
+  let params=body.signature.params
+  let results=body.signature.results
+  let bits=if results.len==0 then 0 else widen(results[0])
+  let slots=duplicate(m.raw)
+  let widths=words(0)
+  for i in 0..params.len { word_push(widths,widen(params[i])) }
+  let mut code=Reader(body.raw,0)
+  let groups=integer(mut code,false)?
+  if groups>256 { return Err("too many local groups") }
+  for i in 0..groups {
+    let n=integer(mut code,false)?
+    let ty=byte(mut code)?
+    if n>256-word_len(widths) || ty!=127 && ty!=126 { return Err("invalid local declaration") }
+    let zero=number(t,0)
+    for j in 0..n {
+      word_push(widths,if ty==127 then 32 else 64)
+      word_push(slots,zero)
+    }
+  }
+  word_push(slots,0)
+  let mut work=Work(words(0),Vec[Pending](),Vec[Head](),Vec[Exit](),widths,bits)
+  work.paths.push(pending(work.pool,Path(code.pos,0,0,words(0),State(truth(t,true),slots))))
+  for i in 0..16 {
+    if i==work.paths.len { break }
+    let next=work.paths[i]
+    let path=Path(next.pos,next.steps,next.edges,thaw(work.pool,next.outer),restore(work.pool,next.state))
+    trace(m,c,body.raw,path,mut work)?
+  }
+  let guards=words(0)
+  let mut returns=false
+  for i in 0..work.cases.len {
+    let item=work.cases[i]
+    word_push(guards,item.guard)
+    if item.result!=0 { returns=true }
+  }
+  if !returns { return Err("function stops on every path") }
+  require_claim(m,c,truth(t,true),make(t,"or","",guards))?
+  for i in 0..work.cases.len {
+    let item=work.cases[i]
+    if item.result!=0 && !is_false(t,item.guard) { finish(m,c,p,item.guard,item.result,item.memory,bits)? }
+  }
+  Ok()
+}
+
+fn verify_function(in c:Code,in p:Program,in wasm:Wasm,i:usize,covered:WordMap,fuel:Words)->Result[Unit,Bytes] = {
+  let body=wasm.bodies[i]
+  let id=c.p.doc.items[c.rows.start+i]
+  if value(c.p.doc,id,"body_sha256")?!=body.digest { return Ok() }
+  let index=map_get(p.symbols,join_bytes("0_",body.name))
+  let q=cursor(c,id,fuel)?
+  let mut m=accept(machine(q,index,p.funcs[index]),c,p,body)?
+  m.expected=settle(m,c,p,id,covered)?
+  run(m,c,p,body)?
+  if bad(m.t) || word_get(q.at,0)!=q.proofs.len || word_get(q.at,1)!=q.loops.len {
+    return Err("unused instruction proof or loop")
+  }
+  caller(m,c,id,wasm)
+}
+
+pub fn verify_code(in c:Code,in p:Program,in wasm:Wasm,covered:WordMap,fuel:Words)->Result[Unit,Bytes] = {
+  for i in 0..c.rows.len {
+    let issue=buffer()
+    scratch {
+      match verify_function(c,p,wasm,i,covered,fuel) {
+        Ok()=>(), Err(e)=>{ buf_append(issue,e) }
+      }
+    }
+    if buf_size(issue)!=0 { return Err(buf_take_bytes(issue)) }
+  }
+  Ok()
+}

@@ -6,7 +6,7 @@ pub type Split = {code:Bytes,evidence:Bytes}
 pub type Signature = {params:Bytes,results:Bytes}
 pub type Body = {name:Bytes,signature:Signature,raw:Bytes,digest:Bytes}
 pub type Wasm = {pages:usize,limit:usize,bodies:Vec[Body]}
-type Reader = {data:Bytes,pos:usize}
+pub type Reader = {data:Bytes,pos:usize}
 type Limits = {low:usize,high:usize}
 
 pub fn max_code()->usize = 1024*1024
@@ -21,7 +21,7 @@ fn take(mut r:Reader,n:usize)->Result[Bytes,Bytes] = {
   Ok(data[start..r.pos])
 }
 
-fn byte(mut r:Reader)->Result[u8,Bytes] = {
+pub fn byte(mut r:Reader)->Result[u8,Bytes] = {
   if r.pos==r.data.len { return Err("truncated WebAssembly data") }
   let data=r.data
   let v=data[r.pos]
@@ -32,7 +32,7 @@ fn byte(mut r:Reader)->Result[u8,Bytes] = {
 // Both kinds allow padding. Only four value bits remain in byte five.
 // A signed terminal byte must extend bit 31 through the other three bits.
 // The only signed operand here is an unused global's i32 initializer.
-fn integer(mut r:Reader,signed:Bool)->Result[usize,Bytes] = {
+pub fn integer(mut r:Reader,signed:Bool)->Result[usize,Bytes] = {
   let mut value=0
   for i in 0..5 {
     let b=widen(byte(mut r)?)

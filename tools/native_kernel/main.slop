@@ -16,6 +16,7 @@
 //     and checks every question against Q.json under a shared work budget.
 //
 //   slop-verify --inspect-bundle FILE
+//   slop-verify --verify-bundle FILE --work-dir DIR --project ROOT --slopc PATH [--display-name NAME] [--component FILE]...
 //   slop-verify --verify-bundle-sources FILE --work-dir DIR --project ROOT --slopc PATH [--component FILE]...
 //
 //   slop-verify [--target native|wasm32-wasi] (--encode-unit UNIT | --verify-unit UNIT CERT)
@@ -26,6 +27,7 @@ use tools.native_kernel.bigint.{big_pool,big_pool_copy}
 use tools.native_kernel.cert.{decide_question_obj,default_cert_work,default_question_work,max_cert_size,validate_certificate_doc,verify_cert_against_questions}
 use tools.native_kernel.encode.{Encoded,encode_unit,verify_unit}
 use tools.native_kernel.bundle.{graph,inspection,max_file}
+use tools.native_kernel.bundle_report.{describe,report}
 use tools.native_kernel.bundle_source.{replay}
 use tools.native_kernel.sha256.{sha256}
 use tools.native_kernel.json.{JVal,obj_get,parse_json}
@@ -143,9 +145,9 @@ fn read_input(path:Bytes,limit:usize,strict_regular:Bool)->Result[Bytes,Bytes] =
           if fe.code==45 || fe.code==95 {
             return read_regular_lstat(path,limit,strict_regular)
           }
-          Err(if strict_regular then "expected a regular certificate file" else "cannot read input file")
+          read_via_canonical_parent(path,limit,strict_regular)
         },
-        MissingPath(fe) => Err(if strict_regular then "expected a regular certificate file" else "cannot read input file"),
+        MissingPath(fe) => read_via_canonical_parent(path,limit,strict_regular),
         WrongKind(fe) => read_via_canonical_parent(path,limit,strict_regular)
       }
     }
@@ -334,7 +336,11 @@ fn read_bundle(path:Bytes)->Result[Bytes,Bytes] = {
   }
 }
 
-fn bundle_command(inspect:Bool)->Result[Bytes,Bytes] = {
+fn unchanged(path original:Bytes)->Bool = match read_bundle(path) {
+  Ok(data)=>data==original,Err(e)=>false
+}
+
+fn bundle_command(inspect full:Bool)->Result[Bytes,Bytes] = {
   if argc()<2 || (inspect && argc()!=2) { return Err("expected one bundle file") }
   let path=arg(1)
   let data=read_bundle(path)?
@@ -343,6 +349,7 @@ fn bundle_command(inspect:Bool)->Result[Bytes,Bytes] = {
   let mut work=""
   let mut project=""
   let mut compiler=""
+  let mut display=""
   let mut pins=Vec[Bytes]()
   let mut snapshots=Vec[Bytes]()
   let seen=word_map()
@@ -355,6 +362,7 @@ fn bundle_command(inspect:Bool)->Result[Bytes,Bytes] = {
     if flag=="--work-dir" && work=="" then { work=item }
     else if flag=="--project" && project=="" then { project=item }
     else if flag=="--slopc" && compiler=="" then { compiler=item }
+    else if full && flag=="--display-name" && display=="" then { display=item }
     else if flag=="--component" {
       let file=read_bundle(item)?
       let key=sha256(file)
@@ -369,25 +377,30 @@ fn bundle_command(inspect:Bool)->Result[Bytes,Bytes] = {
   if work=="" || project=="" || compiler=="" {
     return Err("expected --work-dir DIR --project ROOT --slopc PATH")
   }
-  let count=replay(g,work,project,compiler)?
+  let r=report(full,pins.len!=0,if display=="" then path else display,project)
+  let count=replay(r,g,work,project,compiler)?
   for j in 0..pins.len {
-    if read_bundle(pins[j])?!=snapshots[j] { return Err("component changed during verification") }
+    if !unchanged(pins[j],snapshots[j]) { return Err(if full then "component changed during the check" else "component changed during verification") }
   }
-  if read_bundle(path)?!=data { return Err("bundle changed during verification") }
+  if !unchanged(path,data) { return Err(if full then "bundle changed during the check" else "bundle changed during verification") }
+  if full {
+    if word_get(r.pending,0)!=0 { return Err("unsupported_native_verify") }
+    return Ok(describe(r,g))
+  }
   let summary=join_bytes("verified bundle sources: ",number_text(g.nodes.len))
   Ok(join_bytes(join_bytes(summary," nodes, "),join_bytes(number_text(count)," source questions")))
 }
 
 fn main()->usize = {
-  if argc()>0 && (arg(0)=="--inspect-bundle" || arg(0)=="--verify-bundle-sources") {
-    return match bundle_command(arg(0)=="--inspect-bundle") {
+  if argc()>0 && (arg(0)=="--verify-bundle" || arg(0)=="--inspect-bundle" || arg(0)=="--verify-bundle-sources") {
+    return match bundle_command(arg(0)=="--inspect-bundle",arg(0)=="--verify-bundle") {
       Ok(summary)=>{
         print_line(summary)
         0
       },
       Err(issue)=>{
         err_line(issue)
-        1
+        if issue=="unsupported_native_verify" then 2 else 1
       }
     }
   }

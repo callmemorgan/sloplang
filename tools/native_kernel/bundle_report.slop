@@ -1,0 +1,255 @@
+// Buffer the complete report until the last file has been checked again.
+use std.inspect.{read_regular}
+use std.map.{by_bytes}
+use std.sort.{sort_by}
+use tools.native_kernel.bundle_text.{calls,interface,notes,printable,short_name}
+use tools.native_kernel.canonical.{array,field,object,packed,string,value}
+use tools.native_kernel.bundle.{Graph,Library}
+use tools.native_kernel.unit.{Program,arity,child}
+use tools.native_kernel.wasm_cert.{Code}
+
+pub type Report = {full:Bool,pinned:Bool,display:Bytes,project:Bytes,pending:Words,fuel:Words,entries:Buffer,contracts:Buffer,tail:Buffer,notes:WordMap,warnings:Buffer}
+pub fn report(full pinned:Bool,display project:Bytes)->Report = {
+  let fuel=words(1)
+  word_set(fuel,0,200000000)
+  Report(full,pinned,display,project,words(1),fuel,buffer(),buffer(),buffer(),word_map(),buffer())
+}
+
+fn label(dst:Buffer,in lib:Library,i:usize,project:Bytes,warnings:Buffer,root:Bool)->Unit = {
+  let m=lib.modules[i]
+  buf_append(dst,m.path)
+  if m.role!="std" { return () }
+  let path=real_path(join_bytes(join_bytes(project,"/"),m.file))
+  let state=if path=="" then 2 else match read_regular(path,12582912) {
+    Ok(data)=>if data==m.source then 0 else 1,
+    Err(e)=>1
+  }
+  let note=if state==0 then "same as your copy" else if state==1 then "NOT the same as your copy" else "NOT in your copy of Slop"
+  buf_append(dst,", ")
+  buf_append(dst,note)
+  if root && state!=0 {
+    buf_append(warnings,"WARNING ")
+    buf_append(warnings,m.path)
+    buf_append(warnings," is ")
+    buf_append(warnings,note)
+    buf_append(warnings,". Names from it may not mean what you expect.\n")
+  }
+}
+
+fn components(dst:Buffer,in g:Graph,in lib:Library,root:Bool,used:WordMap)->Unit = {
+  buf_append(dst,if root then "\n  library " else "\n  dependency ")
+  buf_append(dst,lib.modules[0].path)
+  buf_append(dst,"  sha256 ")
+  buf_append(dst,lib.digest)
+  buf_append(dst,"\n    Verified exports  ")
+  for i in 0..lib.wasm.bodies.len {
+    if i>0 { buf_append(dst,", ") }
+    buf_append(dst,lib.wasm.bodies[i].name)
+  }
+  for i in 0..lib.direct.len {
+    let mut names=Vec[Bytes]()
+    for j in 0..map_len(used) {
+      let symbol=map_key(used,j)
+      if map_get(used,symbol)==i { names.push(short_name(symbol)) }
+    }
+    sort_by(mut names[0..names.len],by_bytes)
+    buf_append(dst,"\n    Uses ")
+    for j in 0..names.len {
+      if j>0 { buf_append(dst,", ") }
+      buf_append(dst,names[j])
+    }
+    buf_append(dst," from ")
+    buf_append(dst,g.nodes[map_get(g.index,lib.direct[i])].modules[0].path)
+  }
+}
+
+fn extent(dst:Buffer,pages:usize)->Unit = {
+  if pages==0 { buf_append(dst,"0 bytes") }
+  else if pages%16384==0 {
+    buf_append(dst,number_text(pages/16384))
+    buf_append(dst," GiB")
+  } else if pages%16==0 {
+    buf_append(dst,number_text(pages/16))
+    buf_append(dst," MiB")
+  } else {
+    buf_append(dst,number_text(pages*64))
+    buf_append(dst," KiB")
+  }
+}
+
+type Properties = {reads:Bool,writes:Bool,returns:Bool,spoiled:Bool,loops:Bool,promised:Buffer}
+
+fn checked(dst:Buffer,in lib:Library,props:Properties,count model:usize,pinned:Bool)->Unit = {
+  let linked=lib.direct.len!=0
+  let promised=buf_size(props.promised)>0
+  buf_append(dst,"\n\nChecked on this computer")
+  if linked {
+    buf_append(dst,"\n  Slop replayed each dependency's proof and checked its WebAssembly separately. Its sources match the caller's copies byte for byte. Each caller relies only on the contracts of verified exports. The linked library needs no external component at runtime.")
+  }
+  buf_append(dst,if linked then "\n  The caller's" else "\n  The carried")
+  buf_append(dst," sources meet their contracts. The carried proof answers ")
+  buf_append(dst,number_text(count-model))
+  buf_append(dst,if count-model==1 then " source question" else " source questions")
+  if model!=0 {
+    buf_append(dst," and ")
+    buf_append(dst,number_text(model))
+    buf_append(dst,if model==1 then " runtime model question" else " runtime model questions")
+  }
+  buf_append(dst,", replayed without Z3.")
+  buf_append(dst,if props.writes then "\n  Each exported function finishes, returns what its Slop source returns and leaves in its mut slices what its contract says, for every input"
+             else "\n  Each exported function finishes and returns what its Slop source returns, for every input")
+  buf_append(dst,if promised then " that meets its requires clauses. Such a call " else ". It ")
+  buf_append(dst,if props.writes then "traps if a slice reaches past the end of memory or a mut slice overlaps another slice, and for no other reason."
+             else if props.reads then "traps if a slice reaches past the end of memory, and for no other reason." else "never traps.")
+  if promised {
+    buf_append(dst,"\n  A call that breaks a requires clause of ")
+    buf_append(dst,buf_take_bytes(props.promised))
+    buf_append(dst," can trap")
+    if props.spoiled && props.returns { buf_append(dst,", return a wrong result") }
+    buf_append(dst,if props.spoiled then " or leave any bytes in its mut slices. " else " or return a wrong result. ")
+    buf_append(dst,"It still finishes, and the rest of this list holds for it.")
+  }
+  if props.reads {
+    buf_append(dst,"\n  A slice is two words, the address of its first byte and its length. A call reads only the bytes inside its slices, whatever the rest of memory holds. ")
+    buf_append(dst,if props.writes then "It writes only inside its mut slices, and every other byte of memory stays the same. A trap over a bad slice comes before any read or write. Two slices overlap if they share a byte, so an empty one never does."
+               else "Nothing in the module writes to memory.")
+  }
+  buf_append(dst,if promised then "\n  In a call that meets the requires clauses, narrow" else "\n  Narrow")
+  buf_append(dst," integer arguments use the low bits of their word, and a Bool argument is true unless its word is zero. Results fill the whole word, and a Bool result is 0 or 1.")
+  buf_append(dst,"\n  The module imports nothing, runs nothing when loaded and exports only these functions and its memory. ")
+  let fixed=lib.wasm.pages==lib.wasm.limit
+  buf_append(dst,if fixed then "Its memory has " else "Its memory starts with ")
+  extent(dst,lib.wasm.pages)
+  if fixed { buf_append(dst," and cannot grow.") }
+  else {
+    buf_append(dst," and can grow to ")
+    extent(dst,lib.wasm.limit)
+    buf_push(dst,46)
+  }
+  if pinned { buf_append(dst,"\n  Each dependency you supplied matches a carried file byte for byte.") }
+}
+
+fn assumed(dst:Buffer,in p:Program,props:Properties)->Unit = {
+  buf_append(dst,"\n\nStill assumed")
+  buf_append(dst,"\n  Your copy of Slop is right. That covers slopc, the native verifier, the proof kernel and the WebAssembly model.")
+  buf_append(dst,"\n  Your engine runs WebAssembly the way that model describes.")
+  buf_append(dst,"\n  This computer works correctly.")
+  buf_append(dst,"\n  The contracts above are the ones you want. Names and comments prove nothing. Nothing here says who built the file.")
+  if props.loops { buf_append(dst,"\n  You can stop a call that takes too long. Every loop ends, but nothing here says how soon.") }
+  if props.writes { buf_append(dst,"\n  If you or your engine stops a call early, a mut slice can be half written.") }
+  let mut recursive=false
+  let mut alloc=false
+  let mut input=false
+  let mut output=false
+  for i in 0..p.funcs.len {
+    let f=p.funcs[i]
+    if word_get(p.recursive,i)!=0 && p.frames==0 { recursive=true }
+    if f.streams!=0 { output=true }
+    if f.symbol=="main" && f.count!=0 { input=true }
+  }
+  for i in 1..p.tree.len {
+    let n=p.tree[i]
+    if n.kind=="method" && arity(n)>=2 {
+      let name=child(p,n,1).text
+      if name=="push" || name=="extend" || name=="snapshot" { alloc=true }
+    }
+  }
+  if recursive { buf_append(dst,"\n  The proof of other carried functions assumes enough stack space for recursive calls.") }
+  if alloc { buf_append(dst,"\n  The proof of other carried functions assumes allocation succeeds.") }
+  if input { buf_append(dst,"\n  The proof of other carried functions assumes stdin was read successfully.") }
+  if output { buf_append(dst,"\n  The proof of other carried functions assumes writes and flushing succeed.") }
+}
+
+fn sources(r:Report,in lib:Library)->Result[Unit,Bytes] = {
+  let dst=r.tail
+  buf_append(dst,"\n\nSources in the file")
+  for i in 0..lib.modules.len {
+    buf_append(dst,"\n  ")
+    label(dst,lib,i,r.project,r.warnings,true)
+  }
+  if lib.packages.locks!="" {
+    let locks=packed(lib.packages.locks)?
+    let rows=object(locks.doc,locks.doc.root)?
+    buf_append(dst,"\n\nLocked packages in the file")
+    for i in 0..rows.len {
+      let item=locks.doc.fields[rows.start+i]
+      buf_append(dst,"\n  ")
+      buf_append(dst,item.key)
+      buf_append(dst,"  sha256 ")
+      buf_append(dst,string(locks.doc,item.val)?)
+    }
+  }
+  Ok()
+}
+
+pub fn include_node(r:Report,in g:Graph,in lib:Library,in p:Program,in c:Code,used:WordMap,count model:usize)->Result[Unit,Bytes] = {
+  let root=lib.digest==g.nodes[g.nodes.len-1].digest
+  let dst=r.contracts
+  if g.nodes.len>1 {
+    components(r.entries,g,lib,root,used)
+    if root { buf_append(dst,"\n\nExports of the linked library") }
+    else {
+      buf_append(dst,"\n\nContracts of the dependency ")
+      buf_append(dst,lib.modules[0].path)
+    }
+  }
+  let seen=word_map()
+  for i in 0..lib.wasm.bodies.len {
+    let name=join_bytes("0_",lib.wasm.bodies[i].name)
+    map_put(seen,name,map_get(p.symbols,name))
+  }
+  let mut props=Properties(false,false,false,false,false,buffer())
+  for i in 0..p.funcs.len+p.layouts.len {
+    if i==map_len(seen) { break }
+    let id=map_get(seen,map_key(seen,i))
+    let file=interface(dst,lib,p,id,seen,r.notes)?
+    if i>=lib.wasm.bodies.len {
+      buf_append(dst,if root then "\n  Not exported. A contract above refers to it. From " else "\n  From ")
+      label(dst,lib,file,r.project,r.warnings,false)
+      buf_push(dst,46)
+      continue
+    }
+    let f=p.funcs[id]
+    let body=lib.wasm.bodies[i]
+    let row=c.p.doc.items[c.rows.start+i]
+    let how=value(c.p.doc,row,"result_check")?
+    calls(dst,p,f,body,how,root)
+    if array(c.p.doc,field(c.p.doc,row,"loops")?)?.len!=0 { props.loops=true }
+    for j in 0..f.count {
+      let a=p.params[f.first+j]
+      if a.ty=="Bytes" || a.mode=="borrowed" || a.mode=="exclusive_slice" { props.reads=true }
+      if a.mode=="exclusive_slice" {
+        props.writes=true
+        if f.pre.len!=0 { props.spoiled=true }
+      }
+    }
+    if f.pre.len!=0 {
+      if buf_size(props.promised)!=0 { buf_append(props.promised,", ") }
+      buf_append(props.promised,body.name)
+      if f.result!="Unit" { props.returns=true }
+    }
+  }
+  if root {
+    notes(dst,r.notes)
+    sources(r,lib)?
+    checked(r.tail,lib,props,count,model,r.pinned)
+    assumed(r.tail,p,props)
+  }
+  Ok()
+}
+
+pub fn describe(r:Report,in g:Graph)->Bytes = {
+  let dst=buffer()
+  buf_append(dst,buf_take_bytes(r.warnings))
+  buf_append(dst,"Verified ")
+  printable(dst,r.display)
+  buf_append(dst," for wasm32-wasi, where usize has 32 bits\nsha256 ")
+  buf_append(dst,g.nodes[g.nodes.len-1].digest)
+  if g.nodes.len>1 {
+    buf_append(dst,"\n\nVerified components (static linking)")
+    buf_append(dst,buf_take_bytes(r.entries))
+  }
+  buf_append(dst,buf_take_bytes(r.contracts))
+  buf_append(dst,buf_take_bytes(r.tail))
+  buf_take_bytes(dst)
+}

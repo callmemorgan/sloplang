@@ -1,9 +1,12 @@
-// Replay only the carried source proofs. Each library gets a fresh tree,
+// Replay each source proof before checking its linked instructions. Each library gets a fresh tree,
 // and a caller may use only the exports of already checked dependencies.
 use std.fs.{cancel_new,create_new,finish_new,write_chunk}
 use std.process.{Status,capture}
 use tools.native_kernel.bigint.{big_pool}
 use tools.native_kernel.bundle.{Graph,Library}
+use tools.native_kernel.bundle_report.{Report,include_node}
+use tools.native_kernel.wasm_cert.{code_certificate}
+use tools.native_kernel.wasm_exec.{verify_code}
 use tools.native_kernel.canonical.{array,field,has,object,string,value}
 use tools.native_kernel.cert.{default_cert_work,max_cert_size}
 use tools.native_kernel.encode.{verify_program}
@@ -16,7 +19,8 @@ fn path(dir name:Bytes)->Bytes = join_bytes(join_bytes(dir,"/"),name)
 
 fn mkdir(dir:Bytes)->Result[Unit,Bytes] = {
   let mut args=Vec[Bytes]()
-  args.push("/bin/mkdir")
+  let bin=real_path("/bin/mkdir")
+  args.push(if bin!="" then bin else "/usr/bin/mkdir")
   args.push(dir)
   let reply=capture(args,"")
   if reply.status!=Exited(0) { return Err("cannot create fresh bundle directory") }
@@ -252,7 +256,7 @@ fn dependency(in p:Program,in lib:Library,in dep:Library,in upstream:Interface,
   Ok()
 }
 
-fn bind(in p:Program,in g:Graph,in lib:Library,in checked:Vec[Interface])->Result[WordMap,Bytes] = {
+fn bind(in p:Program,in g:Graph,in lib:Library,in checked:Vec[Interface],calls:WordMap)->Result[WordMap,Bytes] = {
   let covered=word_map()
   if lib.direct.len==0 { return Ok(covered) }
   for i in 0..p.layouts.len {
@@ -271,6 +275,7 @@ fn bind(in p:Program,in g:Graph,in lib:Library,in checked:Vec[Interface])->Resul
       if !edge(p,i,j) || !map_has(covered,target) { continue }
       if !map_has(public,target) { return Err("caller uses an uncertified component function") }
       word_set(used,map_get(public,target),1)
+      map_put(calls,target,map_get(public,target))
     }
   }
   for i in 0..lib.direct.len {
@@ -305,7 +310,7 @@ fn resolve(in lib:Library,dir bytes:Bytes)->Result[Program,Bytes] = {
   }
 }
 
-fn check(in g:Graph,in lib:Library,dir project compiler:Bytes,mut checked:Vec[Interface])->Result[usize,Bytes] = {
+fn check(r:Report,in g:Graph,in lib:Library,dir project compiler:Bytes,mut checked:Vec[Interface])->Result[usize,Bytes] = {
   if lib.certificate.len>=max_cert_size() { return Err("bundle source certificate exceeds size limit") }
   unpack(lib,dir)?
   let bytes=compile(lib,dir,project,compiler)?
@@ -313,24 +318,38 @@ fn check(in g:Graph,in lib:Library,dir project compiler:Bytes,mut checked:Vec[In
   match plan(mut p,true) { Ok()=>(), Err(e)=>{ return Err("invalid source call graph") } }
   match annotate(mut p) { Ok()=>(), Err(e)=>{ return Err("unsupported source types") } }
   check_exports(p,lib)?
-  let covered=bind(p,g,lib,checked)?
+  let calls=word_map()
+  let covered=bind(p,g,lib,checked,calls)?
   p.descriptor=descriptor(p.descriptor,lib.direct)
   // Reclaim this node's proof and regenerated questions before replaying
   // the next node. Only its checked interface is needed by a caller.
   let mut count=0
+  let model=words(1)
   let issue=buffer()
   scratch {
-    match verify_program(p,covered,lib.certificate,default_cert_work()) {
+    match verify_program(p,covered,lib.certificate,default_cert_work(),model) {
       Ok(n)=>{ count=n },
       Err(e)=>{ buf_append(issue,e) }
     }
   }
   if count==0 { return Err(buf_take_bytes(issue)) }
+  if r.full {
+    if lib.code_certificate=="" {
+      word_set(r.pending,0,1)
+    } else {
+      let code=code_certificate(lib.code_certificate,lib.wasm)?
+      verify_code(code,p,lib.wasm,covered,r.fuel)?
+      if code.changed { word_set(r.pending,0,1) }
+      else {
+        include_node(r,g,lib,p,code,calls,count,word_get(model,0))?
+      }
+    }
+  }
   checked.push(save(p))
   Ok(count)
 }
 
-pub fn replay(in g:Graph,work project compiler:Bytes)->Result[usize,Bytes] = {
+pub fn replay(r:Report,in g:Graph,work project compiler:Bytes)->Result[usize,Bytes] = {
   let dir=real_path(work)
   let exe=real_path(compiler)
   if dir=="" || exe=="" { return Err("expected a private work directory and slopc path") }
@@ -348,7 +367,7 @@ pub fn replay(in g:Graph,work project compiler:Bytes)->Result[usize,Bytes] = {
       map_put(names,name,1)
     }
     let folder=path(dir,join_bytes("n",number_text(i)))
-    total=total+check(g,g.nodes[i],folder,project,exe,mut checked)?
+    total=total+check(r,g,g.nodes[i],folder,project,exe,mut checked)?
   }
   Ok(total)
 }

@@ -1,0 +1,237 @@
+// The path condition, the facts learned on earlier paths, and the
+// argument bounds are kept separately. Their order is part of the proof.
+use tools.native_kernel.unit.{Function}
+use tools.native_kernel.wasm_cert.{Code,Cursor,ask}
+use tools.native_kernel.wasm_terms.{Arena,append,arena,arg_at,bad,bounded,conjuncts,duplicate,has_word,is_false,leaf,make,names,number,one,op,power,same,size,spend,truth,two}
+use tools.native_kernel.wasm_words.{recentred,simplify,unwrapped}
+
+pub type Machine = {
+  t:Arena,q:Cursor,fn_index:usize,f:Function,raw:Words,parts:Words,inputs:WordMap,
+  starts:Words,lengths:Words,regions:Words,outputs:Words,readable:Words,pages:usize,
+  valid:usize,promised:usize,expected:usize,domain:Words,first:usize,
+  learned:Words,cells:WordMap,unknown:Strings,counts:Words,tested:WordMap,plain:WordMap,
+  memories:Words
+}
+
+pub fn machine(q:Cursor,index:usize,f:Function)->Machine = {
+  let t=arena()
+  let m=Machine(t,q,index,f,words(0),words(0),word_map(),words(1),words(1),words(0),words(0),words(0),
+                0,truth(t,true),0,0,words(0),0,words(0),word_map(),strings(),words(2),word_map(),word_map(),words(9))
+  m
+}
+
+pub fn fresh_part(m:Machine,name:Bytes,bits:usize,sign:Bool)->usize = {
+  let x=leaf(m.t,"Int",name)
+  word_push(m.parts,x)
+  map_put(m.t.widths,number_text(x),bits)
+  if sign { map_put(m.t.signs,number_text(x),bits) }
+  word_push(m.domain,bounded(m.t,x,power(m.t,bits)))
+  x
+}
+
+pub fn typed(t:Arena,array:Bytes)->usize = {
+  let i=leaf(t,"index","cell")
+  let x=make(t,"read",array,single(i))
+  two(t,"forall",i,two(t,"and",two(t,">=",x,number(t,0)),two(t,"<=",x,number(t,255))))
+}
+
+pub fn holds(m:Machine,name:Bytes)->Unit = {
+  let n=word_get(m.counts,0)
+  text_set(m.unknown,n,name)
+  word_set(m.counts,0,n+1)
+  word_push(m.domain,typed(m.t,name))
+}
+
+pub fn single(x:usize)->Words = {
+  let w=words(1)
+  word_set(w,0,x)
+  w
+}
+
+fn split(m:Machine,x:usize,out:Words,seen:WordMap)->Unit = {
+  let t=m.t
+  let id=number_text(x)
+  if map_has(seen,id) || !spend(t,1) { return () }
+  map_put(seen,id,1)
+  if op(t,x)=="and" && !same(t,x,m.valid) {
+    for i in 0..size(t,x) { split(m,arg_at(t,x,i),out,seen) }
+  } else if op(t,x)!="bool" || is_false(t,x) { word_push(out,x) }
+}
+
+pub fn conditions(m:Machine,x:usize)->Words = {
+  let out=words(0)
+  split(m,x,out,word_map())
+  out
+}
+
+fn subset(a b:Words)->Bool = {
+  for i in 0..word_len(a) { if !has_word(b,word_get(a,i)) { return false } }
+  true
+}
+pub fn includes(m:Machine,live test:usize)->Bool = subset(conditions(m,test),conditions(m,live))
+
+pub fn allowed(m:Machine,guard:usize)->Bool = {
+  let tests=conditions(m,guard)
+  for i in 0..word_len(tests) { if same(m.t,word_get(tests,i),m.valid) { return true } }
+  false
+}
+
+fn intersection(a b:Words,keep:Bool)->Words = {
+  let out=words(0)
+  for i in 0..word_len(a) {
+    let x=word_get(a,i)
+    if has_word(b,x)==keep { word_push(out,x) }
+  }
+  out
+}
+
+pub fn either(m:Machine,x y:usize)->usize = {
+  let t=m.t
+  if is_false(t,x) || is_false(t,y) { return if is_false(t,x) then y else x }
+  let a=conditions(m,x)
+  let b=conditions(m,y)
+  let common=intersection(a,b,true)
+  if word_len(common)==0 { return two(t,"or",x,y) }
+  let l=intersection(a,b,false)
+  let r=intersection(b,a,false)
+  if word_len(l)!=0 && word_len(r)!=0 {
+    let u=word_get(l,0)
+    let v=word_get(r,0)
+    if word_len(l)!=1 || word_len(r)!=1 || !(same(t,u,one(t,"not",v)) || same(t,v,one(t,"not",u))) {
+      word_push(common,two(t,"or",make(t,"and","",l),make(t,"and","",r)))
+    }
+  }
+  make(t,"and","",common)
+}
+
+pub fn apart_from(m:Machine,x y:usize)->usize = {
+  let a=conditions(m,x)
+  let b=conditions(m,y)
+  if word_len(intersection(a,b,true))==0 then x else make(m.t,"and","",intersection(a,b,false))
+}
+
+pub fn given(m:Machine,guard:usize)->Words = {
+  let known=duplicate(m.domain)
+  let tests=conditions(m,guard)
+  for i in 0..word_len(m.learned)/3 {
+    let key=word_get(m.learned,3*i)
+    let test=word_get(m.learned,3*i+1)
+    let fact=word_get(m.learned,3*i+2)
+    word_push(known,if subset(conditions(m,key),tests) then fact else two(m.t,"=>",test,fact))
+  }
+  for i in 0..word_len(tests) {
+    let x=word_get(tests,i)
+    let id=number_text(x)
+    if !map_has(m.plain,id) { map_put(m.plain,id,if same(m.t,x,m.valid) then x else simplify(m.t,x)) }
+    word_push(known,map_get(m.plain,id))
+  }
+  known
+}
+
+pub fn kept(m:Machine,x:usize)->usize = if m.promised==0 then x else two(m.t,"=>",m.promised,x)
+
+pub fn require_claim(m:Machine,in c:Code,guard claim:usize)->Result[Unit,Bytes] = {
+  let parts=words(0)
+  conjuncts(m.t,claim,parts)
+  for i in 0..word_len(parts) {
+    let fact=simplify(m.t,word_get(parts,i))
+    let ok=ask(m.t,c,m.q,given(m,guard),fact,true)?
+  }
+  if bad(m.t) { return Err("instruction expression limit") }
+  Ok()
+}
+
+pub fn implied(m:Machine,in c:Code,guard claim:usize)->Result[Bool,Bytes] = {
+  // A zero declines an optional rewrite. It contributes no facts.
+  let pos=word_get(m.q.at,0)
+  if pos<m.q.proofs.len {
+    let id=c.p.doc.items[m.q.proofs.start+pos]
+    let data=c.p.bytes
+    let start=word_get(c.p.starts,id)
+    if data[start]==48 {
+      word_set(m.q.at,0,pos+1)
+      return Ok(false)
+    }
+  }
+  ask(m.t,c,m.q,given(m,guard),simplify(m.t,claim),false)
+}
+
+fn about(t:Arena,test rule:usize)->Bool = {
+  let a=word_map()
+  let b=word_map()
+  names(t,test,a,word_map())
+  names(t,rule,b,word_map())
+  if map_len(a)!=map_len(b) { return false }
+  for i in 0..map_len(a) { if !map_has(b,map_key(a,i)) { return false } }
+  true
+}
+
+pub fn restated(m:Machine,in c:Code,guard:usize)->Result[usize,Bytes] = {
+  if word_len(m.outputs)==0 || allowed(m,guard) { return Ok(guard) }
+  let t=m.t
+  let tests=conditions(m,guard)
+  let found=words(0)
+  let others=words(0)
+  let mut prefix=""
+  for i in 0..word_len(tests) {
+    let test=word_get(tests,i)
+    prefix=join_bytes(join_bytes(prefix,":"),number_text(test))
+    if !map_has(m.tested,prefix) {
+      let all=duplicate(found)
+      append(all,others)
+      let known=make(t,"and","",all)
+      let mut proved=0
+      for j in 0..size(t,m.valid) {
+        let rule=arg_at(t,m.valid,j)
+        if !has_word(found,rule) && about(t,test,rule) &&
+           implied(m,c,two(t,"and",known,test),rule)? && implied(m,c,two(t,"and",known,rule),test)? {
+          proved=rule
+          break
+        }
+      }
+      map_put(m.tested,prefix,proved)
+    }
+    let rule=map_get(m.tested,prefix)
+    if rule==0 {
+      word_push(others,test)
+      continue
+    }
+    word_push(found,rule)
+    if word_len(found)==size(t,m.valid) {
+      let all=single(m.valid)
+      append(all,others)
+      for j in i+1..word_len(tests) { word_push(all,word_get(tests,j)) }
+      return Ok(make(t,"and","",all))
+    }
+  }
+  Ok(guard)
+}
+
+pub fn exact(m:Machine,in c:Code,word guard:usize,keep:Bool)->Result[usize,Bytes] = {
+  let t=m.t
+  let simple=simplify(t,word)
+  let sum=unwrapped(t,simple,32)
+  if sum!=0 {
+    let centred=recentred(t,sum,word_map())
+    if implied(m,c,guard,bounded(t,centred,power(t,32)))? { return Ok(centred) }
+    if !same(t,centred,sum) && implied(m,c,guard,bounded(t,sum,power(t,32)))? { return Ok(sum) }
+  }
+  Ok(if keep then word else simple)
+}
+
+pub fn amount(m:Machine,in c:Code,word bits guard:usize)->Result[usize,Bytes] = {
+  let t=m.t
+  let simple=simplify(t,word)
+  let sum=unwrapped(t,simple,32)
+  let choices=words(0)
+  if sum!=0 {
+    word_push(choices,sum)
+    word_push(choices,two(t,"-",sum,power(t,32)))
+  }
+  word_push(choices,simple)
+  for i in 0..word_len(choices) {
+    let x=word_get(choices,i)
+    if implied(m,c,guard,bounded(t,x,number(t,bits)))? { return Ok(simplify(t,x)) }
+  }
+  Ok(two(t,"mod",simple,number(t,bits)))
+}

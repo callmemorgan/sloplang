@@ -2,7 +2,7 @@
 // matches and their full array for indexing and witness checks.
 use tools.native_kernel.arithmetic.{compare}
 use tools.native_kernel.bigint.{Fail}
-use tools.native_kernel.terms.{Terms,View,binder,bundle,choose,conjunction,fill,fresh,identical_terms,junction,make_view,named,num,part,read_cell,scalar,slice_value,store_cell,two,unary,view}
+use tools.native_kernel.terms.{Terms,View,binder,bundle,choose,conjunction,fill,fresh,identical_terms,junction,make_view,named,num,part,prove_goal,read_cell,scalar,slice_value,store_cell,two,unary,view}
 use tools.native_kernel.views.{item}
 
 pub fn literal(mut t:Terms,raw:Bytes)->Result[usize,Fail] = {
@@ -320,4 +320,89 @@ pub fn runtime_predicate(mut t:Terms,claim bits:usize)->Result[usize,Fail] = {
   let eq=compare(mut t,"==",value,claim)?
   word_push(t.facts,eq)
   Ok(value)
+}
+
+// The source semantics of runtime byte searches. The instruction check
+// independently proves that the linked loop obeys the same contract.
+pub fn search_name(name:Bytes)->Bool =
+  name=="find_byte" || name=="rfind_byte" || name=="find_bytes" || name=="find_any" ||
+  name=="skip_any" || name=="skip_range" || name=="find_control" || name=="find_non_ascii"
+
+fn stops(mut t:Terms,name:Bytes,args:Words,v:View,i:usize)->Result[usize,Fail] = {
+  if name=="find_bytes" {
+    let parts=words(0)
+    word_push(parts,word_get(args,0))
+    word_push(parts,i)
+    word_push(parts,word_get(args,2))
+    return predicate(mut t,"starts_with",parts)
+  }
+  let x=item(mut t,v,i)
+  if name=="find_non_ascii" {
+    let high=num(mut t,"128")
+    return Ok(two(mut t,">=",x,high))
+  }
+  let a=word_get(args,2)
+  if name=="find_byte" || name=="rfind_byte" { return compare(mut t,"==",x,a) }
+  if name=="skip_any" || name=="find_any" {
+    let choices=bytes(t,a)?
+    let hit=member(mut t,choices,x)?
+    return Ok(if name=="skip_any" then unary(mut t,"not",hit) else hit)
+  }
+  let b=word_get(args,3)
+  let list=words(0)
+  if name=="skip_range" {
+    word_push(list,compare(mut t,"<",x,a)?)
+    word_push(list,compare(mut t,">",x,b)?)
+  } else {
+    let low=num(mut t,"32")
+    word_push(list,two(mut t,"<",x,low))
+    word_push(list,compare(mut t,"==",x,a)?)
+    word_push(list,compare(mut t,"==",x,b)?)
+  }
+  Ok(junction(mut t,"or",list))
+}
+
+pub fn byte_search(mut t:Terms,name:Bytes,args:Words,bits path site:usize)->Result[usize,Fail] = {
+  let expected=if name=="find_non_ascii" then 2 else if name=="skip_range" || name=="find_control" then 4 else 3
+  if word_len(args)!=expected { return Err(Fail) }
+  let v=bytes(t,word_get(args,0))?
+  let start=word_get(args,1)
+  let zero=num(mut t,"0")
+  let nonnegative=two(mut t,">=",start,zero)
+  let fits=compare(mut t,"<=",start,v.len)?
+  let valid=two(mut t,"and",nonnegative,fits)
+  let test=two(mut t,"=>",path,valid)
+  prove_goal(mut t,site,test)?
+  let result=fresh(mut t,"usize",bits)
+  let index=named(mut t,"Int","search_offset",0)
+  let absent=compare(mut t,"==",result,v.len)?
+  let found=stops(mut t,name,args,v,result)?
+  let hit=stops(mut t,name,args,v,index)?
+  let miss=unary(mut t,"not",hit)
+  let rule=words(0)
+  let inside=words(0)
+  if name=="rfind_byte" {
+    let match_at=words(0)
+    word_push(match_at,two(mut t,">=",result,zero))
+    word_push(match_at,compare(mut t,"<",result,start)?)
+    word_push(match_at,found)
+    let present=conjunction(mut t,match_at)
+    word_push(rule,two(mut t,"or",absent,present))
+    word_push(inside,two(mut t,">=",index,zero))
+    word_push(inside,compare(mut t,"<",index,start)?)
+    let later=two(mut t,"<",result,index)
+    word_push(inside,two(mut t,"or",absent,later))
+  } else {
+    word_push(rule,compare(mut t,"<=",start,result)?)
+    word_push(rule,compare(mut t,"<=",result,v.len)?)
+    word_push(rule,two(mut t,"or",absent,found))
+    word_push(inside,compare(mut t,"<=",start,index)?)
+    word_push(inside,two(mut t,"<",index,result))
+  }
+  let range=conjunction(mut t,inside)
+  let body=two(mut t,"=>",range,miss)
+  word_push(rule,binder(mut t,"forall",index,body))
+  let claim=conjunction(mut t,rule)
+  word_push(t.facts,two(mut t,"=>",path,claim))
+  Ok(result)
 }

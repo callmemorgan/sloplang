@@ -1,0 +1,334 @@
+// Instantiate the checked Slop predicates with machine inputs. Use the
+// source evaluator for declarations and calls, including old(...) and
+// private equations, and translate only its resulting scalar DAG.
+use tools.native_kernel.bits.{width}
+use tools.native_kernel.canonical.{field,has,value}
+use tools.native_kernel.cert.{Checker}
+use tools.native_kernel.encode.{Check,clause,equation,expanded,start_check}
+use tools.native_kernel.json.{JSpan}
+use tools.native_kernel.terms.{Terms,bound,make_view,named,num,part,slice_value,variable}
+use tools.native_kernel.unit.{Program,Span,at}
+use tools.native_kernel.values.{copy_env}
+use tools.native_kernel.wasm_address.{range_claim}
+use tools.native_kernel.wasm_binary.{Body,Wasm}
+use tools.native_kernel.wasm_cert.{Code,ask,check_step}
+use tools.native_kernel.wasm_memory.{within}
+use tools.native_kernel.wasm_state.{Machine,exact,fresh_part,given,holds,implied,kept,require_claim,typed}
+use tools.native_kernel.wasm_terms.{Arena,arg_at,boolean,bounded,conjuncts,duplicate,flag,leaf,left,make,number,one,op,power,read,right,same,signed,spend,substitute,truth,two}
+use tools.native_kernel.wasm_words.{predicate,simplify,wrapped}
+
+type Bindings = {memo:WordMap,arrays:WordMap,aux:WordMap,mem:usize,linked:Bool,body:Bool}
+fn binding(mem:usize,linked body:Bool)->Bindings = Bindings(word_map(),word_map(),word_map(),mem,linked,body)
+
+fn alias(t:Arena,mut terms:Terms,b:Bindings,x:usize)->usize = {
+  let id=named(mut terms,if boolean(t,x) then "Bool" else "Int","machine",x)
+  map_put(b.memo,number_text(id),x)
+  id
+}
+
+fn array_value(mut terms:Terms,name:Bytes,start len:usize)->usize = {
+  let data=variable(mut terms,"array",name)
+  slice_value(mut terms,make_view("u8",data,start,len,"","",0,0))
+}
+
+fn translate(m:Machine,in c:Code,in terms:Terms,b:Bindings,x:usize)->Result[usize,Bytes] = {
+  let t=m.t
+  let id=number_text(x)
+  if map_has(b.memo,id) { return Ok(map_get(b.memo,id)) }
+  if x==0 || !spend(t,1) { return Err("invalid source expression") }
+  let n=terms.nodes[x]
+  let k=n.op
+  let raw=n.atom
+  let mut result=0
+  if k=="int" || k=="bool" { result=leaf(t,k,raw) }
+  else if k=="Int" || k=="Bool" {
+    if !b.body { return Err("unbound source name") }
+    result=leaf(t,k,join_bytes("source_aux_",number_text(map_len(b.aux))))
+    map_put(b.aux,number_text(result),if k=="Int" then number(t,0) else truth(t,false))
+  } else if k=="read" && !b.body {
+    let name=raw[1..raw.len-1]
+    let a=translate(m,c,terms,b,part(terms,x,0))?
+    result=if map_has(b.arrays,name) then within(m,c,b.mem,map_get(b.arrays,name),a)? else read(t,name,a)
+  } else if k=="array" && !b.body {
+    let name=raw[1..raw.len-1]
+    if map_has(b.arrays,name) { return Err("expected an indexed output slice") }
+    result=leaf(t,k,name)
+  } else if (k=="forall" || k=="lambda") && !b.body {
+    let index=part(terms,x,0)
+    let v=leaf(t,"index",number_text(index))
+    map_put(b.memo,number_text(index),v)
+    let body=translate(m,c,terms,b,part(terms,x,1))?
+    result=if b.linked && k=="forall" then range_claim(t,v,body) else two(t,k,v,body)
+  } else {
+    if raw!="" || b.body && (k=="select" || k=="prefix" || k=="lambda" || k=="store" || k=="fill" || k=="array_if" || k=="forall") {
+      return Err("expected a scalar source expression")
+    }
+    let args=words(0)
+    for i in 0..n.count { word_push(args,translate(m,c,terms,b,part(terms,x,i))?) }
+    result=make(t,k,"",args)
+  }
+  map_put(b.memo,id,result)
+  Ok(result)
+}
+
+fn environment(m:Machine,in p:Program,mut terms:Terms,b:Bindings)->WordMap = {
+  let env=word_map()
+  let mut r=0
+  for i in 0..m.f.count {
+    let param=p.params[m.f.first+i]
+    let v=map_get(m.inputs,param.name)
+    if v!=0 { map_put(env,param.name,alias(m.t,mut terms,b,v)) }
+    else {
+      r=r+1
+      let start=if b.linked then alias(m.t,mut terms,b,word_get(m.starts,r)) else num(mut terms,"0")
+      let len=alias(m.t,mut terms,b,word_get(m.lengths,r))
+      let name=if b.linked then "machine_memory" else join_bytes("source_",param.name)
+      map_put(env,param.name,array_value(mut terms,name,start,len))
+    }
+  }
+  env
+}
+
+fn clauses(m:Machine,in c:Code,in p:Program,mut check:Check,b:Bindings,span:Span,env old:WordMap,claims:Words)->Result[Unit,Bytes] = {
+  for i in 0..span.len {
+    let node=p.tree[at(p,span,i)]
+    let x=match clause(p,mut check,node,env,old,0) {
+      Ok(v)=>v, Err(e)=>{ return Err("cannot instantiate a checked source clause") }
+    }
+    if check.t.invalid { return Err("ill-typed source clause") }
+    word_push(claims,translate(m,c,check.t,b,x)?)
+  }
+  Ok()
+}
+
+fn post(m:Machine,in c:Code,in p:Program,b:Bindings,side:Bytes,out:usize,claims:Words)->Result[Unit,Bytes] = {
+  let mut check=start_check(m.f,"ranges",buffer(),words(0),m.fn_index,"")
+  let env=environment(m,p,mut check.t,b)
+  let after=copy_env(env)
+  let mut j=0
+  for i in 0..m.f.count {
+    let a=p.params[m.f.first+i]
+    if a.mode!="exclusive_slice" { continue }
+    let r=word_get(m.outputs,j)
+    j=j+1
+    let name=join_bytes(join_bytes(join_bytes("final_",a.name),"_"),side)
+    if b.linked { map_put(b.arrays,name,r) }
+    let start=if b.linked then alias(m.t,mut check.t,b,word_get(m.starts,r)) else num(mut check.t,"0")
+    let len=alias(m.t,mut check.t,b,word_get(m.lengths,r))
+    map_put(after,a.name,array_value(mut check.t,name,start,len))
+  }
+  if out!=0 { map_put(after,"out",alias(m.t,mut check.t,b,out)) }
+  clauses(m,c,p,mut check,b,m.f.post,after,env,claims)
+}
+
+fn pre(m:Machine,in c:Code,in p:Program,linked:Bool,claims:Words)->Result[Unit,Bytes] = {
+  let b=binding(0,linked,false)
+  let mut check=start_check(m.f,"ranges",buffer(),words(0),m.fn_index,"")
+  let env=environment(m,p,mut check.t,b)
+  clauses(m,c,p,mut check,b,m.f.pre,env,word_map(),claims)
+}
+
+fn decode_word(t:Arena,x:usize,ty:Bytes)->usize = {
+  if ty=="Bool" { return two(t,"!=",x,number(t,0)) }
+  let bits=width(ty,32)
+  let v=wrapped(t,x,bits)
+  if ty[0]==105 then signed(t,v,bits) else v
+}
+
+fn apart(m:Machine,r s:usize)->usize = {
+  let t=m.t
+  let a=word_get(m.starts,r)
+  let b=word_get(m.starts,s)
+  let n=word_get(m.lengths,r)
+  let k=word_get(m.lengths,s)
+  let list=words(0)
+  word_push(list,two(t,"=",n,number(t,0)))
+  word_push(list,two(t,"=",k,number(t,0)))
+  word_push(list,two(t,"<=",two(t,"+",a,n),b))
+  word_push(list,two(t,"<=",two(t,"+",b,k),a))
+  make(t,"or","",list)
+}
+
+fn arg_name(i:usize)->Bytes = join_bytes("machine_arg_",number_text(i))
+
+pub fn accept(initial:Machine,in c:Code,in p:Program,body:Body)->Result[Machine,Bytes] = {
+  let mut m=initial
+  let t=m.t
+  let params=body.signature.params
+  for i in 0..m.f.count {
+    let a=p.params[m.f.first+i]
+    let j=word_len(m.raw)
+    if a.mode=="borrowed" || a.mode=="exclusive_slice" || a.ty=="Bytes" {
+      let r=word_len(m.starts)
+      let start=fresh_part(m,arg_name(j),32,false)
+      let len=fresh_part(m,arg_name(j+1),32,false)
+      word_push(m.starts,start)
+      word_push(m.lengths,len)
+      word_push(m.regions,r)
+      word_push(if a.mode=="exclusive_slice" then m.outputs else m.readable,r)
+      word_push(m.raw,start)
+      word_push(m.raw,len)
+      map_put(m.inputs,a.name,0)
+    } else {
+      let bits=widen(params[j])
+      let w=if a.ty=="Bool" then bits else width(a.ty,32)
+      let mut x=fresh_part(m,arg_name(j),w,starts_with(a.ty,0,"i"))
+      if w<bits {
+        let high=fresh_part(m,join_bytes("machine_high_",number_text(j)),bits-w,false)
+        x=two(t,"+",x,two(t,"*",high,power(t,w)))
+      }
+      word_push(m.raw,x)
+      map_put(m.inputs,a.name,simplify(t,decode_word(t,x,a.ty)))
+    }
+  }
+  if word_len(m.regions)>0 {
+    m.pages=fresh_part(m,"machine_pages",17,false)
+    let fits=words(0)
+    for i in 1..word_len(m.starts) {
+      let end=two(t,"+",word_get(m.starts,i),word_get(m.lengths,i))
+      word_push(fits,two(t,"<=",end,two(t,"*",number(t,65536),m.pages)))
+    }
+    for i in 0..word_len(m.outputs) {
+      for j in 0..word_len(m.readable) { word_push(fits,apart(m,word_get(m.outputs,i),word_get(m.readable,j))) }
+    }
+    for i in 0..word_len(m.outputs) {
+      for j in i+1..word_len(m.outputs) { word_push(fits,apart(m,word_get(m.outputs,i),word_get(m.outputs,j))) }
+    }
+    m.valid=make(t,"and","",fits)
+    word_push(m.domain,two(t,"<=",m.pages,number(t,65536)))
+  }
+  m.first=word_len(m.domain)
+  if m.pages!=0 { holds(m,"machine_memory") }
+  if m.f.pre.len!=0 {
+    let claims=words(0)
+    pre(m,c,p,true,claims)?
+    m.promised=make(t,"and","",claims)
+  }
+  Ok(m)
+}
+
+// Two permitted outcomes agree on the scalar result and on every byte
+// of each writable slice. No machine addresses enter these predicates.
+fn unique(m:Machine,in c:Code,in p:Program)->Result[Unit,Bytes] = {
+  let t=m.t
+  let known=words(0)
+  for i in 0..m.first { word_push(known,word_get(m.domain,i)) }
+  let names=strings()
+  let mut count=0
+  for i in 0..m.f.count {
+    let a=p.params[m.f.first+i]
+    if a.mode!="exclusive_slice" { continue }
+    word_push(known,typed(t,join_bytes("source_",a.name)))
+    text_set(names,count,join_bytes("final_",a.name))
+    count=count+1
+  }
+  pre(m,c,p,false,known)?
+  let results=words(2)
+  for j in 0..2 {
+    let side=if j==0 then "left" else "right"
+    for i in 0..count {
+      word_push(known,typed(t,join_bytes(join_bytes(text_get(names,i),"_"),side)))
+    }
+    let ty=m.f.result
+    let mut out=0
+    if ty!="Unit" {
+      let raw=leaf(t,"Int",join_bytes("machine_result_",side))
+      let lo=if ty=="Bool" then "0" else bound(ty,32,false)
+      let hi=if ty=="Bool" then "1" else bound(ty,32,true)
+      word_push(known,two(t,">=",raw,leaf(t,"int",lo)))
+      word_push(known,two(t,"<=",raw,leaf(t,"int",hi)))
+      word_set(results,j,raw)
+      out=if ty=="Bool" then two(t,"!=",raw,number(t,0)) else raw
+    }
+    post(m,c,p,binding(0,false,false),side,out,known)?
+  }
+  if m.f.result!="Unit" {
+    let claim=two(t,"=",word_get(results,0),word_get(results,1))
+    let ok=ask(t,c,m.q,known,claim,true)?
+  }
+  for i in 0..count {
+    let index=leaf(t,"index","element")
+    let len=word_get(m.lengths,word_get(m.outputs,i))
+    let a=read(t,join_bytes(text_get(names,i),"_left"),index)
+    let b=read(t,join_bytes(text_get(names,i),"_right"),index)
+    let claim=two(t,"forall",index,two(t,"=>",bounded(t,index,len),two(t,"=",a,b)))
+    let ok=ask(t,c,m.q,known,claim,true)?
+  }
+  Ok()
+}
+
+pub fn settle(m:Machine,in c:Code,in p:Program,id:usize,covered:WordMap)->Result[usize,Bytes] = {
+  let how=value(c.p.doc,id,"result_check")?
+  if how=="unique_contract" {
+    unique(m,c,p)?
+    return Ok(0)
+  }
+  if word_len(m.outputs)!=0 { return Err("writable slices require a unique contract") }
+  if how=="definition" {
+    return match equation(p,m.f) { Ok(n)=>Ok(0),Err(e)=>Err("expected a defining equation") }
+  }
+  let b=binding(0,false,true)
+  let mut check=start_check(m.f,"ranges",buffer(),words(0),m.fn_index,"")
+  check.covered=covered
+  let env=environment(m,p,mut check.t,b)
+  let after=match expanded(p,mut check,m.fn_index,env) {
+    Ok(v)=>v,Err(e)=>{ return Err("cannot expand checked source body") }
+  }
+  let raw=translate(m,c,check.t,b,map_get(after,"out"))?
+  let fixed=substitute(m.t,raw,b.aux,word_map())
+  if !same(m.t,raw,fixed) {
+    let facts=duplicate(m.domain)
+    if m.promised!=0 { word_push(facts,m.promised) }
+    let ok=ask(m.t,c,m.q,facts,two(m.t,"=",raw,fixed),true)?
+  }
+  Ok(fixed)
+}
+
+pub fn stop(m:Machine,in c:Code,guard:usize)->Result[Unit,Bytes] = {
+  let goal=simplify(m.t,kept(m,one(m.t,"not",m.valid)))
+  let ok=ask(m.t,c,m.q,given(m,guard),goal,true)?
+  Ok()
+}
+
+pub fn finish(m:Machine,in c:Code,in p:Program,guard result mem bits:usize)->Result[Unit,Bytes] = {
+  let t=m.t
+  if m.pages!=0 { require_claim(m,c,guard,m.valid)? }
+  let mut out=0
+  if m.f.result!="Unit" {
+    let mut x=exact(m,c,result,guard,false)?
+    if word_get(m.q.at,1)!=0 {
+      for i in 0..512 {
+        if op(t,x)!="if" { break }
+        let test=left(t,x)
+        if implied(m,c,guard,test)? then { x=right(t,x) }
+        else if implied(m,c,guard,one(t,"not",test))? then { x=arg_at(t,x,2) }
+        else { break }
+      }
+    }
+    let test=if m.f.result=="Bool" then predicate(t,x) else 0
+    out=simplify(t,if test!=0 then test else decode_word(t,x,m.f.result))
+    let canonical=if m.f.result=="Bool" then flag(t,out) else wrapped(t,out,bits)
+    require_claim(m,c,guard,two(t,"=",x,canonical))?
+  }
+  let promises=words(0)
+  post(m,c,p,binding(mem,true,false),"after",out,promises)?
+  let parts=words(0)
+  for i in 0..word_len(promises) { conjuncts(t,word_get(promises,i),parts) }
+  for i in 0..word_len(parts) { require_claim(m,c,guard,kept(m,word_get(parts,i)))? }
+  if m.expected!=0 { require_claim(m,c,guard,kept(m,two(t,"=",out,m.expected)))? }
+  Ok()
+}
+
+pub fn caller(m:Machine,in c:Code,id:usize,in wasm:Wasm)->Result[Unit,Bytes] = {
+  let needed=m.promised!=0 && word_len(m.regions)>=(if wasm.limit==65536 then 2 else 1)
+  if needed!=has(c.p.doc,id,"caller") { return Err("unexpected or missing caller witness") }
+  if !needed { return Ok() }
+  let t=m.t
+  let facts=words(0)
+  for i in 0..m.first-1 { word_push(facts,word_get(m.domain,i)) }
+  word_push(facts,two(t,">=",m.pages,number(t,wasm.pages)))
+  word_push(facts,two(t,"<=",m.pages,number(t,wasm.limit)))
+  word_push(facts,m.valid)
+  word_push(facts,m.promised)
+  check_step(t,c,make(t,"and","",facts),JSpan(0,0),CRanges,field(c.p.doc,id,"caller")?,true,m.q.fuel)
+}

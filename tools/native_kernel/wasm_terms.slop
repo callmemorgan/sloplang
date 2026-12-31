@@ -1,0 +1,261 @@
+// An instruction value has two identities. Its slot records the particular
+// instruction or test that produced it. Its shape compares expressions.
+// Only the final question numbers shapes, in left-to-right postorder.
+use tools.native_kernel.ast.{max_nodes}
+use tools.native_kernel.bigint.{Fail,buf_push_usize}
+use tools.native_kernel.bits.{decimal}
+
+pub type Arena = {
+  labels:WordMap,ops:Words,atoms:Words,starts:Words,args:Words,shapes:Words,intern:WordMap,
+  depths:Words,control:Words,widths:WordMap,signs:WordMap
+}
+
+pub fn arena()->Arena =
+  Arena(word_map(),words(1),words(1),words(1),words(0),words(1),word_map(),words(1),words(2),word_map(),word_map())
+
+pub fn op(t:Arena,x:usize)->Bytes = if x==0 then "" else map_key(t.labels,word_get(t.ops,x))
+pub fn atom(t:Arena,x:usize)->Bytes = if x==0 then "" else map_key(t.labels,word_get(t.atoms,x))
+pub fn size(t:Arena,x:usize)->usize = if x==0 then 0 else word_get(t.starts,x)-word_get(t.starts,x-1)
+pub fn arg_at(t:Arena,x i:usize)->usize =
+  if i>=size(t,x) then 0 else word_get(t.args,word_get(t.starts,x-1)+i)
+pub fn left(t:Arena,x:usize)->usize = arg_at(t,x,0)
+pub fn right(t:Arena,x:usize)->usize = arg_at(t,x,1)
+pub fn shape(t:Arena,x:usize)->usize = word_get(t.shapes,x)
+pub fn same(t:Arena,x y:usize)->Bool = shape(t,x)==shape(t,y)
+pub fn bad(t:Arena)->Bool = word_get(t.control,0)!=0
+fn reject(t:Arena)->usize = {
+  word_set(t.control,0,1)
+  0
+}
+
+pub fn spend(t:Arena,n:usize)->Bool = {
+  let used=word_get(t.control,1)
+  if n>8000000-used {
+    let ignored=reject(t)
+    return false
+  }
+  word_set(t.control,1,used+n)
+  !bad(t)
+}
+
+pub fn key(a b:usize)->Bytes = {
+  let dst=buffer()
+  buf_push_usize(dst,a)
+  buf_push_usize(dst,b)
+  buf_take_bytes(dst)
+}
+
+pub fn append(dst src:Words)->Unit = {
+  for i in 0..word_len(src) { word_push(dst,word_get(src,i)) }
+}
+
+pub fn duplicate(src:Words)->Words = {
+  let result=words(0)
+  append(result,src)
+  result
+}
+
+pub fn has_word(src:Words,x:usize)->Bool = {
+  for i in 0..word_len(src) { if word_get(src,i)==x { return true } }
+  false
+}
+
+fn bool_op(k:Bytes)->Bool = k=="Bool" || k=="bool" || k=="not" || k=="and" || k=="or" ||
+  k=="forall" || k=="=>" || k=="=" || k=="!=" || k=="<" || k==">" || k=="<=" || k==">="
+
+pub fn boolean(t:Arena,x:usize)->Bool = {
+  let mut a=x
+  for i in 0..513 {
+    if op(t,a)!="if" { return bool_op(op(t,a)) }
+    a=right(t,a)
+  }
+  false
+}
+
+fn finish(t:Arena,k value:Bytes)->usize = {
+  let x=word_len(t.starts)
+  let start=word_get(t.starts,x-1)
+  let end=word_len(t.args)
+  if x>262144 || end>1048576 || bad(t) { return reject(t) }
+  let dst=buffer()
+  buf_append(dst,k)
+  buf_push(dst,0)
+  buf_append(dst,value)
+  buf_push(dst,0)
+  let mut depth=1
+  for i in start..end {
+    let child=word_get(t.args,i)
+    if child==0 { return reject(t) }
+    let d=word_get(t.depths,child)
+    if d>=depth { depth=d+1 }
+    buf_push_usize(dst,shape(t,child))
+  }
+  if depth>512 { return reject(t) }
+  let signature=buf_take_bytes(dst)
+  if !map_has(t.intern,signature) { map_put(t.intern,signature,x) }
+  word_push(t.shapes,map_get(t.intern,signature))
+  if !map_has(t.labels,k) { map_put(t.labels,k,map_len(t.labels)) }
+  if !map_has(t.labels,value) { map_put(t.labels,value,map_len(t.labels)) }
+  word_push(t.ops,map_get(t.labels,k))
+  word_push(t.atoms,map_get(t.labels,value))
+  word_push(t.starts,end)
+  word_push(t.depths,depth)
+  x
+}
+
+pub fn make(t:Arena,k value:Bytes,args:Words)->usize = {
+  append(t.args,args)
+  finish(t,k,value)
+}
+
+pub fn leaf(t:Arena,k value:Bytes)->usize = finish(t,k,value)
+pub fn number(t:Arena,n:usize)->usize = leaf(t,"int",number_text(n))
+pub fn power(t:Arena,bits:usize)->usize =
+  leaf(t,"int",if bits==64 then "18446744073709551616" else decimal(u64(1)<<bits))
+pub fn truth(t:Arena,b:Bool)->usize = leaf(t,"bool",if b then "true" else "false")
+pub fn is_false(t:Arena,x:usize)->Bool = op(t,x)=="bool" && atom(t,x)=="false"
+pub fn read(t:Arena,name:Bytes,i:usize)->usize = {
+  word_push(t.args,i)
+  finish(t,"read",name)
+}
+pub fn one(t:Arena,k:Bytes,a:usize)->usize = {
+  word_push(t.args,a)
+  finish(t,k,"")
+}
+pub fn two(t:Arena,k:Bytes,a b:usize)->usize = {
+  word_push(t.args,a)
+  word_push(t.args,b)
+  finish(t,k,"")
+}
+pub fn choose(t:Arena,test yes no:usize)->usize = {
+  word_push(t.args,test)
+  word_push(t.args,yes)
+  word_push(t.args,no)
+  finish(t,"if","")
+}
+pub fn flag(t:Arena,test:usize)->usize = choose(t,test,number(t,1),number(t,0))
+pub fn bounded(t:Arena,x limit:usize)->usize =
+  two(t,"and",two(t,">=",x,number(t,0)),two(t,"<",x,limit))
+pub fn signed(t:Arena,x bits:usize)->usize =
+  choose(t,two(t,"<",x,power(t,bits-1)),x,two(t,"-",x,power(t,bits)))
+
+pub fn conjuncts(t:Arena,x:usize,out:Words)->Unit = {
+  if !spend(t,1) || word_len(out)>12288 {
+    let ignored=reject(t)
+    return ()
+  }
+  if op(t,x)!="and" {
+    word_push(out,x)
+    return ()
+  }
+  for i in 0..size(t,x) {
+    conjuncts(t,arg_at(t,x,i),out)
+    if bad(t) { break }
+  }
+}
+
+// Binder variables have distinct slots. Substitution cannot capture a
+// variable of an inner range, even when it has the same printed name.
+pub fn substitute(t:Arena,x:usize,replace:WordMap,memo:WordMap)->usize = {
+  let id=number_text(x)
+  if map_has(replace,id) { return map_get(replace,id) }
+  if size(t,x)==0 { return x }
+  if map_has(memo,id) { return map_get(memo,id) }
+  if !spend(t,1) { return 0 }
+  let args=words(0)
+  let mut changed=false
+  for i in 0..size(t,x) {
+    let a=arg_at(t,x,i)
+    let b=substitute(t,a,replace,memo)
+    if a!=b { changed=true }
+    word_push(args,b)
+  }
+  let result=if changed then make(t,op(t,x),atom(t,x),args) else x
+  map_put(memo,id,result)
+  result
+}
+
+pub fn names(t:Arena,x:usize,out seen:WordMap)->Unit = {
+  let id=number_text(x)
+  if map_has(seen,id) || !spend(t,1) { return () }
+  map_put(seen,id,1)
+  let k=op(t,x)
+  if k=="Int" || k=="Bool" || k=="read" || k=="array" { map_put(out,join_bytes(if k=="array" then "read" else k,atom(t,x)),1) }
+  for i in 0..size(t,x) { names(t,arg_at(t,x,i),out,seen) }
+}
+
+pub type Rows = {data:Buffer,index:WordMap,ids:Words,unbound:Words,binders:Words,work:Words}
+
+fn visit(t:Arena,x level:usize,r:Rows,memo:WordMap)->Result[usize,Fail] = {
+  let id=number_text(x)
+  if map_has(memo,id) { return Ok(map_get(memo,id)) }
+  if x==0 || level>128 || word_get(r.work,0)>65536 { return Err(Fail) }
+  word_set(r.work,0,word_get(r.work,0)+1)
+  let k=op(t,x)
+  let dst=buffer()
+  let mut depth=0
+  buf_append(dst,"[\"")
+  if k=="index" {
+    let mut found=false
+    for i in 0..level {
+      if word_get(r.binders,level-i-1)==x {
+        buf_append(dst,"bound\",")
+        buf_append(dst,number_text(i))
+        depth=i+1
+        found=true
+        break
+      }
+    }
+    if !found { return Err(Fail) }
+  } else {
+    buf_append(dst,k)
+    buf_push(dst,34)
+    if k=="int" || k=="bool" {
+      buf_push(dst,44)
+      buf_append(dst,atom(t,x))
+    } else if k=="Int" || k=="Bool" || k=="read" || k=="array" {
+      buf_append(dst,",\"")
+      buf_append(dst,atom(t,x))
+      buf_push(dst,34)
+    }
+    if k=="forall" || k=="lambda" {
+      word_set(r.binders,level,left(t,x))
+      let child=visit(t,right(t,x),level+1,r,word_map())?
+      depth=word_get(r.unbound,child)
+      if depth>0 { depth=depth-1 }
+      buf_push(dst,44)
+      buf_append(dst,number_text(child))
+    } else {
+      for i in 0..size(t,x) {
+        let child=visit(t,arg_at(t,x,i),level,r,memo)?
+        let d=word_get(r.unbound,child)
+        if d>depth { depth=d }
+        buf_push(dst,44)
+        buf_append(dst,number_text(child))
+      }
+    }
+  }
+  buf_push(dst,93)
+  let row=buf_take_bytes(dst)
+  if !map_has(r.index,row) {
+    let index=map_len(r.index)
+    if index>=max_nodes() || buf_size(r.data)>1048576 { return Err(Fail) }
+    if index!=0 { buf_push(r.data,44) }
+    buf_append(r.data,row)
+    map_put(r.index,row,index)
+    word_push(r.ids,x)
+    word_push(r.unbound,depth)
+  }
+  let index=map_get(r.index,row)
+  map_put(memo,id,index)
+  Ok(index)
+}
+
+pub fn encode(t:Arena,x:usize)->Result[Rows,Fail] = {
+  let r=Rows(buffer(),word_map(),words(0),words(0),words(129),words(1))
+  buf_push(r.data,91)
+  let root=visit(t,x,0,r,word_map())?
+  buf_push(r.data,93)
+  if root+1!=map_len(r.index) || bad(t) { return Err(Fail) }
+  Ok(r)
+}

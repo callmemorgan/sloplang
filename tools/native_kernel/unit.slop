@@ -23,7 +23,7 @@ pub type Function = {
 pub type Program = {
   tree:Vec[Syntax],refs:Words,params:Vec[Param],funcs:Vec[Function],symbols:WordMap,
   bits:usize,entry:Bytes,descriptor:Bytes,checker:Bytes,
-  types:WordMap,layouts:Vec[Layout],rules:Words,visible:WordMap,
+  types:WordMap,layouts:Vec[Layout],rules:Words,visible:WordMap,instances:WordMap,
   order:Words,groups:Words,recursive:Words,frames:usize,vectors:Bool,folds:usize,
   writable:Bool,runtime:Words,logical:Words
 }
@@ -417,6 +417,7 @@ fn specialize(mut p:Program,in d:JsonDoc,id file first:usize,n:Syntax)->Result[U
   if arity(n)==0 || !starts_with(child(p,n,0).text,0,"0G") ||
      !starts_with(j_str(d,field(d,id,"template")?)?,0,prefix) || args.len==0 { return Err(Fail) }
   let names=word_map()
+  let signature=buffer()
   for i in 0..args.len {
     let triple=j_arr(d,d.items[args.start+i])?
     if triple.len!=3 { return Err(Fail) }
@@ -424,7 +425,11 @@ fn specialize(mut p:Program,in d:JsonDoc,id file first:usize,n:Syntax)->Result[U
     let ty=j_str(d,d.items[triple.start+1])?
     if !identifier(name) || !identifier(ty) || map_has(names,name) { return Err(Fail) }
     map_put(names,name,triple.start+1)
+    buf_push(signature,44)
+    buf_append(signature,ty)
   }
+  let symbol=child(p,n,0).text
+  map_put(p.instances,join_bytes(symbol,buf_take_bytes(signature)),1)
   for i in first..p.tree.len {
     let node=p.tree[i]
     if node.kind!="field" || arity(node)!=2 { continue }
@@ -458,10 +463,23 @@ pub fn visible_in(in p:Program,d:Layout,file:usize)->Bool =
 // the defining module, even when a caller substitutes the contract.
 pub fn constructor(in p:Program,n:Syntax,want:Bytes)->Bytes = {
   if (n.kind!="call" && n.kind!="variable") || arity(n)==0 { return "" }
-  let head=child(p,n,0)
+  let first=child(p,n,0)
+  let applied=first.kind=="type_apply" && arity(first)>=2
+  let head=if applied then child(p,first,0) else first
   if head.kind!="NAME" { return "" }
+  let signature=buffer()
+  if applied {
+    for i in 1..arity(first) {
+      let arg=child(p,first,i)
+      if arg.kind!="NAME" || !identifier(arg.text) { return "" }
+      buf_push(signature,44)
+      buf_append(signature,arg.text)
+    }
+  }
+  let args=buf_take_bytes(signature)
   for i in 0..p.layouts.len {
     let d=p.layouts[i]
+    if applied && !map_has(p.instances,join_bytes(d.ty,args)) { continue }
     if want!="" && want!=d.ty { continue }
     if d.kind!="record" && d.kind!="tags" && d.kind!="option" { continue }
     if !visible_in(p,d,n.file) { continue }
@@ -548,7 +566,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
     buf_push(dst,34)
   }
   let mut p=Program(Vec[Syntax](),words(0),Vec[Param](),Vec[Function](),word_map(),bits,entry,"","scalar",
-                    word_map(),Vec[Layout](),words(0),visible_types,words(0),words(0),words(0),0,false,0,false,words(0),words(0))
+                    word_map(),Vec[Layout](),words(0),visible_types,word_map(),words(0),words(0),words(0),0,false,0,false,words(0),words(0))
   p.tree.push(Syntax("",0,0,"","",Span(0,0),""))
   let defs=j_arr(d,field(d,r,"definitions")?)?
   if defs.len==0 || defs.len>128 { return Err(Fail) }

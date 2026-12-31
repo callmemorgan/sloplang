@@ -2,7 +2,7 @@
 // the unique spelling of each token too, keeping canonical subdocuments
 // intact for hashing. Integer tokens can exceed the proof arithmetic width.
 use std.option.{Option}
-use tools.native_kernel.bigint.{big_pool}
+use tools.native_kernel.bigint.{BigPool,big_pool}
 use tools.native_kernel.json.{JSpan,JVal,JsonDoc,obj_get,parse_json}
 use tools.native_kernel.order.{before}
 
@@ -121,9 +121,13 @@ fn canonical(in p:Packed,id start:usize)->Result[usize,Bytes] = {
 pub fn max_evidence()->usize = 12*1024*1024
 
 pub fn packed(data:Bytes)->Result[Packed,Bytes] = {
+  let mut bp=big_pool()
+  packed_with(data,mut bp)
+}
+
+pub fn packed_with(data:Bytes,mut bp:BigPool)->Result[Packed,Bytes] = {
   if data.len==0 { return Err("missing slop.evidence") }
   if data.len>max_evidence() { return Err("evidence exceeds the size limit") }
-  let mut bp=big_pool()
   let doc=parse_json(data,mut bp)?
   let n=doc.vals.len
   let p=Packed(move(doc),data,words(n),words(n))

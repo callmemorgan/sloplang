@@ -194,8 +194,54 @@ fn both(mut t:Terms,site path left right:usize)->Result[Unit,Fail] = {
   Ok()
 }
 
+// A conjunction of independent ranges can have a separate certificate
+// row per conjunct. Every part is mandatory and uses the same path.
+fn collect(in t:Terms,id:usize,claims:Words,depth:usize)->Result[Unit,Fail] = {
+  if depth>128 { return Err(Fail) }
+  if t.nodes[id].op!="and" { word_push(claims,id)
+    return Ok() }
+  for i in 0..t.nodes[id].count {
+    if word_len(claims)>12 { break }
+    collect(t,part(t,id,i),claims,depth+1)?
+  }
+  Ok()
+}
+
+fn separate(mut t:Terms,site condition:usize,choices:WordMap)->Result[Unit,Fail] = {
+  if map_len(choices)==0 || expects_whole(mut t,site,condition,choices) {
+    return prove_goal(mut t,site,condition)
+  }
+  let facts=t.facts
+  let path=words(0)
+  for i in 0..word_len(facts) { word_push(path,word_get(facts,i)) }
+  let mut goal=condition
+  while t.nodes[goal].op=="=>" decreases goal {
+    word_push(path,part(t,goal,0))
+    goal=part(t,goal,1)
+  }
+  let claims=words(0)
+  collect(t,goal,claims,0)?
+  if word_len(claims)<2 || word_len(claims)>12 { return prove_goal(mut t,site,condition) }
+  let mut count=0
+  for i in 0..word_len(claims) {
+    let id=word_get(claims,i)
+    let seen=reachable(t,id)
+    for j in 1..id+1 {
+      if word_get(seen,j)!=0 && t.nodes[j].op=="forall" {
+        count=count+1
+        break
+      }
+    }
+  }
+  if count<2 { return prove_goal(mut t,site,condition) }
+  t.facts=path
+  for i in 0..word_len(claims) { prove_goal(mut t,site,word_get(claims,i))? }
+  t.facts=facts
+  Ok()
+}
+
 pub fn prove_range(mut t:Terms,site condition:usize,writable:Bool,choices:WordMap)->Result[Unit,Fail] = {
-  if !writable { return prove_goal(mut t,site,condition) }
+  if !writable { return separate(mut t,site,condition,choices) }
   let w=range(t,condition)
   if w.index==0 || map_len(choices)>0 && expects_whole(mut t,site,condition,choices) {
     return prove_goal(mut t,site,condition)

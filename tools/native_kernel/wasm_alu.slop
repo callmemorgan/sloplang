@@ -1,0 +1,163 @@
+// Arithmetic follows the mathematical operation first. The stack then
+// drops bits above the instruction's result width.
+use tools.native_kernel.bits.{mask}
+use tools.native_kernel.wasm_cert.{Code}
+use tools.native_kernel.wasm_state.{Machine,amount,implied,require_claim}
+use tools.native_kernel.wasm_terms.{Arena,atom,boolean,choose,flag,left,make,number,one,op,power,right,same,signed,two}
+use tools.native_kernel.wasm_words.{constant,flags,integer,literal,low_zeros,reduce,wrapped,zero_bits}
+
+pub fn shift(t:Arena,index x k bits:usize)->usize = {
+  if k==0 { return x }
+  let n=if index==14 then bits-k else k
+  let scale=power(t,n)
+  if index==10 { return two(t,"*",x,scale) }
+  if index==11 || index==12 { return two(t,"div",if index==11 then signed(t,x,bits) else x,scale) }
+  let top=power(t,bits-n)
+  two(t,"+",two(t,"*",two(t,"mod",x,top),scale),two(t,"div",x,top))
+}
+
+fn operand(m:Machine,in c:Code,x guard:usize,negative:Bool)->Result[usize,Bytes] = {
+  let t=m.t
+  if !constant(t,x).known {
+    for pass in 0..(if negative then 2 else 1) {
+      for i in 0..map_len(m.inputs) {
+        let a=map_get(m.inputs,map_key(m.inputs,i))
+        if a==0 || boolean(t,a) { continue }
+        let v=if pass==0 then a else one(t,"neg",a)
+        if same(t,x,v) || implied(m,c,guard,two(t,"=",x,v))? { return Ok(v) }
+      }
+    }
+  }
+  Ok(x)
+}
+
+fn masked(t:Arena,x:usize,n:u64,bits:usize)->usize = {
+  let mut v=number(t,0)
+  let mut i=0
+  while i<bits decreases bits-i {
+    if ((n>>i)&1)==0 {
+      i=i+1
+      continue
+    }
+    let start=i
+    while i<bits && ((n>>i)&1)!=0 decreases bits-i { i=i+1 }
+    let step=power(t,start)
+    let hi=if start==0 then x else two(t,"div",x,step)
+    let run=two(t,"mod",hi,power(t,i-start))
+    v=two(t,"+",v,two(t,"*",run,step))
+  }
+  v
+}
+
+fn bit(t:Arena,x i:usize)->usize =
+  two(t,"=",two(t,"mod",two(t,"div",x,power(t,i)),number(t,2)),number(t,1))
+
+fn expand(t:Arena,index a b bits:usize)->usize = {
+  let x=if op(t,a)=="int" then b else a
+  let y=if op(t,a)=="int" then a else b
+  let n=literal(t,y)
+  if n.known {
+    let mut count=0
+    for i in 0..bits { if ((n.n>>i)&1)!=0 { count=count+1 } }
+    let both=if count>bits/2 then two(t,"-",x,masked(t,x,mask(bits)^n.n,bits)) else masked(t,x,n.n,bits)
+    if index==7 { return both }
+    return two(t,"-",two(t,"+",x,y),two(t,"*",both,number(t,if index==8 then 1 else 2)))
+  }
+  let mut v=number(t,0)
+  for i in 0..bits {
+    let test=two(t,if index==7 then "and" else if index==8 then "or" else "!=",bit(t,x,i),bit(t,y,i))
+    v=two(t,"+",v,choose(t,test,power(t,i),number(t,0)))
+  }
+  v
+}
+
+fn square(t:Arena,x:usize)->Bool = {
+  if op(t,x)!="mod" || op(t,left(t,x))!="*" { return false }
+  let a=left(t,x)
+  let n=constant(t,right(t,x))
+  same(t,left(t,a),right(t,a)) && (n.known && n.n>=4 && n.n%4==0 || atom(t,right(t,x))=="18446744073709551616")
+}
+
+fn bitwise(m:Machine,in c:Code,index a b bits guard:usize)->Result[usize,Bytes] = {
+  let t=m.t
+  let pair=flags(t,index,a,b)
+  if pair!=0 { return Ok(pair) }
+  let mut n=constant(t,b)
+  let swap=!n.known && constant(t,a).known
+  if swap { n=constant(t,a) }
+  let x=if swap then b else a
+  let y=if swap then a else b
+  if index==7 && n.known {
+    let v=if (n.n&7)==5 && square(t,x) then n.n|2 else n.n
+    if (v & (v+%1))==0 { return Ok(wrapped(t,x,zero_bits(v+%1))) }
+    let unit=v & (0 -% v)
+    let top=v+%unit
+    if (v & top)==0 {
+      let step=integer(t,unit)
+      return Ok(two(t,"*",two(t,"div",wrapped(t,x,zero_bits(top)),step),step))
+    }
+    return Ok(masked(t,x,v,bits))
+  }
+  if index==8 {
+    for i in 0..2 {
+      let hi=if i==0 then x else y
+      let lo=if i==0 then y else x
+      let zeros=low_zeros(t,hi,word_map())
+      if zeros>0 {
+        let top=reduce(t,lo,false).top
+        if top.known && top.n<=mask(zeros) { return Ok(two(t,"+",hi,lo)) }
+      }
+    }
+  }
+  if (index==7 || index==8) && word_get(m.q.at,1)!=0 {
+    let facts=words(0)
+    word_push(facts,two(t,">=",x,number(t,0)))
+    word_push(facts,two(t,"<=",x,number(t,1)))
+    word_push(facts,two(t,">=",y,number(t,0)))
+    word_push(facts,two(t,"<=",y,number(t,1)))
+    if implied(m,c,guard,make(t,"and","",facts))? {
+      return Ok(flag(t,two(t,if index==7 then "and" else "or",two(t,"!=",x,number(t,0)),two(t,"!=",y,number(t,0)))))
+    }
+  }
+  if index==9 {
+    if same(t,x,y) { return Ok(number(t,0)) }
+    if n.known && n.n==mask(bits) { return Ok(two(t,"-",integer(t,n.n),x)) }
+    if n.known && (n.n & (n.n+%1))==0 {
+      return Ok(two(t,"-",two(t,"+",x,integer(t,n.n)),two(t,"*",number(t,2),two(t,"mod",x,integer(t,n.n+1)))))
+    }
+  }
+  Ok(expand(t,index,x,y,bits))
+}
+
+pub fn overflow(t:Arena,x y bits:usize)->usize =
+  two(t,"and",two(t,"=",x,power(t,bits-1)),two(t,"=",y,integer(t,mask(bits))))
+
+pub fn binary(m:Machine,in c:Code,index x y bits guard:usize)->Result[usize,Bytes] = {
+  let t=m.t
+  if index==0 {
+    let n=constant(t,y)
+    if n.known && n.n>mask(bits-1) { return Ok(two(t,"-",x,integer(t,mask(bits)-n.n+1))) }
+    return Ok(two(t,"+",x,y))
+  }
+  if index<=2 { return Ok(two(t,if index==1 then "-" else "*",x,y)) }
+  if index<=6 {
+    require_claim(m,c,guard,two(t,"!=",y,number(t,0)))?
+    if index==4 { return Ok(two(t,"div",x,operand(m,c,y,guard,true)?)) }
+    if index==6 { return Ok(two(t,"mod",x,y)) }
+    if index==3 { require_claim(m,c,guard,one(t,"not",overflow(t,x,y,bits)))? }
+    let a=operand(m,c,signed(t,x,bits),guard,false)?
+    let b=operand(m,c,signed(t,y,bits),guard,false)?
+    let q=two(t,"quot",a,b)
+    return Ok(if index==3 then q else two(t,"-",a,two(t,"*",q,b)))
+  }
+  if index<10 { return bitwise(m,c,index,x,y,bits,guard) }
+  let n=constant(t,y)
+  if n.known { return Ok(shift(t,index,x,usize(n.n%u64(bits)),bits)) }
+  let count=amount(m,c,y,bits,guard)?
+  let mut v=number(t,0)
+  for i in 0..bits {
+    let k=bits-i-1
+    v=choose(t,two(t,"=",count,number(t,k)),shift(t,index,x,k,bits),v)
+  }
+  Ok(v)
+}

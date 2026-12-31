@@ -1,0 +1,175 @@
+// Independently scan all instructions enclosed by a loop, including its
+// nested blocks. No certificate field determines which slots to forget.
+use tools.native_kernel.canonical.{array,field,object,part}
+use tools.native_kernel.wasm_binary.{Reader,byte,integer}
+use tools.native_kernel.wasm_cert.{Code,decode}
+use tools.native_kernel.wasm_memory.{forget,within}
+use tools.native_kernel.wasm_state.{Machine,fresh_part,require_claim}
+use tools.native_kernel.wasm_terms.{arg_at,atom,duplicate,make,number,op,size,spend,two}
+use tools.native_kernel.wasm_words.{simplify}
+
+pub type Access = {width:usize,bytes:usize,sign:Bool,store:Bool}
+
+pub fn access(code:usize)->Access = {
+  let store=code>=54
+  let i=if store then code-54 else code-40
+  let bits=if i==0 || i>=4 && i< (if store then 6 else 8) then 32 else 64
+  let n=if i<2 then bits/8 else if store then (if i==4 || i==6 then 1 else if i==8 then 4 else 2)
+        else if i>=12 then 4 else if i%4<2 then 1 else 2
+  Access(bits,n,!store && i>=4 && i%2==0,store)
+}
+
+pub fn memory_op(code:usize)->Bool =
+  code==40 || code==41 || code>=44 && code<=55 || code>=58 && code<=62
+
+pub fn wide(mut r:Reader)->Result[u64,Bytes] = {
+  let mut v:u64=0
+  for i in 0..10 {
+    let b=u64(byte(mut r)?)
+    if i==9 && b!=0 && b!=127 { return Err("invalid i64 constant") }
+    v=v | ((b&127)<<(7*i))
+    if b<128 {
+      if i<9 && b>=64 { v=v | (18446744073709551615<<(7*i+7)) }
+      return Ok(v)
+    }
+  }
+  Err("overlong i64 constant")
+}
+
+pub fn copy_op(mut r:Reader)->Result[Bool,Bytes] = {
+  let k=integer(mut r,false)?
+  if k!=10 && k!=11 || byte(mut r)?!=0 || k==10 && byte(mut r)?!=0 {
+    return Err("invalid bulk memory operation")
+  }
+  Ok(k==10)
+}
+
+fn written(code:Reader,n:usize)->Result[Words,Bytes] = {
+  let mut scan=code
+  let mut depth=1
+  let changed=words(n+1)
+  for i in 0..2048 {
+    let k=widen(byte(mut scan)?)
+    if k>=2 && k<=4 {
+      if byte(mut scan)?!=64 { return Err("expected empty block type") }
+      depth=depth+1
+    } else if k==11 {
+      depth=depth-1
+      if depth==0 { return Ok(changed) }
+    } else if k==12 || k==13 || k>=32 && k<=34 {
+      let index=integer(mut scan,false)?
+      if k==33 || k==34 {
+        if index>=n { return Err("invalid local index") }
+        word_set(changed,index,1)
+      }
+    } else if k==63 {
+      let index=byte(mut scan)?
+    } else if k==65 {
+      let v=integer(mut scan,true)?
+    } else if k==66 {
+      let v=wide(mut scan)?
+    } else if memory_op(k) {
+      let align=integer(mut scan,false)?
+      let offset=integer(mut scan,false)?
+      if k>=54 { word_set(changed,n,1) }
+    } else if k==252 {
+      let copy=copy_op(mut scan)?
+      word_set(changed,n,1)
+    } else if !(k<=1 || k==5 || k==15 || k==26 || k==27 || k>=69 && k<=90 ||
+                k>=106 && k<=120 || k>=124 && k<=138 || k==167 || k==172 || k==173 || k>=192 && k<=196) {
+      return Err("unsupported opcode in loop")
+    }
+  }
+  Err("loop exceeds instruction limit")
+}
+
+pub type Loop = {changed:Words,head:Words,facts:Words,measure:usize}
+
+fn scope(m:Machine,n:usize)->WordMap = {
+  let out=word_map()
+  for i in 0..word_len(m.parts) {
+    map_put(out,join_bytes("Int",atom(m.t,word_get(m.parts,i))),1)
+  }
+  for i in 0..word_get(m.counts,0) { map_put(out,join_bytes("read",text_get(m.unknown,i)),1) }
+  for i in 0..n { map_put(out,join_bytes("Intlocal:",number_text(i)),1) }
+  for i in 0..word_len(m.outputs) { map_put(out,join_bytes("readmemory:",number_text(i)),1) }
+  out
+}
+
+fn resolve(m:Machine,in c:Code,x:usize,slots:Words,memo:WordMap)->Result[usize,Bytes] = {
+  let id=number_text(x)
+  if map_has(memo,id) { return Ok(map_get(memo,id)) }
+  let t=m.t
+  if !spend(t,1) { return Err("loop expression limit") }
+  let k=op(t,x)
+  let name=atom(t,x)
+  let mut result=x
+  if k=="Int" && starts_with(name,0,"local:") {
+    result=word_get(slots,parse_num(name[6..name.len]))
+  } else {
+    let args=words(0)
+    let mut changed=false
+    for i in 0..size(t,x) {
+      let a=arg_at(t,x,i)
+      let b=resolve(m,c,a,slots,memo)?
+      if a!=b { changed=true }
+      word_push(args,b)
+    }
+    if k=="read" && starts_with(name,0,"memory:") {
+      let r=word_get(m.outputs,parse_num(name[7..name.len]))
+      result=within(m,c,word_get(slots,word_len(slots)-1),r,word_get(args,0))?
+    } else if changed { result=make(t,k,name,args) }
+  }
+  map_put(memo,id,result)
+  Ok(result)
+}
+
+fn verify_facts(m:Machine,in c:Code,guard:usize,facts slots:Words)->Result[Unit,Bytes] = {
+  for i in 0..word_len(facts) {
+    require_claim(m,c,guard,resolve(m,c,word_get(facts,i),slots,word_map())?)?
+  }
+  Ok()
+}
+
+pub fn enter(m:Machine,in c:Code,guard:usize,slots widths:Words,code:Reader)->Result[Loop,Bytes] = {
+  let n=word_len(widths)
+  let changed=written(code,n)?
+  let pos=word_get(m.q.at,1)
+  if pos>=m.q.loops.len || pos>=64 { return Err("missing loop facts") }
+  word_set(m.q.at,1,pos+1)
+  let row=c.p.doc.items[m.q.loops.start+pos]
+  if part(c.p,row)=="null" { return Ok(Loop(changed,duplicate(slots),words(0),0)) }
+  let claims=array(c.p.doc,field(c.p.doc,row,"facts")?)?
+  if object(c.p.doc,row)?.len!=2 || claims.len>4096 { return Err("invalid loop facts") }
+  let names=scope(m,n)
+  let facts=words(0)
+  for i in 0..claims.len {
+    word_push(facts,decode(m.t,c,c.p.doc.items[claims.start+i],names,true)?)
+  }
+  let measure=decode(m.t,c,field(c.p.doc,row,"measure")?,names,false)?
+  verify_facts(m,c,guard,facts,slots)?
+  for i in 0..n {
+    if word_get(changed,i)==0 { continue }
+    let serial=word_get(m.counts,1)
+    word_set(m.counts,1,serial+1)
+    word_set(slots,i,fresh_part(m,join_bytes("machine_word_",number_text(serial)),word_get(widths,i),false))
+  }
+  if word_get(changed,n)!=0 { word_set(slots,n,forget(m)) }
+  let test=simplify(m.t,guard)
+  for i in 0..word_len(facts) {
+    let fact=resolve(m,c,word_get(facts,i),slots,word_map())?
+    word_push(m.learned,guard)
+    word_push(m.learned,test)
+    word_push(m.learned,simplify(m.t,fact))
+  }
+  Ok(Loop(changed,duplicate(slots),facts,measure))
+}
+
+pub fn again(m:Machine,in c:Code,loop:Loop,guard:usize,slots:Words)->Result[Unit,Bytes] = {
+  if loop.measure==0 { return Err("unexpected loop back edge") }
+  verify_facts(m,c,guard,loop.facts,slots)?
+  let a=resolve(m,c,loop.measure,loop.head,word_map())?
+  let b=resolve(m,c,loop.measure,slots,word_map())?
+  let t=m.t
+  require_claim(m,c,guard,two(t,"and",two(t,">=",b,number(t,0)),two(t,"<",b,a)))
+}

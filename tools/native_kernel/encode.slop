@@ -5,7 +5,7 @@ use std.option.{Option}
 use tools.native_kernel.arithmetic.{arithmetic,check_range,compare,digits,divide}
 use tools.native_kernel.bits.{BitCache,bit_cache,combine,operation,width}
 use tools.native_kernel.bigint.{BigPool,Fail,big_pool,num_cmp,num_parse_decimal,num_sign}
-use tools.native_kernel.byte_logic.{concat,count_byte,predicate,runtime_predicate,string_value}
+use tools.native_kernel.byte_logic.{byte_search,search_name,concat,count_byte,predicate,runtime_predicate,string_value}
 use tools.native_kernel.chunk_model.{chunk_model}
 use tools.native_kernel.chunks.{failure,reduce,window}
 use tools.native_kernel.supervision.{receipts,workers}
@@ -24,15 +24,15 @@ use tools.native_kernel.vector_model.{range_model,vector_model}
 use tools.native_kernel.word_types.{annotate}
 
 type Scope = {env:WordMap,old:WordMap,path:usize,machine:Bool}
-type Check = {
+pub type Check = {
   t:Terms,index:usize,live:usize,returns:Words,rank:usize,
   depth:usize,steps:usize,fallback:usize,defining:Bytes,bits:BitCache,
-  locals:WordMap,types:WordMap,choices:WordMap,looping:Bool,has_loop:Bool,jumps:Jumps,precondition:Bool
+  locals:WordMap,types:WordMap,choices:WordMap,looping:Bool,has_loop:Bool,jumps:Jumps,precondition:Bool,expanding:Bool,covered:WordMap,frames:usize
 }
 
-fn start_check(f:Function,checker:Bytes,dst:Buffer,kinds:Words,index:usize,defining:Bytes)->Check =
+pub fn start_check(f:Function,checker:Bytes,dst:Buffer,kinds:Words,index:usize,defining:Bytes)->Check =
   Check(terms(f,checker,dst,kinds),index,1,words(0),0,0,0,0,defining,bit_cache(),
-        word_map(),word_map(),word_map(),false,false,jumps(word_map()),false)
+        word_map(),word_map(),word_map(),false,false,jumps(word_map()),false,false,word_map(),0)
 
 // Fresh values allocate scalar leaves in the same order as the source
 // declaration. Inactive payloads still have their declared type and bounds.
@@ -116,7 +116,7 @@ fn guarded_value(in p:Program,mut c:Check,n:Syntax,s:Scope,test:usize,want:Bytes
   Ok(v)
 }
 
-fn clause(in p:Program,mut c:Check,n:Syntax,env old:WordMap,guard:usize)->Result[usize,Fail] = {
+pub fn clause(in p:Program,mut c:Check,n:Syntax,env old:WordMap,guard:usize)->Result[usize,Fail] = {
   if arity(n)!=1 { return Err(Fail) }
   let v=value(p,mut c,child(p,n,0),Scope(env,old,guard,false))?
   if !c.t.nodes[v].boolean { return Err(Fail) }
@@ -147,7 +147,7 @@ fn induction(in p:Program,mut c:Check,index site:usize,env:WordMap,path:usize)->
   Ok()
 }
 
-fn equation(in p:Program,f:Function)->Result[Syntax,Fail] = {
+pub fn equation(in p:Program,f:Function)->Result[Syntax,Fail] = {
   for i in 0..f.post.len {
     let term=child(p,p.tree[at(p,f.post,i)],0)
     if term.kind!="compare" || arity(term)!=3 || child(p,term,1).text!="==" { continue }
@@ -195,6 +195,17 @@ fn invoke(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool)->Res
 
 fn apply_call(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool,args:WordMap,path:usize)->Result[usize,Fail] = {
   let f=p.funcs[index]
+  if c.expanding && s.machine {
+    let changes=expanded(p,mut c,index,args)?
+    for i in 0..f.count {
+      let param=p.params[f.first+i]
+      if param.mode=="exclusive" {
+        let target=place(p,child(p,n,i+1))?
+        update(p,mut c.t,s.env,target,map_get(changes,param.name))?
+      }
+    }
+    return Ok(if f.result=="Unit" then 0 else map_get(changes,"out"))
+  }
   if path!=0 {
     for i in 0..f.pre.len {
       let cond=clause(p,mut c,p.tree[at(p,f.pre,i)],args,word_map(),0)?
@@ -407,6 +418,12 @@ fn call(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
     }
     return Ok(joined)
   }
+  if s.machine && search_name(name) {
+    let args=words(0)
+    for i in 1..arity(n) { word_push(args,value(p,mut c,child(p,n,i),s)?) }
+    let guard=active(mut c,s)
+    return byte_search(mut c.t,name,args,p.bits,guard,n.start)
+  }
   if name=="starts_with" || name=="contains" || name=="is_ascii" || name=="ascii_eq" {
     let args=words(0)
     for i in 1..arity(n) { word_push(args,value(p,mut c,child(p,n,i),s)?) }
@@ -495,7 +512,7 @@ fn construct(in p:Program,mut c:Check,n:Syntax,s:Scope,d:Layout)->Result[usize,F
   if d.kind!="result" && d.kind!="option" && d.kind!="tags" { return Err(Fail) }
   if d.kind=="result" && (!s.machine || (n.kind!="ok" && n.kind!="err") ||
      head.text!=(if n.kind=="ok" then "Ok" else "Err")) { return Err(Fail) }
-  let mut key=head.text
+  let mut key=if !s.machine && head.kind=="type_apply" && arity(head)>0 then child(p,head,0).text else head.text
   if s.machine && d.kind!="result" {
     let prefix=join_bytes(number_text(d.file),"_")
     if !starts_with(key,0,prefix) { return Err(Fail) }
@@ -739,7 +756,7 @@ fn evaluate(in p:Program,mut c:Check,n:Syntax,s:Scope,want:Bytes)->Result[usize,
       let ty=constructor(p,n,want)
       if ty!="" {
         let d=layout(p,ty)?
-        if want=="" && d.family!=d.ty { return Err(Fail) }
+        if want=="" && d.family!=d.ty && head.kind!="type_apply" { return Err(Fail) }
         return construct(p,mut c,n,s,d)
       }
     }
@@ -986,6 +1003,7 @@ fn body(in p:Program,mut c:Check,n:Syntax,s:Scope,returns:Bool)->Result[usize,Fa
     return Ok(0)
   }
   if (k=="loop" || k=="range_loop") && !returns {
+    if c.expanding { return Err(Fail) }
     iteration(p,mut c,n,s)?
     return Ok(0)
   }
@@ -1219,7 +1237,68 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words,choices:WordMa
   Ok()
 }
 
-pub type Encoded = {questions:Bytes,kinds:Words}
+// Follow a loop-free body only after its source certificate has passed.
+// Calls substitute actual values in a fresh frame. In particular no
+// postcondition may stand in for the result of a weaker contract.
+pub fn expanded(in p:Program,mut c:Check,index:usize,args:WordMap)->Result[WordMap,Fail] = {
+  let f=p.funcs[index]
+  if c.frames>=64 || c.steps>=4096 || map_has(c.covered,f.symbol) ||
+     word_get(p.recursive,index)!=0 || f.streams!=0 { return Err(Fail) }
+  let owner=c.t.owner
+  let caller=c.index
+  let live=c.live
+  let returns=c.returns
+  let fallback=c.fallback
+  let locals=c.locals
+  let types=c.types
+  c.t.owner=f
+  c.index=index
+  c.live=1
+  c.returns=words(0)
+  c.locals=word_map()
+  c.types=word_map()
+  c.frames=c.frames+1
+  c.expanding=true
+  let env=copy_env(args)
+  for i in 0..f.count {
+    let param=p.params[f.first+i]
+    if param.mode=="exclusive_slice" || param.mode=="borrowed" || param.ty=="Bytes" { return Err(Fail) }
+    if param.mode=="exclusive" { mutable_type(c,param.name,param.ty) }
+  }
+  let want=f.result!="Unit"
+  c.fallback=if want then arbitrary(p,mut c,f.result)? else 0
+  let mut result=body(p,mut c,p.tree[f.body],Scope(env,args,1,true),want)?
+  if result==0 && want {
+    if word_len(c.returns)==0 { return Err(Fail) }
+    result=c.fallback
+  }
+  let stride=f.writes+2
+  for i in 0..word_len(c.returns)/stride {
+    let taken=word_get(c.returns,i*stride)
+    if want { result=select_value(mut c.t,taken,word_get(c.returns,i*stride+1),result) }
+    let mut pos=i*stride+2
+    for j in 0..f.count {
+      let a=p.params[f.first+j]
+      if a.mode!="exclusive" { continue }
+      let v=select_value(mut c.t,taken,word_get(c.returns,pos),map_get(env,a.name))
+      map_put(env,a.name,v)
+      pos=pos+1
+    }
+  }
+  if want { map_put(env,"out",result) }
+  c.frames=c.frames-1
+  c.t.owner=owner
+  c.index=caller
+  c.live=live
+  c.returns=returns
+  c.fallback=fallback
+  c.locals=locals
+  c.types=types
+  if c.t.invalid || c.steps>4096 { return Err(Fail) }
+  Ok(env)
+}
+
+pub type Encoded = {questions:Bytes,kinds:Words,model:usize}
 
 pub fn encode_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Encoded,Fail] = {
   let mut p=read_unit(d,bp,target)?
@@ -1246,6 +1325,7 @@ fn encode_program(in p:Program,target:Bytes,covered choices:WordMap)->Result[Enc
   }
   if p.vectors { vector_model(p.funcs[0],dst,kinds,p.bits)? }
   if p.writable { range_model(p.funcs[0],dst,kinds,p.bits)? }
+  let model=word_len(kinds)
   for i in 0..word_len(p.rules) {
     check_rule(p,p.layouts[word_get(p.rules,i)],dst,kinds)?
   }
@@ -1259,7 +1339,7 @@ fn encode_program(in p:Program,target:Bytes,covered choices:WordMap)->Result[Enc
   }
   if word_len(kinds)==0 { return Err(Fail) }
   buf_append(dst,"]}")
-  Ok(Encoded(buf_take_bytes(dst),kinds))
+  Ok(Encoded(buf_take_bytes(dst),kinds,model))
 }
 
 pub fn verify_unit(encoded:Encoded,data:Bytes,budget_init:i64)->Result[usize,Bytes] = {
@@ -1270,12 +1350,12 @@ pub fn verify_unit(encoded:Encoded,data:Bytes,budget_init:i64)->Result[usize,Byt
   verify_questions(encoded,cert,info,mut bp,budget_init)
 }
 
-pub fn verify_program(in p:Program,covered:WordMap,data:Bytes,budget:i64)->Result[usize,Bytes] = {
+pub fn verify_program(in p:Program,covered:WordMap,data:Bytes,budget:i64,model:Words)->Result[usize,Bytes] = {
   let mut bp=big_pool()
   let cert=parse_json(data,mut bp)?
   let info=validate_certificate_doc(cert)?
   let choices=word_map()
-  if p.writable {
+  if p.writable || p.checker=="ranges" {
     for i in 0..info.questions.len {
       let row=cert.items[info.questions.start+i]
       let key=match obj_get(cert,row,"question") {
@@ -1290,6 +1370,7 @@ pub fn verify_program(in p:Program,covered:WordMap,data:Bytes,budget:i64)->Resul
   let encoded=match encode_program(p,"wasm32-wasi",covered,choices) {
     Ok(unit)=>unit, Err(e)=>{ return Err("cannot encode source questions") }
   }
+  word_set(model,0,encoded.model)
   verify_questions(encoded,cert,info,mut bp,budget)
 }
 

@@ -1,0 +1,308 @@
+// Bounds below are inclusive maxima, so the full unsigned 64-bit range
+// fits in a u64. A modulus of zero denotes 2^64 when narrowing.
+use tools.native_kernel.ast.{EvalVal,eval_node,parse_nodes}
+use tools.native_kernel.bigint.{Fail,Num,big_pool,num_is_neg}
+use tools.native_kernel.bits.{append_word,decimal,mask,row}
+use tools.native_kernel.wasm_cert.{parse_formula}
+use tools.native_kernel.wasm_terms.{Arena,arg_at,atom,choose,encode,flag,leaf,left,make,number,one,op,power,read,right,same,signed,size,spend,truth,two}
+
+pub type Value = {known:Bool,n:u64}
+fn unknown()->Value = Value(false,0)
+fn known(n:u64)->Value = Value(true,n)
+pub fn literal(t:Arena,x:usize)->Value = {
+  if op(t,x)!="int" { return unknown() }
+  let s=atom(t,x)
+  if s.len==0 || s.len>20 || s[0]==45 { return unknown() }
+  let mut n:u64=0
+  for i in 0..s.len {
+    let d=u64(s[i]-48)
+    if n>(mask(64)-d)/10 { return unknown() }
+    n=n*10+d
+  }
+  known(n)
+}
+
+fn closed(t:Arena,x:usize,seen:WordMap)->Bool = {
+  let id=number_text(x)
+  if map_has(seen,id) { return true }
+  let k=op(t,x)
+  if k=="Int" || k=="Bool" || k=="read" || k=="forall" || k=="index" || x==0 { return false }
+  map_put(seen,id,1)
+  for i in 0..size(t,x) { if !closed(t,arg_at(t,x,i),seen) { return false } }
+  true
+}
+
+fn evaluate(t:Arena,x:usize)->Result[Value,Fail] = {
+  if !closed(t,x,word_map()) { return Ok(unknown()) }
+  let mut bp=big_pool()
+  let doc=parse_formula(buf_take_bytes(encode(t,x)?.data),mut bp)?
+  let nodes=parse_nodes(doc,bp,doc.root)?
+  let mut vals=Vec[EvalVal]()
+  for i in 0..nodes.nodes.len { vals.push(eval_node(nodes,vals,i,mut bp)?) }
+  match vals[vals.len-1] {
+    EInt(n)=>{
+      if num_is_neg(bp,n) { return Ok(unknown()) }
+      match n {
+        Small(v)=>Ok(known(u64(v))), Oversized=>Ok(unknown()),
+        Big(i)=>{
+          let ref=bp.refs[i]
+          if ref.len>2 { return Ok(unknown()) }
+          let top=if ref.len==2 then u64(bp.limbs[ref.start+1])<<32 else 0
+          Ok(known(top | u64(bp.limbs[ref.start])))
+        }
+      }
+    },
+    EBool(b)=>Ok(unknown()), EUndef=>Ok(unknown())
+  }
+}
+
+pub fn constant(t:Arena,x:usize)->Value = {
+  if op(t,x)=="int" { return literal(t,x) }
+  let mut v=unknown()
+  scratch { v=match evaluate(t,x) { Ok(n)=>n,Err(e)=>unknown() } }
+  v
+}
+
+pub fn integer(t:Arena,n:u64)->usize = leaf(t,"int",decimal(n))
+pub fn wrapped(t:Arena,x bits:usize)->usize = two(t,"mod",x,power(t,bits))
+pub fn unwrapped(t:Arena,x bits:usize)->usize = {
+  if op(t,x)=="mod" && op(t,right(t,x))=="int" &&
+     atom(t,right(t,x))==(if bits==64 then "18446744073709551616" else decimal(u64(1)<<bits)) {
+    return left(t,x)
+  }
+  0
+}
+
+pub fn recentred(t:Arena,x:usize,memo:WordMap)->usize = {
+  let id=number_text(x)
+  if map_has(memo,id) { return map_get(memo,id) }
+  let k=op(t,x)
+  let n=literal(t,x)
+  let mut result=x
+  if n.known && n.n>=2147483648 && n.n<4294967296 {
+    result=leaf(t,"int",join_bytes("-",decimal(4294967296-n.n)))
+  } else if k=="+" || k=="-" {
+    result=two(t,k,recentred(t,left(t,x),memo),recentred(t,right(t,x),memo))
+  } else if k=="if" {
+    result=choose(t,left(t,x),recentred(t,right(t,x),memo),recentred(t,arg_at(t,x,2),memo))
+  }
+  map_put(memo,id,result)
+  result
+}
+
+pub fn zero_bits(n:u64)->usize = {
+  for i in 0..64 { if ((n>>i)&1)!=0 { return i } }
+  64
+}
+
+pub fn low_zeros(t:Arena,x:usize,memo:WordMap)->usize = {
+  let id=number_text(x)
+  if map_has(memo,id) { return map_get(memo,id) }
+  let k=op(t,x)
+  let n=literal(t,x)
+  let mut z=0
+  if n.known { z=zero_bits(n.n) }
+  else if k=="int" {
+    // Only the low word matters, even for a negative coefficient or 2^64.
+    let digits=atom(t,x)
+    let mut low:u64=0
+    for i in (if digits[0]==45 then 1 else 0)..digits.len { low=low *% 10 +% u64(digits[i]-48) }
+    z=zero_bits(low)
+  } else if k=="*" || k=="+" || k=="-" || k=="if" || k=="mod" && op(t,right(t,x))=="int" {
+    let a=low_zeros(t,arg_at(t,x,if k=="if" then 2 else 0),memo)
+    let b=low_zeros(t,right(t,x),memo)
+    z=if k=="*" then a+b else if a<b then a else b
+    if z>64 { z=64 }
+  }
+  map_put(memo,id,z)
+  z
+}
+
+pub type Reduced = {term:usize,top:Value}
+type Pass = {slots:WordMap,ids:Words,flags:Words,tops:Words,signs:Bool}
+fn plain(x:usize)->Reduced = Reduced(x,unknown())
+fn fixed(t:Arena,n:u64)->Reduced = Reduced(integer(t,n),known(n))
+fn small(t:Arena,x:usize)->Value = {
+  let id=number_text(x)
+  if !map_has(t.widths,id) { return unknown() }
+  known(mask(map_get(t.widths,id)))
+}
+fn multiple(a b:u64)->Bool =
+  if b==0 then a==0 else if a==0 then (b & (b-1))==0 else a%b==0
+
+fn factor(t:Arena,x:Reduced,m:Value,p:Pass)->Reduced = {
+  let id=number_text(x.term)
+  if p.signs && m.known && map_has(t.signs,id) {
+    let bits=map_get(t.signs,id)
+    if multiple(mask(bits)+%1,m.n) { return plain(signed(t,x.term,bits)) }
+  }
+  x
+}
+
+fn arithmetic(t:Arena,k:Bytes,x y:Reduced,m:Value,p:Pass)->Reduced = {
+  let a=literal(t,x.term)
+  let b=literal(t,y.term)
+  if k=="*" {
+    if a.known && a.n==0 || b.known && b.n==0 { return fixed(t,0) }
+    if a.known && a.n==1 { return y }
+    if b.known && b.n==1 { return x }
+    let l=factor(t,x,m,p)
+    let r=factor(t,y,m,p)
+    let mut top=unknown()
+    if l.top.known && r.top.known && (r.top.n==0 || l.top.n<=mask(64)/r.top.n) { top=known(l.top.n*r.top.n) }
+    return Reduced(two(t,k,l.term,r.term),top)
+  }
+  if k=="-" && same(t,x.term,y.term) { return fixed(t,0) }
+  if b.known && b.n==0 { return x }
+  if k=="+" && a.known && a.n==0 { return y }
+  let mut top=unknown()
+  if k=="+" && x.top.known && y.top.known && x.top.n<=mask(64)-y.top.n { top=known(x.top.n+y.top.n) }
+  if k=="-" && a.known && y.top.known && a.n>=y.top.n { top=a }
+  Reduced(two(t,k,x.term,y.term),top)
+}
+
+fn residue(t:Arena,x:usize,m:Value,p:Pass)->Reduced = {
+  let v=visit(t,x,m,p)
+  if v.top.known && (m.n==0 || v.top.n<m.n) { return v }
+  let divisor=if m.n==0 then power(t,64) else integer(t,m.n)
+  Reduced(two(t,"mod",v.term,divisor),known(m.n-%1))
+}
+
+fn division(t:Arena,x:Reduced,k:u64,m:Value,p:Pass)->Reduced = {
+  if x.top.known && x.top.n<k { return fixed(t,0) }
+  let a=left(t,x.term)
+  let b=right(t,x.term)
+  if op(t,x.term)=="mod" && op(t,a)=="*" {
+    let limit=literal(t,b)
+    let full=atom(t,b)=="18446744073709551616"
+    if (limit.known && limit.n!=0 || full) && multiple(limit.n,k) {
+      for j in 0..2 {
+        let n=literal(t,arg_at(t,a,j))
+        if n.known && n.n==k {
+          let width=if full then (mask(64)/k)+%1 else limit.n/k
+          return residue(t,arg_at(t,a,1-j),known(width),p)
+        }
+      }
+    }
+  }
+  if op(t,x.term)=="+" && op(t,b)=="*" {
+    let scale=literal(t,right(t,b))
+    let low=small(t,a)
+    if scale.known && low.known {
+      if low.n<k && scale.n==k { return Reduced(left(t,b),small(t,left(t,b))) }
+      if m.known && scale.n%k==0 && multiple(scale.n/k,m.n) {
+        return Reduced(two(t,"div",a,integer(t,k)),known(low.n/k))
+      }
+    }
+  }
+  Reduced(two(t,"div",x.term,integer(t,k)),if x.top.known then known(x.top.n/k) else unknown())
+}
+
+fn rewrite(t:Arena,x:usize,m:Value,p:Pass)->Reduced = {
+  let k=op(t,x)
+  if k=="int" {
+    let n=literal(t,x)
+    if n.known { return fixed(t,if m.known && m.n!=0 then n.n%m.n else n.n) }
+    let s=atom(t,x)
+    if m.known && s=="18446744073709551616" {
+      return fixed(t,if m.n==0 then 0 else (mask(64)%m.n+1)%m.n)
+    }
+    if m.known && s[0]==45 {
+      let mag=literal(t,leaf(t,"int",s[1..s.len]))
+      if mag.known && multiple(mag.n,m.n) || s=="-18446744073709551616" && multiple(0,m.n) { return fixed(t,0) }
+    }
+    return plain(x)
+  }
+  if k=="forall" || k=="select" || k=="prefix" || size(t,x)==0 { return Reduced(x,small(t,x)) }
+  let a=left(t,x)
+  let b=right(t,x)
+  if k=="read" { return Reduced(read(t,atom(t,x),visit(t,a,unknown(),p).term),known(255)) }
+  if k=="mod" {
+    let v=constant(t,b)
+    if v.known && v.n>0 || atom(t,b)=="18446744073709551616" {
+      if m.known && multiple(v.n,m.n) { return visit(t,a,m,p) }
+      return residue(t,a,known(v.n),p)
+    }
+  }
+  if k=="if" {
+    let test=visit(t,a,unknown(),p).term
+    let yes=visit(t,b,m,p).term
+    let no=visit(t,arg_at(t,x,2),m,p).term
+    return plain(if same(t,yes,no) then yes else choose(t,test,yes,no))
+  }
+  if k=="+" || k=="-" || k=="*" {
+    let mod=if k=="-" && op(t,b)=="*" && op(t,left(t,b))=="quot" then unknown() else m
+    return arithmetic(t,k,visit(t,a,mod,p),visit(t,b,mod,p),mod,p)
+  }
+  if k=="div" {
+    let v=literal(t,b)
+    if v.known && v.n>0 { return division(t,visit(t,a,unknown(),p),v.n,m,p) }
+  }
+  let args=words(0)
+  for i in 0..size(t,x) { word_push(args,visit(t,arg_at(t,x,i),unknown(),p).term) }
+  plain(make(t,k,atom(t,x),args))
+}
+
+fn visit(t:Arena,x:usize,m:Value,p:Pass)->Reduced = {
+  let id=if m.known then join_bytes(join_bytes(number_text(x),":"),decimal(m.n)) else number_text(x)
+  if map_has(p.slots,id) {
+    let i=map_get(p.slots,id)
+    return Reduced(word_get(p.ids,i),Value(word_get(p.flags,i)!=0,row(p.tops,i)))
+  }
+  if map_len(p.slots)>=4096 || !spend(t,1) { return plain(x) }
+  let v=rewrite(t,x,m,p)
+  map_put(p.slots,id,word_len(p.ids))
+  word_push(p.ids,v.term)
+  word_push(p.flags,if v.top.known then 1 else 0)
+  append_word(p.tops,v.top.n)
+  v
+}
+
+pub fn reduce(t:Arena,x:usize,signs:Bool)->Reduced =
+  visit(t,x,unknown(),Pass(word_map(),words(0),words(0),words(0),signs))
+pub fn simplify(t:Arena,x:usize)->usize = reduce(t,x,true).term
+
+fn bit(t:Arena,x:usize,memo:WordMap)->usize = {
+  let n=literal(t,x)
+  if n.known { return if n.n<=1 then truth(t,n.n==1) else 0 }
+  let id=number_text(x)
+  if map_has(memo,id) { return map_get(memo,id) }
+  if map_len(memo)>=128 { return 0 }
+  map_put(memo,id,0)
+  let k=op(t,x)
+  let a=left(t,x)
+  let b=right(t,x)
+  let mut result=0
+  if k=="mod" && op(t,b)=="int" && (literal(t,b).n>1 || atom(t,b)=="18446744073709551616") {
+    result=bit(t,a,memo)
+  } else if k=="if" {
+    let yes=bit(t,b,memo)
+    let no=bit(t,arg_at(t,x,2),memo)
+    if yes==0 || no==0 { return 0 }
+    let neg=one(t,"not",a)
+    if op(t,yes)=="bool" {
+      let on=atom(t,yes)=="true"
+      if op(t,no)=="bool" { result=if same(t,yes,no) then yes else if on then a else neg }
+      else { result=if on then two(t,"or",a,no) else two(t,"and",neg,no) }
+    } else if op(t,no)=="bool" {
+      result=if atom(t,no)=="true" then two(t,"or",neg,yes) else two(t,"and",a,yes)
+    } else { result=two(t,"or",two(t,"and",a,yes),two(t,"and",neg,no)) }
+  }
+  map_put(memo,id,result)
+  result
+}
+pub fn predicate(t:Arena,x:usize)->usize = if op(t,x)=="int" then 0 else bit(t,x,word_map())
+
+pub fn flags(t:Arena,index x y:usize)->usize = {
+  let a=predicate(t,x)
+  let b=predicate(t,y)
+  if a!=0 && b!=0 {
+    return flag(t,two(t,if index==7 then "and" else if index==8 then "or" else "!=",a,b))
+  }
+  if a==0 && b==0 { return 0 }
+  let word=if a==0 then x else y
+  let low=two(t,"mod",word,number(t,2))
+  let yes=if index==7 then low else if index==8 then two(t,"+",two(t,"-",word,low),number(t,1))
+          else two(t,"-",two(t,"+",word,number(t,1)),two(t,"*",number(t,2),low))
+  choose(t,if a==0 then b else a,yes,if index==7 then number(t,0) else word)
+}

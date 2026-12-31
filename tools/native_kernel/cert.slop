@@ -24,7 +24,7 @@ pub fn parse_checker(name:Bytes)->Option[Checker] =
   else if name=="linked" then Some(CLinked)
   else None
 
-fn check_parsed(checker:Checker,in nodes:NodeList,in doc:JsonDoc,ev_id:usize,witness:Bool,mut bp:BigPool,mut budget:i64)->Result[Unit,Fail] =
+pub fn check_parsed(checker:Checker,in nodes:NodeList,in doc:JsonDoc,ev_id:usize,witness:Bool,mut bp:BigPool,mut budget:i64)->Result[Unit,Fail] =
   match checker {
     CRanges => check_ranges(nodes,doc,ev_id,mut bp,mut budget,witness),
     CScalar => {

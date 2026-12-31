@@ -1,0 +1,247 @@
+// Facts tied to the identity of a word live for one trace only. A table
+// from a narrower path is useful only while its tests still hold.
+use tools.native_kernel.bits.{append_word,mask,row}
+use tools.native_kernel.wasm_alu.{binary,shift}
+use tools.native_kernel.wasm_cert.{Code}
+use tools.native_kernel.wasm_state.{Machine,amount,includes}
+use tools.native_kernel.wasm_terms.{Arena,choose,flag,leaf,make,number,one,op,power,same,signed,spend,truth,two}
+use tools.native_kernel.wasm_words.{constant,integer,predicate,wrapped,zero_bits}
+
+pub type Stack = {items:Words,extended:WordMap,joined:WordMap,pairs:Words,prior:Words,tables:WordMap,data:Words}
+
+pub fn stack()->Stack = Stack(words(0),word_map(),word_map(),words(0),words(7),word_map(),words(0))
+pub fn width(s:Stack)->usize = if word_len(s.items)==0 then 0 else word_get(s.items,word_len(s.items)-2)
+pub fn push(s:Stack,bits v:usize)->Unit = {
+  word_push(s.items,bits)
+  word_push(s.items,v)
+}
+pub fn pop(s:Stack,bits:usize)->Result[usize,Bytes] = {
+  if width(s)==0 || bits!=0 && width(s)!=bits { return Err("wrong operand width or empty stack") }
+  let v=word_pop(s.items)
+  let w=word_pop(s.items)
+  Ok(v)
+}
+
+pub fn extend(t:Arena,s:Stack,bits v:usize)->usize = {
+  let x=wrapped(t,v,bits)
+  push(s,bits,x)
+  map_put(s.extended,number_text(x),v)
+  x
+}
+
+pub fn as_signed(t:Arena,s:Stack,x bits:usize)->usize = {
+  let id=number_text(x)
+  if map_has(s.extended,id) then map_get(s.extended,id) else signed(t,x,bits)
+}
+
+type Table = {test:usize,amount:usize,start:usize,count:usize}
+fn record(s:Stack,x:usize,table:Table)->Unit = {
+  map_put(s.tables,number_text(x),word_len(s.data))
+  word_push(s.data,table.test)
+  word_push(s.data,table.amount)
+  word_push(s.data,table.start)
+  word_push(s.data,table.count)
+}
+fn get(s:Stack,x:usize)->Table = {
+  let i=map_get(s.tables,number_text(x))
+  Table(word_get(s.data,i),word_get(s.data,i+1),word_get(s.data,i+2),word_get(s.data,i+3))
+}
+pub fn byte_table(t:Arena,s:Stack,x:usize)->Unit = {
+  let start=word_len(s.data)/2
+  for i in 0..256 { append_word(s.data,u64(i)) }
+  record(s,x,Table(truth(t,true),x,start,256))
+}
+
+fn table(m:Machine,in c:Code,s:Stack,index x y bits live:usize)->Result[Table,Bytes] = {
+  let t=m.t
+  let start=word_len(s.data)/2
+  if index>=10 && constant(t,x).known && !constant(t,y).known {
+    let a=amount(m,c,y,bits,live)?
+    for i in 0..bits {
+      let v=constant(t,wrapped(t,shift(t,index,x,i,bits),bits))
+      if !v.known { return Err("invalid shift table") }
+      append_word(s.data,v.n)
+    }
+    return Ok(Table(live,a,start,bits))
+  }
+  if index<=1 || index>=7 && index<=9 {
+    for i in 0..2 {
+      let word=if i==0 then x else y
+      if !map_has(s.tables,number_text(word)) { continue }
+      let k=constant(t,if i==0 then y else x)
+      let prev=get(s,word)
+      if !k.known || !includes(m,live,prev.test) { continue }
+      for j in 0..prev.count {
+        let n=row(s.data,prev.start+j)
+        let a=if i==0 then n else k.n
+        let b=if i==0 then k.n else n
+        let v=if index==0 then a+%b else if index==1 then a-%b else if index==7 then a&b else if index==8 then a|b else a^b
+        append_word(s.data,v&mask(bits))
+      }
+      return Ok(Table(prev.test,prev.amount,start,prev.count))
+    }
+  }
+  Ok(Table(0,0,0,0))
+}
+
+fn tabulate(t:Arena,s:Stack,found:Table)->usize = {
+  let mut count=0
+  let mut usual:u64=0
+  for i in 0..found.count {
+    let value=row(s.data,found.start+i)
+    let mut n=0
+    for j in 0..found.count { if row(s.data,found.start+j)==value { n=n+1 } }
+    if n>count {
+      count=n
+      usual=value
+    }
+  }
+  let mut x=integer(t,usual)
+  for i in 0..found.count {
+    let j=found.count-i-1
+    let v=row(s.data,found.start+j)
+    if v!=usual { x=choose(t,two(t,"=",found.amount,number(t,j)),integer(t,v),x) }
+  }
+  x
+}
+
+pub fn equal(m:Machine,s:Stack,x y live:usize)->usize = {
+  let t=m.t
+  for i in 0..2 {
+    let a=if i==0 then x else y
+    if !map_has(s.tables,number_text(a)) { continue }
+    let n=constant(t,if i==0 then y else x)
+    let tab=get(s,a)
+    if !n.known || !includes(m,live,tab.test) { continue }
+    let choices=words(0)
+    for j in 0..tab.count {
+      if row(s.data,tab.start+j)==n.n { word_push(choices,two(t,"=",tab.amount,number(t,j))) }
+      if word_len(choices)>4 { break }
+    }
+    if word_len(choices)==0 { return truth(t,false) }
+    if word_len(choices)<=4 { return make(t,"or","",choices) }
+  }
+  if op(t,y)=="int" && op(t,x)!="int" then two(t,"=",y,x) else two(t,"=",x,y)
+}
+
+fn test(m:Machine,s:Stack,x live:usize,memo:WordMap)->usize = {
+  let t=m.t
+  let id=number_text(x)
+  if map_has(memo,id) { return map_get(memo,id) }
+  if !spend(t,1) { return 0 }
+  if x==word_get(s.prior,5) { return one(t,"not",word_get(s.prior,6)) }
+  let mut v=predicate(t,x)
+  if v==0 {
+    if map_has(s.joined,id) {
+      let i=map_get(s.joined,id)
+      let a=test(m,s,word_get(s.pairs,i),live,memo)
+      let b=test(m,s,word_get(s.pairs,i+1),live,memo)
+      v=two(t,"or",a,b)
+    } else { v=one(t,"not",equal(m,s,x,number(t,0),live)) }
+  }
+  map_put(memo,id,v)
+  v
+}
+pub fn nonzero(m:Machine,s:Stack,x live:usize)->usize = test(m,s,x,live,word_map())
+
+fn less(t:Arena,s:Stack,x y:usize)->usize = {
+  let word=word_get(s.prior,0)
+  for i in 0..2 {
+    if (if i==0 then x else y)!=word { continue }
+    let n=constant(t,if i==0 then y else x)
+    let limit=n.n+%u64(i)
+    if !n.known || limit==0 && i==0 || (limit & (limit-%1))!=0 { continue }
+    let k=map_get(s.joined,number_text(word))
+    let hi=power(t,zero_bits(limit))
+    let fits=two(t,"and",two(t,"<",word_get(s.pairs,k),hi),two(t,"<",word_get(s.pairs,k+1),hi))
+    return if i==0 then fits else one(t,"not",fits)
+  }
+  two(t,"<",x,y)
+}
+
+pub fn compare(m:Machine,s:Stack,code live:usize)->Result[Unit,Bytes] = {
+  let t=m.t
+  let bits=if code<80 then 32 else 64
+  let b=pop(s,bits)?
+  if code==69 || code==80 {
+    let known=map_has(s.joined,number_text(b)) || predicate(t,b)!=0
+    push(s,32,flag(t,if known then one(t,"not",nonzero(m,s,b,live)) else equal(m,s,b,number(t,0),live)))
+    return Ok()
+  }
+  let a=pop(s,bits)?
+  let rel=if bits==32 then code-70 else code-81
+  let sign=rel>=2 && rel%2==0
+  let x=if sign then as_signed(t,s,a,bits) else a
+  let y=if sign then as_signed(t,s,b,bits) else b
+  let mut v=0
+  if rel<2 {
+    v=equal(m,s,x,y,live)
+    if rel==1 { v=one(t,"not",v) }
+  } else if !sign && word_get(s.prior,0)!=0 {
+    v=if rel==5 || rel==7 then less(t,s,y,x) else less(t,s,x,y)
+    if rel>=7 { v=one(t,"not",v) }
+  } else { v=two(t,if rel<4 then "<" else if rel<6 then ">" else if rel<8 then "<=" else ">=",x,y) }
+  push(s,32,flag(t,v))
+  Ok()
+}
+
+fn masked_or(t:Arena,s:Stack,x y bits word:usize)->Unit = {
+  let prev=word_get(s.prior,0)
+  for i in 0..2 {
+    let a=if i==0 then x else y
+    let n=constant(t,if i==0 then y else x)
+    if !n.known || n.n==0 { continue }
+    let lo=n.n & (0 -% n.n)
+    let hi=n.n+%lo
+    if (hi & (hi-%1))!=0 || a!=prev && !same(t,a,wrapped(t,prev,bits)) { continue }
+    let k=map_get(s.joined,number_text(prev))
+    let tests=words(0)
+    for j in 0..2 {
+      let v=word_get(s.pairs,k+j)
+      let part=if a==prev then v else wrapped(t,v,bits)
+      word_push(tests,two(t,"<",wrapped(t,part,zero_bits(hi)),integer(t,lo)))
+    }
+    word_set(s.prior,5,word)
+    word_set(s.prior,6,make(t,"and","",tests))
+    break
+  }
+}
+
+pub fn calculate(m:Machine,in c:Code,s:Stack,index x y bits live:usize)->Result[Unit,Bytes] = {
+  let t=m.t
+  let p=s.prior
+  if index==11 && x==word_get(p,1) {
+    let n=constant(t,y)
+    let narrow=word_get(p,2)
+    if n.known && n.n%u64(bits)>=u64(narrow-1) {
+      let half=power(t,narrow-1)
+      let a=two(t,">=",wrapped(t,word_get(p,3),narrow),half)
+      let b=two(t,">=",wrapped(t,word_get(p,4),narrow),half)
+      push(s,bits,wrapped(t,choose(t,two(t,"!=",a,b),leaf(t,"int","-1"),number(t,0)),bits))
+      return Ok()
+    }
+  }
+  let found=table(m,c,s,index,x,y,bits,live)?
+  if found.count>0 && found.count<=64 {
+    let word=tabulate(t,s,found)
+    push(s,bits,word)
+    record(s,word,found)
+    return Ok()
+  }
+  let word=wrapped(t,binary(m,c,index,x,y,bits,live)?,bits)
+  push(s,bits,word)
+  if found.count>0 { record(s,word,found) }
+  if index==7 && word_get(p,0)!=0 { masked_or(t,s,x,y,bits,word) }
+  else if index==8 {
+    word_set(p,0,word)
+    map_put(s.joined,number_text(word),word_len(s.pairs))
+    word_push(s.pairs,x)
+    word_push(s.pairs,y)
+  } else if index==9 {
+    word_set(p,1,word)
+    word_set(p,2,bits)
+    word_set(p,3,x)
+    word_set(p,4,y)
+  }
+  Ok()
+}

@@ -1,0 +1,89 @@
+// Turn all(lo,hi,|i| ...) into a range over addresses when one of its
+// reads is at base+i. The offset cannot depend on another bound index.
+use tools.native_kernel.wasm_terms.{Arena,arg_at,atom,left,make,number,one,op,read,right,same,size,spend,two}
+
+fn contains(t:Arena,x index:usize,seen:WordMap)->Bool = {
+  if op(t,x)=="index" { return x==index }
+  let id=number_text(x)
+  if map_has(seen,id) { return false }
+  if !spend(t,1) { return true }
+  map_put(seen,id,1)
+  for j in 0..size(t,x) { if contains(t,arg_at(t,x,j),index,seen) { return true } }
+  false
+}
+
+fn start(t:Arena,x index:usize)->usize = {
+  if x==index { return number(t,0) }
+  let k=op(t,x)
+  if k!="+" && k!="-" { return 0 }
+  let a=left(t,x)
+  let b=right(t,x)
+  let l=contains(t,a,index,word_map())
+  let r=contains(t,b,index,word_map())
+  if l==r || r && k!="+" { return 0 }
+  let rest=start(t,if l then a else b,index)
+  if rest==0 { return 0 }
+  if op(t,rest)=="int" && atom(t,rest)=="0" {
+    return if r then a else if k=="+" then b else one(t,"neg",b)
+  }
+  if l then two(t,k,rest,b) else two(t,"+",a,rest)
+}
+
+fn inner_indices(t:Arena,x:usize,indices seen:WordMap)->Unit = {
+  let id=number_text(x)
+  if map_has(seen,id) || !spend(t,1) { return () }
+  map_put(seen,id,1)
+  if (op(t,x)=="forall" || op(t,x)=="lambda") { map_put(indices,number_text(left(t,x)),left(t,x)) }
+  for i in 0..size(t,x) { inner_indices(t,arg_at(t,x,i),indices,seen) }
+}
+
+fn fixed(t:Arena,x:usize,inner:WordMap)->Bool = {
+  for i in 0..map_len(inner) {
+    if contains(t,x,map_get(inner,map_key(inner,i)),word_map()) { return false }
+  }
+  true
+}
+
+fn base(t:Arena,x index:usize,seen inner:WordMap)->usize = {
+  let id=number_text(x)
+  if map_has(seen,id) || !spend(t,1) { return 0 }
+  map_put(seen,id,1)
+  if op(t,x)=="read" {
+    let v=start(t,left(t,x),index)
+    if v!=0 && fixed(t,v,inner) { return v }
+  }
+  for i in 0..size(t,x) {
+    let v=base(t,arg_at(t,x,i),index,seen,inner)
+    if v!=0 { return v }
+  }
+  0
+}
+
+fn change(t:Arena,x index offset:usize,memo:WordMap)->usize = {
+  let id=number_text(x)
+  if map_has(memo,id) { return map_get(memo,id) }
+  if x==index { return two(t,"-",index,offset) }
+  if size(t,x)==0 || !spend(t,1) { return x }
+  if op(t,x)=="read" {
+    let found=start(t,left(t,x),index)
+    if found!=0 {
+      let a=if same(t,found,offset) then index else two(t,"+",two(t,"-",index,offset),found)
+      let result=read(t,atom(t,x),a)
+      map_put(memo,id,result)
+      return result
+    }
+  }
+  let args=words(0)
+  for i in 0..size(t,x) { word_push(args,change(t,arg_at(t,x,i),index,offset,memo)) }
+  let result=make(t,op(t,x),atom(t,x),args)
+  map_put(memo,id,result)
+  result
+}
+
+pub fn range_claim(t:Arena,index claim:usize)->usize = {
+  let inner=word_map()
+  inner_indices(t,claim,inner,word_map())
+  let offset=base(t,claim,index,word_map(),inner)
+  let body=if offset==0 then claim else change(t,claim,index,offset,word_map())
+  two(t,"forall",index,body)
+}

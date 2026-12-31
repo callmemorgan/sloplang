@@ -23,7 +23,7 @@ pub fn width(ty:Bytes,bits:usize)->usize = {
 }
 
 fn power(i:usize)->u64 = u64(1)<<i
-fn mask(w:usize)->u64 = if w==64 then 18446744073709551615 else power(w)-1
+pub fn mask(w:usize)->u64 = if w==64 then 18446744073709551615 else power(w)-1
 
 pub fn decimal(n:u64)->Bytes = {
   if n<=u64(usize_max()) { return number_text(usize(n)) }
@@ -181,12 +181,12 @@ fn expand(mut t:Terms,cache:BitCache,op ty:Bytes,bits left right:usize)->usize =
 // Save u64 rows as two halves so a 32-bit verifier sees the same masks.
 type Table = {names:Words,rows:Words}
 
-fn append_word(rows:Words,n:u64)->Unit = {
+pub fn append_word(rows:Words,n:u64)->Unit = {
   word_push(rows,usize(n & 4294967295))
   word_push(rows,usize(n>>32))
 }
 
-fn row(rows:Words,i:usize)->u64 =
+pub fn row(rows:Words,i:usize)->u64 =
   u64(word_get(rows,2*i)) | (u64(word_get(rows,2*i+1))<<32)
 
 fn table(in t:Terms,cache:BitCache,ty:Bytes,v w:usize)->Table = {

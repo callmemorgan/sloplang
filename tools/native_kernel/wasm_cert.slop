@@ -1,0 +1,277 @@
+// Code certificates carry answers only. Reconstruct the ordered facts and
+// goal of each step, then replay it using the ordinary native kernels.
+use tools.native_kernel.ast.{NPair,Node,SymName,j_arr,j_str,j_usize,max_nodes,parse_nodes,well_formed}
+use tools.native_kernel.bigint.{BigPool,Fail,big_pool}
+use tools.native_kernel.bundle_packages.{valid_digest}
+use tools.native_kernel.canonical.{Packed,array,field,has,object,packed_with,part,value}
+use tools.native_kernel.cert.{Checker,check_parsed,default_question_work}
+use tools.native_kernel.json.{JSpan,JsonDoc,parse_json}
+use tools.native_kernel.problem.{use_budget}
+use tools.native_kernel.wasm_binary.{Wasm}
+use tools.native_kernel.wasm_terms.{Arena,bad,boolean,conjuncts,encode,key,leaf,left,make,names,one,op,right,size,spend,substitute}
+
+pub type Code = {p:Packed,bp:BigPool,rows:JSpan,changed:Bool}
+pub type Cursor = {proofs:JSpan,loops:JSpan,at:Words,fuel:Words}
+
+type Step = {rule:Checker,facts:JSpan,free:JSpan,claim:usize,answer:usize}
+
+fn read_step(in doc:JsonDoc,id:usize,last:Bool)->Result[Step,Bytes] = {
+  let rule=value(doc,id,"checker")?
+  if rule!="linked" && rule!="ranges" { return Err("unknown instruction checker") }
+  let facts=array(doc,field(doc,id,"use")?)?
+  let answer=field(doc,id,"refutation")?
+  let freeing=has(doc,id,"free")
+  let free=if freeing then array(doc,field(doc,id,"free")?)? else JSpan(0,0)
+  if freeing && free.len==0 || object(doc,id)?.len!=(if last then 3 else 4)+(if freeing then 1 else 0) {
+    return Err("invalid proof step")
+  }
+  let claim=if last then 0 else field(doc,id,"claim")?
+  Ok(Step(if rule=="ranges" then CRanges else CLinked,facts,free,claim,answer))
+}
+
+// A changed digest permits fallback only for an otherwise recognizable
+// certificate. A malformed row must not be mistaken for old evidence.
+fn outline(in p:Packed,in bp:BigPool,id:usize,loops proofs:JSpan)->Result[Unit,Bytes] = {
+  if has(p.doc,id,"caller") { let witness=object(p.doc,field(p.doc,id,"caller")?)? }
+  for i in 0..loops.len {
+    let loop=p.doc.items[loops.start+i]
+    if part(p,loop)=="null" { continue }
+    let facts=array(p.doc,field(p.doc,loop,"facts")?)?
+    let measure=array(p.doc,field(p.doc,loop,"measure")?)?
+    if object(p.doc,loop)?.len!=2 || facts.len>4096 || measure.len==0 || measure.len>max_nodes() {
+      return Err("invalid loop shape")
+    }
+    for j in 0..facts.len { let nodes=array(p.doc,p.doc.items[facts.start+j])? }
+  }
+  for i in 0..proofs.len {
+    let proof=p.doc.items[proofs.start+i]
+    if part(p,proof)=="0" { continue }
+    let steps=array(p.doc,proof)?
+    if steps.len==0 || steps.len>8192 { return Err("invalid proof length") }
+    for j in 0..steps.len {
+      let step=read_step(p.doc,p.doc.items[steps.start+j],j+1==steps.len)?
+      if j+1<steps.len { let nodes=array(p.doc,step.claim)? }
+      if step.rule==CRanges { let answer=object(p.doc,step.answer)? }
+      else { let answer=array(p.doc,step.answer)? }
+      for k in 0..2 {
+        let indices=if k==0 then step.facts else step.free
+        for n in 0..indices.len {
+          match j_usize(p.doc,bp,p.doc.items[indices.start+n]) {
+            Ok(x)=>(), Err(e)=>{ return Err("invalid proof index") }
+          }
+        }
+      }
+    }
+  }
+  Ok()
+}
+
+pub fn code_certificate(data:Bytes,in wasm:Wasm)->Result[Code,Bytes] = {
+  let mut bp=big_pool()
+  let p=packed_with(data,mut bp)?
+  let root=p.doc.root
+  if object(p.doc,root)?.len!=2 || value(p.doc,root,"format")?!="slop-wasm-code-1" {
+    return Err("expected slop-wasm-code-1")
+  }
+  let rows=array(p.doc,field(p.doc,root,"functions")?)?
+  if rows.len!=wasm.bodies.len { return Err("expected one code proof per export") }
+  let mut changed=false
+  for i in 0..rows.len {
+    let id=p.doc.items[rows.start+i]
+    let digest=value(p.doc,id,"body_sha256")?
+    let how=value(p.doc,id,"result_check")?
+    let loops=array(p.doc,field(p.doc,id,"loops")?)?
+    let proofs=array(p.doc,field(p.doc,id,"proofs")?)?
+    if !valid_digest(digest) || value(p.doc,id,"name")?!=wasm.bodies[i].name ||
+       (how!="definition" && how!="unique_contract" && how!="body") ||
+       object(p.doc,id)?.len!=(if has(p.doc,id,"caller") then 6 else 5) ||
+       loops.len>64 || proofs.len>262144 { return Err("malformed WebAssembly code certificate") }
+    if digest!=wasm.bodies[i].digest {
+      outline(p,bp,id,loops,proofs)?
+      changed=true
+    }
+  }
+  Ok(Code(move(p),move(bp),rows,changed))
+}
+
+pub fn cursor(in c:Code,id:usize,fuel:Words)->Result[Cursor,Bytes] = {
+  let proofs=array(c.p.doc,field(c.p.doc,id,"proofs")?)?
+  let loops=array(c.p.doc,field(c.p.doc,id,"loops")?)?
+  Ok(Cursor(proofs,loops,words(2),fuel))
+}
+
+fn visit(t:Arena,in c:Code,rows:JSpan,at depth height:usize,binders:Words,scope memo:WordMap)->Result[usize,Fail] = {
+  let slot=key(at,depth)
+  if map_has(memo,slot) { return Ok(map_get(memo,slot)) }
+  if height>512 || depth>128 || map_len(memo)>16384 || !spend(t,1) { return Err(Fail) }
+  let r=j_arr(c.p.doc,c.p.doc.items[rows.start+at])?
+  let k=j_str(c.p.doc,c.p.doc.items[r.start])?
+  if k=="array" || k=="prefix" || k=="select" || k=="store" || k=="fill" || k=="array_if" || k=="lambda" {
+    return Err(Fail)
+  }
+  let mut name=""
+  let mut first=1
+  let args=words(0)
+  if k=="bound" {
+    let index=j_usize(c.p.doc,c.bp,c.p.doc.items[r.start+1])?
+    if index>=depth { return Err(Fail) }
+    return Ok(word_get(binders,depth-1-index))
+  }
+  if k=="Int" || k=="Bool" || k=="read" {
+    name=j_str(c.p.doc,c.p.doc.items[r.start+1])?
+    if !map_has(scope,join_bytes(k,name)) { return Err(Fail) }
+    first=2
+  } else if k=="bool" || k=="int" {
+    name=part(c.p,c.p.doc.items[r.start+1])
+    first=2
+  }
+  let mut level=depth
+  if k=="forall" {
+    if depth>=word_len(binders) { word_push(binders,leaf(t,"index",number_text(depth))) }
+    word_push(args,word_get(binders,depth))
+    level=depth+1
+  }
+  for i in first..r.len {
+    let child=j_usize(c.p.doc,c.bp,c.p.doc.items[r.start+i])?
+    if child>=at { return Err(Fail) }
+    word_push(args,visit(t,c,rows,child,level,height+1,binders,scope,memo)?)
+  }
+  let x=make(t,k,name,args)
+  map_put(memo,slot,x)
+  Ok(x)
+}
+
+fn formula(t:Arena,in c:Code,id:usize,scope:WordMap,want_bool:Bool)->Result[usize,Fail] = {
+  let mut nodes=parse_nodes(c.p.doc,c.bp,id)?
+  let rows=j_arr(c.p.doc,id)?
+  let last=rows.len-1
+  if !want_bool { nodes.nodes.push(NEq(NPair(last,last))) }
+  let sorts=well_formed(nodes)?
+  let x=visit(t,c,rows,last,0,0,words(0),scope,word_map())?
+  if boolean(t,x)!=want_bool || buf_take_bytes(encode(t,x)?.data)!=part(c.p,id) { return Err(Fail) }
+  Ok(x)
+}
+
+pub fn decode(t:Arena,in c:Code,id:usize,scope:WordMap,want_bool:Bool)->Result[usize,Bytes] =
+  match formula(t,c,id,scope,want_bool) {
+    Ok(x)=>Ok(x), Err(e)=>Err("invalid or out-of-scope code formula")
+  }
+
+type Opened = {goal:usize,count:usize}
+
+fn opened(t:Arena,goal:usize,scope:WordMap,known:Words,start:usize,extend:Bool)->Result[Opened,Bytes] = {
+  let mut x=goal
+  let mut n=start
+  for step in 0..max_nodes() {
+    let k=op(t,x)
+    if k=="=>" {
+      conjuncts(t,left(t,x),known)
+      x=right(t,x)
+    } else if k=="and" && size(t,x)==1 then { x=left(t,x) }
+    else if k=="forall" {
+      let name=join_bytes("$i",number_text(n))
+      let symbol=join_bytes("Int",name)
+      let used=word_map()
+      names(t,x,used,word_map())
+      if map_has(scope,symbol) || map_has(used,symbol) { return Err("index name is not fresh") }
+      if extend { map_put(scope,symbol,1) }
+      let change=word_map()
+      map_put(change,number_text(left(t,x)),leaf(t,"Int",name))
+      x=substitute(t,right(t,x),change,word_map())
+      n=n+1
+    } else { return Ok(Opened(x,n)) }
+  }
+  Err("too many nested claims")
+}
+
+pub fn parse_formula(data:Bytes,mut bp:BigPool)->Result[JsonDoc,Fail] =
+  match parse_json(data,mut bp) { Ok(d)=>Ok(move(d)), Err(e)=>Err(Fail) }
+
+// Free parts are substituted after numbering. In particular, a reference
+// to a bound variable may never be replaced by an independent constant.
+fn replay(t:Arena,in c:Code,root:usize,free:JSpan,checker:Checker,ev:usize,witness:Bool,fuel:Words)->Result[Unit,Fail] = {
+  let rows=encode(t,root)?
+  // Isolate this step's large integers. Copying every big integer in a
+  // multi-function certificate for each step would cost quadratic work.
+  let mut bp=big_pool()
+  let answer=parse_formula(part(c.p,ev),mut bp)?
+  let doc=parse_formula(buf_take_bytes(rows.data),mut bp)?
+  let mut nodes=parse_nodes(doc,bp,doc.root)?
+  if free.len!=0 {
+    let scope=word_map()
+    names(t,root,scope,word_map())
+    let mut next=0
+    for i in 0..free.len {
+      let j=j_usize(c.p.doc,c.bp,c.p.doc.items[free.start+i])?
+      if j<next || j>=nodes.nodes.len-1 || word_get(rows.unbound,j)>0 { return Err(Fail) }
+      let name=join_bytes("$f",number_text(j))
+      if map_has(scope,join_bytes("Int",name)) || map_has(scope,join_bytes("Bool",name)) { return Err(Fail) }
+      let k=op(t,word_get(rows.ids,j))
+      if k=="array" || k=="fill" || k=="store" || k=="array_if" || k=="lambda" { return Err(Fail) }
+      let sym=SrcName(name)
+      nodes.nodes.set(j,if boolean(t,word_get(rows.ids,j)) then NBVar(sym) else NIVar(sym))
+      next=j+1
+    }
+  }
+  let available=word_get(fuel,0)
+  let limit=if available<usize(default_question_work()) then i64(available) else default_question_work()
+  let mut budget=limit
+  use_budget(mut budget,nodes.nodes.len)?
+  check_parsed(checker,nodes,answer,answer.root,witness,mut bp,mut budget)?
+  word_set(fuel,0,available-usize(limit-budget))
+  Ok()
+}
+
+pub fn check_step(t:Arena,in c:Code,root:usize,free:JSpan,checker:Checker,ev:usize,witness:Bool,fuel:Words)->Result[Unit,Bytes] = {
+  let mut ok=false
+  scratch {
+    ok=match replay(t,c,root,free,checker,ev,witness,fuel) { Ok()=>true,Err(e)=>false }
+  }
+  if !ok || bad(t) { return Err(if witness then "invalid caller witness" else "invalid instruction refutation") }
+  Ok()
+}
+
+pub fn ask(t:Arena,in c:Code,q:Cursor,facts:Words,goal:usize,needed:Bool)->Result[Bool,Bytes] = {
+  let pos=word_get(q.at,0)
+  if pos>=q.proofs.len || bad(t) { return Err("missing instruction proof or exhausted work budget") }
+  word_set(q.at,0,pos+1)
+  let id=c.p.doc.items[q.proofs.start+pos]
+  if !needed && part(c.p,id)=="0" { return Ok(false) }
+  let proof=array(c.p.doc,id)?
+  if proof.len==0 || proof.len>8192 || !boolean(t,goal) { return Err("expected a bounded instruction proof") }
+  let known=words(0)
+  let scope=word_map()
+  let seen=word_map()
+  for i in 0..word_len(facts) {
+    let f=word_get(facts,i)
+    names(t,f,scope,seen)
+    conjuncts(t,f,known)
+  }
+  names(t,goal,scope,seen)
+  let main_goal=opened(t,goal,scope,known,0,true)?
+  if word_len(known)>4096 { return Err("too many instruction facts") }
+  for i in 0..proof.len {
+    let last=i+1==proof.len
+    let step=read_step(c.p.doc,c.p.doc.items[proof.start+i],last)?
+    let use_list=step.facts
+    let claim=if last then main_goal.goal else decode(t,c,step.claim,scope,true)?
+    let local=words(0)
+    let target=if last then claim else opened(t,claim,scope,local,main_goal.count,false)?.goal
+    let selected=words(0)
+    let mut next=0
+    for j in 0..use_list.len {
+      let index=match j_usize(c.p.doc,c.bp,c.p.doc.items[use_list.start+j]) {
+        Ok(x)=>x, Err(e)=>{ return Err("invalid fact index") }
+      }
+      let n=word_len(known)
+      if index<next || index>=n+word_len(local) { return Err("expected known facts in order") }
+      word_push(selected,if index<n then word_get(known,index) else word_get(local,index-n))
+      next=index+1
+    }
+    word_push(selected,one(t,"not",target))
+    let root=make(t,"and","",selected)
+    check_step(t,c,root,step.free,step.rule,step.answer,false,q.fuel)?
+    word_push(known,claim)
+  }
+  Ok(true)
+}

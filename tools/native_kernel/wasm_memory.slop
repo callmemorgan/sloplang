@@ -1,0 +1,323 @@
+// A path carries a persistent history, never a concrete memory. Each
+// write records its predecessor. Copies read that predecessor even when
+// the two byte ranges overlap.
+use std.arithmetic.{Overflow}
+use tools.native_kernel.bits.{mask}
+use tools.native_kernel.wasm_cert.{Code}
+use tools.native_kernel.wasm_state.{Machine,allowed,exact,holds,implied,require_claim,single}
+use tools.native_kernel.wasm_terms.{Arena,choose,left,make,number,one,op,power,read,right,same,shape,spend,two}
+use tools.native_kernel.wasm_words.{integer,literal,low_zeros,reduce,simplify,unwrapped,wrapped,zero_bits}
+
+type History = {kind:usize,before:usize,region:usize,start:usize,len:usize,value:usize,source:usize,from:usize,offset:usize}
+
+fn save(m:Machine,h:History)->usize = {
+  let a=m.memories
+  let id=word_len(a)
+  word_push(a,h.kind)
+  word_push(a,h.before)
+  word_push(a,h.region)
+  word_push(a,h.start)
+  word_push(a,h.len)
+  word_push(a,h.value)
+  word_push(a,h.source)
+  word_push(a,h.from)
+  word_push(a,h.offset)
+  id
+}
+
+fn history(m:Machine,i:usize)->History = {
+  let a=m.memories
+  History(word_get(a,i),word_get(a,i+1),word_get(a,i+2),word_get(a,i+3),word_get(a,i+4),
+          word_get(a,i+5),word_get(a,i+6),word_get(a,i+7),word_get(a,i+8))
+}
+
+pub fn forget(m:Machine)->usize = {
+  let first=word_get(m.counts,0)
+  for i in 0..word_len(m.outputs) { holds(m,join_bytes("machine_memory_",number_text(first+i))) }
+  save(m,History(0,0,0,0,0,first,0,0,0))
+}
+
+pub fn merge_memory(m:Machine,test yes no:usize)->usize =
+  if yes==no then yes else save(m,History(3,no,0,0,0,test,yes,0,0))
+
+fn inside(m:Machine,address n:usize,bulk:Bool,regions:Words)->usize = {
+  let t=m.t
+  let found=words(0)
+  for i in 0..word_len(regions) {
+    let r=word_get(regions,i)
+    let a=word_get(m.starts,r)
+    let b=two(t,"+",a,word_get(m.lengths,r))
+    word_push(found,two(t,"and",two(t,"<=",a,address),two(t,"<=",two(t,"+",address,n),b)))
+  }
+  if bulk {
+    let end=two(t,"*",number(t,65536),m.pages)
+    word_push(found,two(t,"and",two(t,"=",n,number(t,0)),two(t,"<=",address,end)))
+  }
+  make(t,"or","",found)
+}
+
+fn access(m:Machine,in c:Code,guard address n:usize,bulk:Bool,regions:Words)->Result[Unit,Bytes] = {
+  if !allowed(m,guard) { require_claim(m,c,guard,m.valid)? }
+  require_claim(m,c,guard,inside(m,address,n,bulk,regions))
+}
+
+fn region(m:Machine,in c:Code,guard address n:usize,bulk:Bool,regions:Words)->Result[usize,Bytes] = {
+  for i in 0..word_len(regions) {
+    let r=word_get(regions,i)
+    if implied(m,c,guard,inside(m,address,n,bulk,single(r)))? { return Ok(r) }
+  }
+  Ok(0)
+}
+
+fn target(m:Machine,in c:Code,guard address n:usize,bulk:Bool)->Result[usize,Bytes] = {
+  if word_len(m.outputs)==1 { return Ok(word_get(m.outputs,0)) }
+  region(m,c,guard,address,n,bulk,m.outputs)
+}
+
+type View = {memory:usize,region:usize}
+fn source(m:Machine,in c:Code,guard address n memory:usize,bulk:Bool)->Result[View,Bytes] = {
+  if memory==0 || word_len(m.outputs)==0 { return Ok(View(0,0)) }
+  let r=region(m,c,guard,address,n,bulk,m.readable)?
+  if r!=0 { return Ok(View(0,r)) }
+  Ok(View(memory,target(m,c,guard,address,n,bulk)?))
+}
+
+// Collect a linear combination by structural identity. An unrepresentable
+// coefficient disables this shortcut, never the underlying byte query.
+type Sum = {terms:WordMap,ids:Words,values:Vec[i64]}
+
+fn linear(t:Arena,x:usize,k:i64,mut s:Sum)->Bool = {
+  if !spend(t,1) { return false }
+  let tag=op(t,x)
+  let a=left(t,x)
+  let b=right(t,x)
+  if tag=="+" || tag=="-" {
+    return linear(t,a,k,mut s) && linear(t,b,if tag=="+" then k else -k,mut s)
+  }
+  if tag=="neg" { return linear(t,a,-k,mut s) }
+  if tag=="*" || tag=="int" {
+    let item=if tag=="int" then x else if op(t,a)=="int" then a else b
+    if op(t,item)=="int" {
+      let v=literal(t,item)
+      if !v.known || v.n>9223372036854775807 { return false }
+      let product=match k *? i64(v.n) { Ok(n)=>n,Err(e)=>{ return false } }
+      if product< -9223372036854775807 { return false }
+      return linear(t,if tag=="int" then 0 else if item==a then b else a,product,mut s)
+    }
+  }
+  let id=number_text(shape(t,x))
+  if !map_has(s.terms,id) {
+    map_put(s.terms,id,s.values.len)
+    word_push(s.ids,x)
+    s.values.push(0)
+  }
+  let i=map_get(s.terms,id)
+  let n=match s.values[i] +? k { Ok(v)=>v, Err(e)=>{ return false } }
+  s.values.set(i,n)
+  true
+}
+
+type Gap = {known:Bool,n:i64}
+fn distance(t:Arena,x y:usize)->Gap = {
+  let mut result=Gap(false,0)
+  scratch {
+    let mut s=Sum(word_map(),words(0),Vec[i64]())
+    if linear(t,x,1,mut s) && linear(t,y,-1,mut s) {
+      result=Gap(true,0)
+      for i in 0..s.values.len {
+        if word_get(s.ids,i)==0 then { result.n=s.values[i] }
+        else if s.values[i]!=0 then { result.known=false }
+        else ()
+      }
+    }
+  }
+  result
+}
+
+fn byte_of(t:Arena,x i:usize)->usize =
+  simplify(t,wrapped(t,if i==0 then x else two(t,"div",x,power(t,8*i)),8))
+
+fn fields(t:Arena,x n:usize,out:Words)->Bool = {
+  let mut s=Sum(word_map(),words(0),Vec[i64]())
+  if n==1 || !linear(t,x,1,mut s) { return false }
+  let mut count=0
+  for j in 0..s.values.len { if s.values[j]!=0 { count=count+1 } }
+  if count<2 { return false }
+  let mut found=false
+  for j in 0..s.values.len {
+    if s.values[j]<0 { return false }
+    if s.values[j]==0 { continue }
+    let k=u64(s.values[j])
+    let id=word_get(s.ids,j)
+    let mut zeros=zero_bits(k)
+    let mut top=k
+    let mut term=0
+    if id!=0 {
+      let v=reduce(t,id,false)
+      term=v.term
+      zeros=zeros+low_zeros(t,term,word_map())
+      top=if v.top.known && v.top.n<=mask(64)/k then k*v.top.n else mask(64)
+    }
+    for i in 0..n {
+      let step=u64(1)<<(8*i)
+      if zeros>=8*(i+1) || top<step { continue }
+      if word_get(out,i)!=0 { return false }
+      let v=if id==0 then integer(t,k/step%256) else if step==k then byte_of(t,term,0)
+            else if step%k==0 then byte_of(t,two(t,"div",term,integer(t,step/k)),0)
+            else byte_of(t,two(t,"*",term,integer(t,k)),i)
+      word_set(out,i,v)
+      found=true
+    }
+  }
+  found
+}
+
+fn split(m:Machine,word n:usize)->usize = {
+  let t=m.t
+  let mut x=simplify(t,word)
+  for i in 1..3 {
+    let inner=unwrapped(t,x,32*i)
+    if 8*n<=32*i && inner!=0 { x=inner }
+  }
+  let out=words(n)
+  let found=fields(t,x,n,out)
+  let offset=word_len(m.memories)
+  for i in 0..n {
+    let v=word_get(out,i)
+    word_push(m.memories,if !found then byte_of(t,x,i) else if v==0 then number(t,0) else v)
+  }
+  offset
+}
+
+type Query = {region:usize,guard:usize,cells:Words,seen:WordMap}
+fn cell(m:Machine,q:Query,array address:usize)->usize = {
+  let x=read(m.t,text_get(m.unknown,array),address)
+  word_push(q.cells,x)
+  x
+}
+
+fn byte(m:Machine,in c:Code,q:Query,mem address depth:usize)->Result[usize,Bytes] = {
+  let id=number_text(mem)
+  if map_has(q.seen,id) { return Ok(map_get(q.seen,id)) }
+  if depth>256 || !spend(m.t,8) { return Err("memory history exceeds work limit") }
+  let result=at(m,c,q,history(m,mem),address,depth+1)?
+  map_put(q.seen,id,result)
+  Ok(result)
+}
+
+fn at(m:Machine,in c:Code,q:Query,h:History,a depth:usize)->Result[usize,Bytes] = {
+  let t=m.t
+  if h.kind==0 {
+    if h.value==0 { return Ok(cell(m,q,0,a)) }
+    if q.region!=0 {
+      for i in 0..word_len(m.outputs) {
+        if word_get(m.outputs,i)==q.region { return Ok(cell(m,q,h.value+i,a)) }
+      }
+      return Err("memory outside the writable slice")
+    }
+    let mut value=cell(m,q,0,a)
+    for i in 0..word_len(m.outputs) {
+      let r=word_get(m.outputs,i)
+      let start=word_get(m.starts,r)
+      let end=two(t,"+",start,word_get(m.lengths,r))
+      let test=two(t,"and",two(t,"<=",start,a),two(t,"<",a,end))
+      if q.guard==0 || !implied(m,c,q.guard,one(t,"not",test))? {
+        value=choose(t,test,cell(m,q,h.value+i,a),value)
+      }
+    }
+    return Ok(value)
+  }
+  if h.kind==3 {
+    let yes=byte(m,c,q,h.source,a,depth)?
+    let no=byte(m,c,q,h.before,a,depth)?
+    return Ok(if same(t,yes,no) then yes else choose(t,h.value,yes,no))
+  }
+  if q.region!=0 && h.region!=0 && q.region!=h.region { return byte(m,c,q,h.before,a,depth) }
+  if h.kind==1 {
+    let gap=distance(t,a,h.start)
+    if gap.known && gap.n>=0 && gap.n<i64(h.len) { return Ok(word_get(m.memories,h.offset+usize(gap.n))) }
+    let mut prior=byte(m,c,q,h.before,a,depth)?
+    if gap.known { return Ok(prior) }
+    let outside=two(t,"or",two(t,"<",a,h.start),two(t,">=",a,two(t,"+",h.start,number(t,h.len))))
+    if q.guard!=0 && implied(m,c,q.guard,outside)? { return Ok(prior) }
+    for j in 0..h.len {
+      let i=h.len-j-1
+      let dest=if i==0 then h.start else two(t,"+",h.start,number(t,i))
+      prior=choose(t,two(t,"=",a,dest),word_get(m.memories,h.offset+i),prior)
+    }
+    return Ok(prior)
+  }
+  let test=two(t,"and",two(t,"<=",h.start,a),two(t,"<",a,two(t,"+",h.start,h.len)))
+  let prior=byte(m,c,q,h.before,a,depth)?
+  if q.guard!=0 && implied(m,c,q.guard,one(t,"not",test))? { return Ok(prior) }
+  let mut v=h.value
+  if h.kind==4 {
+    let sub=Query(h.from,0,words(0),word_map())
+    v=byte(m,c,sub,h.source,two(t,"+",h.value,two(t,"-",a,h.start)),depth)?
+  }
+  Ok(choose(t,test,v,prior))
+}
+
+pub fn within(m:Machine,in c:Code,mem r a:usize)->Result[usize,Bytes] =
+  byte(m,c,Query(r,0,words(0),word_map()),mem,a,0)
+
+fn address(m:Machine,in c:Code,word offset guard:usize)->Result[usize,Bytes] = {
+  let a=exact(m,c,word,guard,false)?
+  Ok(if offset==0 then a else two(m.t,"+",a,number(m.t,offset)))
+}
+
+pub fn load(m:Machine,in c:Code,word offset size guard mem:usize)->Result[usize,Bytes] = {
+  let t=m.t
+  let a=address(m,c,word,offset,guard)?
+  let n=number(t,size)
+  access(m,c,guard,a,n,false,m.regions)?
+  let src=source(m,c,guard,a,n,mem,false)?
+  let mut history_id=src.memory
+  for j in 0..2048 {
+    let h=history(m,history_id)
+    if h.kind!=1 { break }
+    let gap=distance(t,a,h.start)
+    if !gap.known { break }
+    if gap.n==0 && size==h.len { return Ok(simplify(t,wrapped(t,h.value,8*size))) }
+    if gap.n> -i64(size) && gap.n<i64(h.len) { break }
+    history_id=h.before
+  }
+  let mut result=0
+  for i in 0..size {
+    let q=Query(src.region,guard,words(0),word_map())
+    let last=literal(t,right(t,a))
+    let pos=if i==0 then a else if op(t,a)=="+" && last.known && last.n<=mask(64)-u64(i)
+            then two(t,"+",left(t,a),integer(t,last.n+u64(i))) else two(t,"+",a,number(t,i))
+    let v=byte(m,c,q,history_id,pos,0)?
+    for j in 0..word_len(q.cells) {
+      let x=word_get(q.cells,j)
+      let id=number_text(shape(t,x))
+      if !map_has(m.cells,id) {
+        map_put(m.cells,id,1)
+        word_push(m.domain,two(t,"and",two(t,">=",x,number(t,0)),two(t,"<=",x,number(t,255))))
+      }
+    }
+    result=if i==0 then v else two(t,"+",result,two(t,"*",v,power(t,8*i)))
+  }
+  Ok(result)
+}
+
+pub fn store(m:Machine,in c:Code,word offset size v guard mem:usize)->Result[usize,Bytes] = {
+  let a=address(m,c,word,offset,guard)?
+  let n=number(m.t,size)
+  access(m,c,guard,a,n,false,m.outputs)?
+  let r=target(m,c,guard,a,n,false)?
+  Ok(save(m,History(1,mem,r,a,size,v,0,0,split(m,v,size))))
+}
+
+pub fn bulk(m:Machine,in c:Code,dst v len guard mem:usize,copy:Bool)->Result[usize,Bytes] = {
+  let a=exact(m,c,dst,guard,false)?
+  let b=if copy then exact(m,c,v,guard,false)? else v
+  let n=exact(m,c,len,guard,false)?
+  if copy { access(m,c,guard,b,n,true,m.regions)? }
+  access(m,c,guard,a,n,true,m.outputs)?
+  let src=if copy then source(m,c,guard,b,n,mem,true)? else View(0,0)
+  let r=target(m,c,guard,a,n,true)?
+  let value=if copy then b else simplify(m.t,wrapped(m.t,b,8))
+  Ok(save(m,History(if copy then 4 else 2,mem,r,a,n,value,src.memory,src.region,0)))
+}

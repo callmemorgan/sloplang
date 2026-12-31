@@ -1,0 +1,238 @@
+// Quote checked source spans without allowing a comment, string or file
+// name to insert terminal controls or a second line of the report.
+use tools.native_kernel.bundle.{Library}
+use tools.native_kernel.unit.{Function,Program,Syntax,arity,child,visible_in}
+use tools.native_kernel.values.{copy_env}
+use tools.native_kernel.wasm_binary.{Body}
+
+fn byte(dst:Buffer,b:u8,compact:Bool)->Unit = {
+  if b>=32 && b<127 && !(compact && b==32) {
+    buf_push(dst,b)
+    return ()
+  }
+  let hex="0123456789abcdef"
+  buf_append(dst,"\\x")
+  buf_push(dst,hex[widen(b)/16])
+  buf_push(dst,hex[widen(b)%16])
+}
+
+pub fn printable(dst:Buffer,text:Bytes)->Unit = {
+  for i in 0..text.len { byte(dst,text[i],false) }
+}
+
+fn claim(dst:Buffer,s:Bytes)->Unit = {
+  let mut gap=false
+  let mut first=true
+  let mut i=0
+  while i<s.len decreases s.len-i {
+    let ch=s[i]
+    if ch==32 || ch==9 || ch==10 || ch==13 || starts_with(s,i,"//") {
+      gap=true
+      if ch==47 {
+        while i<s.len && s[i]!=10 && s[i]!=13 decreases s.len-i { i=i+1 }
+      } else { i=i+1 }
+      continue
+    }
+    if gap && !first { buf_push(dst,32) }
+    gap=false
+    first=false
+    let start=i
+    i=i+1
+    if ch==34 {
+      let mut escape=false
+      let mut length=1
+      while i<s.len decreases s.len-i {
+        let b=s[i]
+        i=i+1
+        if b<128 || b>=192 { length=length+1 }
+        if b==34 && !escape { break }
+        escape=b==92 && !escape
+      }
+      for j in start..i { byte(dst,s[j],length>40) }
+    } else { byte(dst,ch,false) }
+  }
+}
+
+pub fn short_name(symbol:Bytes)->Bytes = {
+  let i=find_byte(symbol,0,95)
+  if i<symbol.len then symbol[i+1..symbol.len] else symbol
+}
+
+fn declaration(in p:Program,i:usize)->Result[Syntax,Bytes] = {
+  let is_fn=i<p.funcs.len
+  let owner=if is_fn then p.funcs[i].file else p.layouts[i-p.funcs.len].file
+  let start=if is_fn then p.funcs[i].start else p.layouts[i-p.funcs.len].start
+  for j in 1..p.tree.len {
+    let n=p.tree[j]
+    if n.file==owner && n.start==start && (if is_fn then n.kind=="function" else arity(n)>=2 && child(p,n,0).kind=="NAME") {
+      return Ok(n)
+    }
+  }
+  Err("missing checked declaration")
+}
+
+fn note(in p:Program,n:Syntax,notes:WordMap)->Unit = {
+  let k=n.kind
+  if k=="compare" && arity(n)>3 {
+    for i in 0..arity(n)/2 {
+      let cmp=child(p,n,2*i+1).text
+      if cmp=="==" || cmp=="!=" { map_put(notes,"==",1) }
+    }
+  } else if k=="binary" then map_put(notes,child(p,n,1).text,1)
+  else if k=="call" then map_put(notes,child(p,n,0).text,1)
+  else if k=="minus" && child(p,n,0).kind!="number" || k=="sub" then map_put(notes,"-",1)
+  else if k=="add" then map_put(notes,"+",1)
+  else if k=="complement" then map_put(notes,"~",1)
+  else ()
+}
+
+fn references(in p:Program,n:Syntax,hidden functions types notes:WordMap)->Unit = {
+  note(p,n,notes)
+  if n.kind=="proof_call" && map_has(p.symbols,n.text) {
+    map_put(functions,n.text,map_get(p.symbols,n.text))
+  }
+  if n.kind=="NAME" && !map_has(hidden,n.text) {
+    for i in 0..p.layouts.len {
+      let d=p.layouts[i]
+      if !visible_in(p,d,n.file) || d.kind=="result" || d.kind=="option" || d.family=="" { continue }
+      let mut refers=short_name(d.family)==n.text
+      if d.kind=="tags" {
+        for j in 0..d.count { if p.params[d.first+j].name==n.text { refers=true } }
+      }
+      if refers && !map_has(types,d.family) { map_put(types,d.family,p.funcs.len+i) }
+    }
+  }
+  let local=if n.kind=="lambda" then copy_env(hidden) else hidden
+  if n.kind=="lambda" {
+    for i in 0..arity(n)-1 { map_put(local,child(p,n,i).text,1) }
+  }
+  for i in 0..arity(n) { references(p,child(p,n,i),local,functions,types,notes) }
+}
+
+fn signature(dst:Buffer,in p:Program,n:Syntax)->Unit = {
+  let s=n.source
+  buf_append(dst,"\n\n")
+  if n.kind!="function" {
+    claim(dst,s)
+    return ()
+  }
+  let last=child(p,n,if child(p,n,3).kind=="effects" then 3 else 2)
+  claim(dst,s[0..last.start-n.start+last.source.len])
+  for i in 0..2 {
+    let kind=if i==0 then "requires" else "ensures"
+    for j in 3..arity(n)-1 {
+      let clause=child(p,n,j)
+      if clause.kind!=kind { continue }
+      let text=clause.source
+      buf_append(dst,"\n  ")
+      buf_append(dst,kind)
+      buf_push(dst,32)
+      claim(dst,text[kind.len..text.len])
+    }
+  }
+}
+
+fn words_text(dst:Buffer,widths:Bytes)->Unit = {
+  for i in 0..widths.len {
+    if i>0 { buf_append(dst,", ") }
+    buf_append(dst,if widths[i]==32 then "i32" else "i64")
+  }
+}
+
+pub fn calls(dst:Buffer,in p:Program,f:Function,body:Body,how:Bytes,root:Bool)->Unit = {
+  buf_append(dst,"\n  WebAssembly (")
+  words_text(dst,body.signature.params)
+  buf_append(dst,") -> ")
+  if body.signature.results.len==0 then buf_append(dst,"()") else words_text(dst,body.signature.results)
+  if !root { return () }
+  let writable=buffer()
+  for i in 0..f.count {
+    let a=p.params[f.first+i]
+    if a.mode=="borrowed" || a.ty=="Bytes" || a.mode=="exclusive_slice" {
+      buf_append(dst,"\n  Pass ")
+      buf_append(dst,a.name)
+      buf_append(dst," as its address and its length in bytes.")
+      if a.mode=="exclusive_slice" {
+        buf_append(dst," The call can change those bytes.")
+        if buf_size(writable)>0 { buf_append(writable," and ") }
+        buf_append(writable,a.name)
+      }
+    }
+  }
+  if f.result=="u32" || f.result=="usize" || f.result=="u64" {
+    buf_append(dst,"\n  In JavaScript, write ")
+    if f.result=="u64" { buf_append(dst,"BigInt.asUintN(64,") }
+    buf_append(dst,body.name)
+    buf_append(dst,if f.result=="u64" then "(...))" else "(...)>>>0")
+    buf_append(dst,". A large result looks negative otherwise.")
+  }
+  buf_append(dst,"\n  ")
+  if buf_size(writable)>0 {
+    buf_append(dst,"The contract settles ")
+    if f.result!="Unit" { buf_append(dst,"the result and ") }
+    buf_append(dst,"every byte of ")
+    buf_append(dst,buf_take_bytes(writable))
+    buf_push(dst,46)
+  } else if how=="definition" then buf_append(dst,"The contract states this value directly.")
+  else if how=="unique_contract" then buf_append(dst,"The contract allows only this value.")
+  else buf_append(dst,"Slop did not prove that the contract allows only this value. It compared the value with the carried Slop body instead.")
+}
+
+pub fn interface(dst:Buffer,in lib:Library,in p:Program,id:usize,seen notes:WordMap)->Result[usize,Bytes] = {
+  let n=declaration(p,id)?
+  signature(dst,p,n)
+  if id>=p.funcs.len { return Ok(n.file) }
+  let f=p.funcs[id]
+  let hidden=word_map()
+  for i in 0..f.count {
+    let param=p.params[f.first+i]
+    map_put(hidden,param.name,1)
+    if param.mode=="exclusive_slice" { map_put(notes,"mut",1) }
+  }
+  let refs=word_map()
+  let types=word_map()
+  for i in 3..arity(n)-1 {
+    let clause=child(p,n,i)
+    if clause.kind=="requires" || clause.kind=="ensures" {
+      references(p,clause,hidden,refs,types,notes)
+    }
+  }
+  for i in 0..map_len(types) {
+    let name=map_key(types,i)
+    map_put(refs,name,map_get(types,name))
+  }
+  for i in 0..map_len(refs) {
+    let name=map_key(refs,i)
+    let index=map_get(refs,name)
+    let file=if index<p.funcs.len then p.funcs[index].file else p.layouts[index-p.funcs.len].file
+    buf_append(dst,if i==0 then "\n  Refers to " else ", ")
+    buf_append(dst,lib.modules[file].path)
+    buf_push(dst,46)
+    buf_append(dst,short_name(name))
+    map_put(seen,name,index)
+  }
+  Ok(n.file)
+}
+
+pub fn notes(dst:Buffer,used:WordMap)->Unit = {
+  let n=buffer()
+  if map_has(used,"old") || map_has(used,"mut") {
+    buf_append(n,"\n  In an ensures clause a mut slice means its bytes after the call, and old(x) means x before the call. No slice changes its length.")
+  }
+  if map_has(used,"all") { buf_append(n,"\n  all(a,b,|i| rule) says that the rule holds for every i from a up to but not including b.") }
+  if map_has(used,"+") || map_has(used,"-") || map_has(used,"*") {
+    buf_append(n,"\n  Numbers have no size limit, so +, - and * never overflow or wrap around.")
+  }
+  if map_has(used,"/") || map_has(used,"%") { buf_append(n,"\n  / rounds down and % is never negative.") }
+  if map_has(used,"trunc_div") || map_has(used,"trunc_rem") {
+    buf_append(n,"\n  trunc_div rounds toward zero, and trunc_rem is what remains.")
+  }
+  if map_has(used,"==") { buf_append(n,"\n  a==b==c means that a==b and b==c.") }
+  if map_has(used,"<<") || map_has(used,">>") || map_has(used,"&") || map_has(used,"|") || map_has(used,"^") || map_has(used,"~") {
+    buf_append(n,"\n  Bit operations keep the size of their first operand. A plain number has the size of the value next to it. Without one it has 32 bits, or 64 if it is negative. << drops the bits that no longer fit.")
+  }
+  if buf_size(n)>0 {
+    buf_append(dst,"\n\nHow to read the contracts")
+    buf_append(dst,buf_take_bytes(n))
+  }
+}
