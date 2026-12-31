@@ -1,0 +1,232 @@
+// Paths here are relative to a fresh node directory. Every imported
+// package module must also be present in its complete locked tree.
+use std.map.{Order,by_bytes}
+use std.sort.{sort_by}
+use tools.native_kernel.canonical.{Packed,array,field,has,object,part,raw,string,value}
+use tools.native_kernel.json.{JsonDoc}
+use tools.native_kernel.sha256.{sha256}
+
+pub type Module = {path:Bytes,role:Bytes,source:Bytes,id:Bytes,package:Bytes,file:Bytes,row:Bytes}
+pub type PackageFile = {package:Bytes,path:Bytes,source:Bytes,key:Bytes}
+pub type Packages = {locks:Bytes,rows:Bytes,files:Vec[PackageFile],manifest:Bytes}
+
+pub fn valid_digest(s:Bytes)->Bool = s.len==64 && skip_any(s,0,"0123456789abcdef")==64
+pub fn identifier(s:Bytes)->Bool = {
+  if s.len==0 || s[0]>=48 && s[0]<=57 { return false }
+  skip_any(s,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789")==s.len
+}
+
+fn lower(s:Bytes)->Bytes = {
+  let dst=buffer()
+  for i in 0..s.len {
+    let c=s[i]
+    buf_push(dst,if c>=65 && c<=90 then c+32 else c)
+  }
+  buf_take_bytes(dst)
+}
+
+fn device(s:Bytes)->Bool =
+  s=="con" || s=="prn" || s=="aux" || s=="nul" ||
+  s.len==4 && (starts_with(s,0,"com") || starts_with(s,0,"lpt")) && s[3]>=48 && s[3]<=57
+
+fn module_row(in p:Packed,r:usize)->Result[Module,Bytes] = {
+  let path=value(p.doc,r,"path")?
+  let source=value(p.doc,r,"source")?
+  let role=value(p.doc,r,"role")?
+  let package=role=="package"
+  let labeled=has(p.doc,r,"id")
+  if path.len>200 || (role!="project" && role!="std" && !package) ||
+     package!=has(p.doc,r,"package") ||
+     object(p.doc,r)?.len!=3+(if package then 1 else 0)+(if labeled then 1 else 0) {
+    return Err("invalid module fields")
+  }
+  let name=if package then value(p.doc,r,"package")? else ""
+  let id=if labeled then value(p.doc,r,"id")? else ""
+  let first=find_byte(path,0,46)
+  let base=path[0..first]
+  if package && (base!=name || name=="std" || first==path.len) ||
+     role=="std" && (base!="std" || first==path.len) || role=="project" && lower(base)=="std" {
+    return Err("module path does not match its role")
+  }
+  let dst=buffer()
+  let mut start=0
+  for j in 0..path.len+1 {
+    if j==path.len || path[j]==46 {
+      let item=path[start..j]
+      if !identifier(item) || device(lower(item)) { return Err("expected a plain import path") }
+      buf_append(dst,item)
+      if j<path.len { buf_push(dst,47) }
+      start=j+1
+    }
+  }
+  buf_append(dst,".slop")
+  let expected=buf_take_bytes(dst)
+  if id!="" && id!=expected { return Err("module identity differs from its import path") }
+  let file=if package then join_bytes("packages/",expected)
+           else if role=="std" then expected else join_bytes("project/",expected)
+  // document() omits an empty optional identity when restoring a child.
+  let row=part(p,r)
+  let encoded=if labeled && id=="" then join_bytes("{",row[9..row.len]) else row
+  Ok(Module(path,role,source,id,name,file,encoded))
+}
+
+pub fn modules(in p:Packed)->Result[Vec[Module],Bytes] = {
+  let r=p.doc.root
+  let rows=array(p.doc,field(p.doc,r,"modules")?)?
+  if rows.len==0 || rows.len>256 { return Err("invalid module count") }
+  let mut result=Vec[Module]()
+  let spelling=word_map()
+  let places=strings()
+  let ids=word_map()
+  for i in 0..rows.len {
+    let m=module_row(p,p.doc.items[rows.start+i])?
+    if i==0 && (m.role!="project" || m.path!=value(p.doc,r,"entry")?) {
+      return Err("entry must be the first project module")
+    }
+    if m.id!="" {
+      if map_has(ids,m.id) { return Err("duplicate module identity") }
+      map_put(ids,m.id,1)
+    }
+    let file=m.file
+    for j in 0..file.len+1 {
+      if j<m.file.len && file[j]!=47 { continue }
+      let place=file[0..j]
+      let key=lower(place)
+      if map_has(spelling,key) {
+        if j==m.file.len || text_get(places,map_get(spelling,key))!=place {
+          return Err("colliding module paths")
+        }
+      } else {
+        let slot=map_len(spelling)
+        text_set(places,slot,place)
+        map_put(spelling,key,slot)
+      }
+    }
+    result.push(m)
+  }
+  Ok(move(result))
+}
+
+fn valid_path(path:Bytes)->Bool = {
+  if path=="slop.packages" { return true }
+  if path.len<5 || path[path.len-5..path.len]!=".slop" { return false }
+  let mut start=0
+  let mut chars=0
+  for i in 0..path.len+1 {
+    if i==path.len || path[i]==47 {
+      let item=path[start..i]
+      if item=="" || item=="." || item==".." { return false }
+      start=i+1
+    }
+    if i==path.len { break }
+    if path[i]==0 || path[i]==92 { return false }
+    if (path[i] & 192)!=128 { chars=chars+1 }
+  }
+  chars<=400
+}
+
+// Replacing separators with a byte below all valid path bytes gives
+// tuple-of-components order, including for e.g. a/b.slop and a.slop.
+fn order_key(path:Bytes)->Bytes = {
+  let dst=buffer()
+  for i in 0..path.len { buf_push(dst,if path[i]==47 then 0 else path[i]) }
+  buf_take_bytes(dst)
+}
+
+fn file_order(a b:PackageFile)->Order !{} =
+  if a.package!=b.package then by_bytes(a.package,b.package) else by_bytes(a.key,b.key)
+
+fn frame(dst:Buffer,s:Bytes)->Unit = {
+  buf_append(dst,number_text(s.len))
+  buf_push(dst,58)
+  buf_append(dst,s)
+}
+
+fn carried_rows(in d:JsonDoc,locks:usize,text:Bytes,dst:Buffer)->Result[Unit,Bytes] = {
+  if text.len==0 { return Err("empty package manifest") }
+  frame(dst,"slop.packages")
+  let mut previous=""
+  let mut at=0
+  while at<text.len decreases text.len-at {
+    let end=find_byte(text,at,32)
+    if end==text.len { return Err("invalid carried package manifest") }
+    let name=text[at..end]
+    if compare_bytes(previous,name)!=0 { return Err("unsorted or duplicate package lock") }
+    let digest=value(d,locks,name)?
+    let line=join_bytes(join_bytes(" ../",name),join_bytes(" ",join_bytes(digest,"\n")))
+    if !starts_with(text,end,line) { return Err("carried manifest differs from package locks") }
+    frame(dst,name)
+    frame(dst,digest)
+    previous=name
+    at=end+line.len
+  }
+  Ok()
+}
+
+pub fn packages(in p:Packed,row:usize,in mods:Vec[Module])->Result[Packages,Bytes] = {
+  let mut files=Vec[PackageFile]()
+  if !has(p.doc,row,"packages") {
+    for i in 0..mods.len {
+      if mods[i].role=="package" { return Err("package module needs lock digests") }
+    }
+    return Ok(Packages("","",move(files),""))
+  }
+  let locks=field(p.doc,row,"packages")?
+  let names=object(p.doc,locks)?
+  let rows=array(p.doc,field(p.doc,row,"package_files")?)?
+  if names.len==0 || names.len>256 || rows.len>4096 { return Err("invalid package or file count") }
+  let seen=word_map()
+  for i in 0..rows.len {
+    let id=p.doc.items[rows.start+i]
+    let name=value(p.doc,id,"package")?
+    let path=value(p.doc,id,"path")?
+    let source=value(p.doc,id,"source")?
+    if object(p.doc,id)?.len!=3 || !has(p.doc,locks,name) || !valid_path(path) {
+      return Err("invalid package file")
+    }
+    let key=join_bytes(join_bytes(name,"/"),path)
+    if map_has(seen,key) { return Err("duplicate package file") }
+    map_put(seen,key,i)
+    files.push(PackageFile(name,path,source,order_key(path)))
+  }
+  for i in 0..mods.len {
+    let m=mods[i]
+    if m.id=="" { return Err("package bundles require module identities") }
+    let path=m.path
+    if m.role=="project" && has(p.doc,locks,path[0..find_byte(path,0,46)]) {
+      return Err("project shadows a locked package")
+    }
+    if m.role=="package" && (!map_has(seen,m.id) || files[map_get(seen,m.id)].source!=m.source) {
+      return Err("package module differs from its locked tree")
+    }
+  }
+  sort_by(mut files[0..files.len],file_order)
+  let manifest=buffer()
+  let mut at=0
+  for i in 0..names.len {
+    let f=p.doc.fields[names.start+i]
+    let name=f.key
+    let digest=string(p.doc,f.val)?
+    if !identifier(name) || name=="std" || !valid_digest(digest) { return Err("invalid package lock") }
+    let dst=buffer()
+    let mut nested=0
+    while at<files.len && files[at].package==name decreases files.len-at {
+      let file=files[at]
+      at=at+1
+      if file.path=="slop.packages" then { nested=at }
+      else {
+        frame(dst,file.path)
+        frame(dst,file.source)
+      }
+    }
+    if nested!=0 { carried_rows(p.doc,locks,files[nested-1].source,dst)? }
+    if sha256(buf_take_bytes(dst))!=digest { return Err("package tree differs from its lock digest") }
+    buf_append(manifest,name)
+    buf_append(manifest," ../packages/")
+    buf_append(manifest,name)
+    buf_push(manifest,32)
+    buf_append(manifest,digest)
+    buf_push(manifest,10)
+  }
+  Ok(Packages(part(p,locks),raw(p,row,"package_files")?,move(files),buf_take_bytes(manifest)))
+}

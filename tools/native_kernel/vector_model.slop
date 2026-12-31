@@ -79,3 +79,17 @@ pub fn vector_model(owner:Function,dst:Buffer,kinds:Words,bits:usize)->Result[Un
        "(and (>= header 0) (<= header header_bound) (>= length 0) (<= length room))",
        "(and (<= length block) (<= (+ block header) PTR))")
 }
+
+// A writable range includes the empty one, whose pointer can be just
+// beyond the allocation. Only a live index may be used for a store.
+pub fn range_model(owner:Function,dst:Buffer,kinds:Words,bits:usize)->Result[Unit,Fail] = {
+  let mut m=model(owner,dst,kinds,"vector",bits)
+  variables(mut m,"width maximum cap length lo hi i","Int")
+  goal(mut m,"writable range stays inside the allocation",
+       "(and (> width 0) (>= lo 0) (and (<= lo hi) (<= hi length)) (<= length cap) (<= (* cap width) maximum))",
+       "(and (>= (* lo width) 0) (<= (* lo width) (* hi width)) (<= (* hi width) (* length width)) (<= (* length width) (* cap width)) (<= (* hi width) maximum))")?
+  define(mut m,"at","(+ lo i)")?
+  goal(mut m,"replacement through a writable range stays inside it",
+       "(and (> width 0) (>= lo 0) (>= i 0) (< i (- hi lo)) (<= (* hi width) maximum))",
+       "(and (<= (* lo width) (* at width)) (<= (+ (* at width) width) (* hi width)) (<= (+ (* at width) width) maximum))")
+}

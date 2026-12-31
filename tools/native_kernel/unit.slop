@@ -24,7 +24,8 @@ pub type Program = {
   tree:Vec[Syntax],refs:Words,params:Vec[Param],funcs:Vec[Function],symbols:WordMap,
   bits:usize,entry:Bytes,descriptor:Bytes,checker:Bytes,
   types:WordMap,layouts:Vec[Layout],rules:Words,visible:WordMap,
-  order:Words,groups:Words,recursive:Words,frames:usize,vectors:Bool,folds:usize
+  order:Words,groups:Words,recursive:Words,frames:usize,vectors:Bool,folds:usize,
+  writable:Bool,runtime:Words,logical:Words
 }
 
 pub fn at(in p:Program,span:Span,i:usize)->usize = word_get(p.refs,span.first+i)
@@ -127,6 +128,10 @@ fn profile(mut p:Program)->Bytes = {
   }
   for i in 0..p.params.len {
     let arg=p.params[i]
+    if arg.mode=="exclusive_slice" {
+      p.writable=true
+      p.vectors=true
+    }
     if arg.mode=="borrowed" {
       if arg.ty=="u8" then { bytes=true } else { slices=true }
     }
@@ -221,16 +226,16 @@ fn read_function(mut p:Program,n:Syntax,file:usize,visible generic:Bool)->Result
   let mut writes=0
   for i in 0..arity(groups) {
     let g=child(p,groups,i)
-    if (g.kind!="values" && g.kind!="exclusive" && g.kind!="shared" && g.kind!="borrowed") ||
+    if (g.kind!="values" && g.kind!="exclusive" && g.kind!="shared" && g.kind!="borrowed" && g.kind!="exclusive_slice") ||
        arity(g)<2 { return Err(Fail) }
     let ty=child(p,g,arity(g)-1)
     if ty.kind!="NAME" && ty.kind!="type_apply" { return Err(Fail) }
-    if g.kind=="borrowed" && !integer(ty.text) { return Err(Fail) }
+    if (g.kind=="borrowed" || g.kind=="exclusive_slice") && !integer(ty.text) { return Err(Fail) }
     for j in 0..arity(g)-1 {
       let v=child(p,g,j)
       if v.kind!="NAME" || v.text=="out" || map_has(seen,v.text) { return Err(Fail) }
       map_put(seen,v.text,1)
-      if g.kind=="exclusive" { writes=writes+1 }
+      if g.kind=="exclusive" || g.kind=="exclusive_slice" { writes=writes+1 }
       p.params.push(Param(v.text,ty.text,g.kind))
     }
   }
@@ -543,7 +548,7 @@ pub fn read_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Program,Fail] 
     buf_push(dst,34)
   }
   let mut p=Program(Vec[Syntax](),words(0),Vec[Param](),Vec[Function](),word_map(),bits,entry,"","scalar",
-                    word_map(),Vec[Layout](),words(0),visible_types,words(0),words(0),words(0),0,false,0)
+                    word_map(),Vec[Layout](),words(0),visible_types,words(0),words(0),words(0),0,false,0,false,words(0),words(0))
   p.tree.push(Syntax("",0,0,"","",Span(0,0),""))
   let defs=j_arr(d,field(d,r,"definitions")?)?
   if defs.len==0 || defs.len>128 { return Err(Fail) }

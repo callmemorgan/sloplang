@@ -1,0 +1,313 @@
+// Recover each library exactly once, dependencies before callers. The flat
+// table stores paths into one source table. A digest covers a complete file,
+// including all reachable rows, even for a branch shared by several parents.
+use tools.native_kernel.base64.{base64,binary}
+use tools.native_kernel.bundle_packages.{Module,Packages,identifier,modules,packages,valid_digest}
+use tools.native_kernel.canonical.{Packed,array,field,has,max_evidence,object,packed,part,raw,string,value}
+use tools.native_kernel.cert.{max_cert_size,validate_certificate_at}
+use tools.native_kernel.json.{JSpan,JVal,JsonDoc}
+use tools.native_kernel.sha256.{sha256}
+use tools.native_kernel.wasm_binary.{Wasm,attach,max_code,max_exports,read_wasm,split}
+
+pub type Library = {
+  digest:Bytes,format:Bytes,code:Bytes,wasm:Wasm,modules:Vec[Module],packages:Packages,
+  certificate:Bytes,code_certificate:Bytes,direct:Vec[Bytes],below:Vec[Bytes]
+}
+pub type Graph = {nodes:Vec[Library],index:WordMap}
+type Table = {rows:JSpan,sources:WordMap,keys:WordMap,visiting:Words}
+
+fn exports(in d:JsonDoc,id:usize)->Result[Vec[Bytes],Bytes] = {
+  let a=array(d,field(d,id,"exports")?)?
+  if a.len==0 || a.len>max_exports() { return Err("expected 1 to 64 exports") }
+  let seen=word_map()
+  let mut names=Vec[Bytes]()
+  for i in 0..a.len {
+    let name=string(d,d.items[a.start+i])?
+    if name.len>200 || !identifier(name) || name[0]==95 || name=="memory" ||
+       name=="main" || map_has(seen,name) { return Err("invalid or duplicate export name") }
+    map_put(seen,name,1)
+    names.push(name)
+  }
+  Ok(move(names))
+}
+
+fn links(in d:JsonDoc,id:usize)->Result[Vec[Bytes],Bytes] = {
+  let unit=field(d,field(d,id,"certificate")?,"unit")?
+  let fields=object(d,unit)?
+  let mut keys=Vec[Bytes]()
+  if has(d,unit,"component_sha256") {
+    let k=field(d,unit,"component_sha256")?
+    match d.vals[k] {
+      JStr(s)=>{ keys.push(s) },
+      JArr(a)=>{
+        if a.len<2 || a.len>=256 { return Err("invalid dependency count") }
+        for j in 0..a.len { keys.push(string(d,d.items[a.start+j])?) }
+      },
+      JBool(b)=>{ return Err("invalid component digest") },
+      JNum(n)=>{ return Err("invalid component digest") },
+      JObj(o)=>{ return Err("invalid component digest") },
+      JNull=>{ return Err("invalid component digest") }
+    }
+    for j in 0..keys.len {
+      if !valid_digest(keys[j]) || j>0 && compare_bytes(keys[j-1],keys[j])!=0 {
+        return Err("expected distinct component digests in order")
+      }
+    }
+  }
+  Ok(move(keys))
+}
+
+// All mandatory fields are fetched and type checked by the reader. Count
+// the two optional extensions separately so unknown fields cannot slip in.
+fn extensions(in p:Packed,id required:usize)->Result[Bytes,Bytes] = {
+  let cert=object(p.doc,field(p.doc,id,"certificate")?)?
+  let locked=has(p.doc,id,"packages")
+  let proof=has(p.doc,id,"code_certificate")
+  if locked!=has(p.doc,id,"package_files") ||
+     object(p.doc,id)?.len!=required+(if locked then 2 else 0)+(if proof then 1 else 0) {
+    return Err("unknown or missing evidence field")
+  }
+  if !proof { return Ok("") }
+  let code=field(p.doc,id,"code_certificate")?
+  let fields=object(p.doc,code)?
+  Ok(part(p,code))
+}
+
+fn make_library(in p:Packed,id:usize,digest format code proof:Bytes,in mods:Vec[Module],
+                in direct:Vec[Bytes],below:WordMap)->Result[Library,Bytes] = {
+  let names=exports(p.doc,id)?
+  let wasm=read_wasm(code,names)?
+  let locks=packages(p,id,mods)?
+  let cert=raw(p,id,"certificate")?
+  let mut sources=Vec[Module]()
+  for i in 0..mods.len { sources.push(mods[i]) }
+  let mut deps=Vec[Bytes]()
+  for i in 0..direct.len { deps.push(direct[i]) }
+  let mut reachable=Vec[Bytes]()
+  for i in 0..map_len(below) { reachable.push(map_key(below,i)) }
+  Ok(Library(digest,format,code,move(wasm),move(sources),move(locks),cert,proof,move(deps),move(reachable)))
+}
+
+fn strings_json(dst:Buffer,in w:Wasm)->Unit = {
+  buf_push(dst,91)
+  for i in 0..w.bodies.len {
+    if i!=0 { buf_push(dst,44) }
+    buf_push(dst,34)
+    buf_append(dst,w.bodies[i].name)
+    buf_push(dst,34)
+  }
+  buf_push(dst,93)
+}
+
+// The only embedded binary is a standalone leaf, so restoration never
+// recurses through nested files. Larger closures use canonical table rows.
+fn restore(in p:Packed,table:Table,in g:Graph,in lib:Library)->Result[Bytes,Bytes] = {
+  let dst=buffer()
+  buf_append(dst,"{\"certificate\":")
+  buf_append(dst,lib.certificate)
+  if lib.code_certificate!="" {
+    buf_append(dst,",\"code_certificate\":")
+    buf_append(dst,lib.code_certificate)
+  }
+  if lib.format=="slop-composition-1" {
+    let index=map_get(g.index,lib.direct[0])
+    let leaf=restore(p,table,g,g.nodes[index])?
+    buf_append(dst,",\"component\":\"")
+    buf_append(dst,base64(leaf))
+    buf_push(dst,34)
+  } else if lib.format=="slop-composition-2" {
+    buf_append(dst,",\"code_sha256\":\"")
+    buf_append(dst,sha256(lib.code))
+    buf_append(dst,"\",\"components\":{")
+    let included=word_map()
+    for j in 0..lib.below.len { map_put(included,lib.below[j],1) }
+    let mut first=true
+    for i in 0..table.rows.len {
+      let row=p.doc.fields[table.rows.start+i]
+      if !map_has(included,row.key) { continue }
+      if !first { buf_push(dst,44) }
+      first=false
+      buf_push(dst,34)
+      buf_append(dst,row.key)
+      buf_append(dst,"\":")
+      buf_append(dst,part(p,row.val))
+    }
+    buf_push(dst,125)
+  }
+  buf_append(dst,",\"entry\":\"")
+  buf_append(dst,lib.modules[0].path)
+  buf_append(dst,"\",\"exports\":")
+  strings_json(dst,lib.wasm)
+  buf_append(dst,",\"format\":\"")
+  buf_append(dst,lib.format)
+  buf_append(dst,"\",\"modules\":[")
+  for i in 0..lib.modules.len {
+    if i>0 { buf_push(dst,44) }
+    buf_append(dst,lib.modules[i].row)
+  }
+  buf_push(dst,93)
+  if lib.packages.locks!="" {
+    buf_append(dst,",\"package_files\":")
+    buf_append(dst,lib.packages.rows)
+    buf_append(dst,",\"packages\":")
+    buf_append(dst,lib.packages.locks)
+  }
+  buf_append(dst,",\"target\":\"wasm32-wasi\"}")
+  if buf_size(dst)>max_evidence() { return Err("restored evidence exceeds size limit") }
+  Ok(attach(lib.code,buf_take_bytes(dst)))
+}
+
+fn visit(in p:Packed,table:Table,in sources:Vec[Module],mut g:Graph,key:Bytes)->Result[Unit,Bytes] = {
+  if map_has(g.index,key) { return Ok() }
+  if !map_has(table.keys,key) { return Err("missing certified component") }
+  let slot=map_get(table.keys,key)
+  if word_get(table.visiting,slot)!=0 { return Err("cycle in certified components") }
+  word_set(table.visiting,slot,1)
+  let r=p.doc.fields[table.rows.start+slot].val
+  let proof=extensions(p,r,4)?
+  let direct=links(p.doc,r)?
+  let below=word_map()
+  for i in 0..direct.len {
+    let dep=direct[i]
+    visit(p,table,sources,mut g,dep)?
+    map_put(below,dep,1)
+    let node=map_get(g.index,dep)
+    for j in 0..g.nodes[node].below.len { map_put(below,g.nodes[node].below[j],1) }
+  }
+  let paths=array(p.doc,field(p.doc,r,"modules")?)?
+  if paths.len==0 || paths.len>=256 { return Err("invalid component module count") }
+  let mut mods=Vec[Module]()
+  let seen=word_map()
+  for i in 0..paths.len {
+    let name=string(p.doc,p.doc.items[paths.start+i])?
+    if map_has(seen,name) || !map_has(table.sources,name) { return Err("unexpected component module") }
+    map_put(seen,name,1)
+    mods.push(sources[map_get(table.sources,name)])
+  }
+  if mods[0].role!="project" { return Err("component entry must be a project module") }
+  let format=if map_len(below)==0 then "slop-bundle-1"
+             else if map_len(below)==1 then "slop-composition-1" else "slop-composition-2"
+  let code=binary(value(p.doc,r,"code")?)?
+  let lib=make_library(p,r,key,format,code,proof,mods,direct,below)?
+  let mut ok=false
+  scratch {
+    ok=match restore(p,table,g,lib) {
+      Ok(file)=>sha256(file)==key,
+      Err(e)=>false
+    }
+  }
+  if !ok { return Err("component differs from its recorded digest") }
+  word_set(table.visiting,slot,0)
+  map_put(g.index,key,g.nodes.len)
+  g.nodes.push(move(lib))
+  Ok()
+}
+
+fn load(data:Bytes,leaf:Bool,mut g:Graph)->Result[Unit,Bytes] = {
+  let sections=split(data)?
+  let p=packed(sections.evidence)?
+  let r=p.doc.root
+  let format=value(p.doc,r,"format")?
+  if value(p.doc,r,"target")?!="wasm32-wasi" { return Err("expected wasm32-wasi evidence") }
+  if leaf && format!="slop-bundle-1" { return Err("expected a standalone component") }
+  let mods=modules(p)?
+  let mut direct=Vec[Bytes]()
+  let mut required=6
+  if format=="slop-composition-1" {
+    required=7
+    let child=binary(value(p.doc,r,"component")?)?
+    load(child,true,mut g)?
+    direct.push(g.nodes[0].digest)
+  } else if format=="slop-composition-2" {
+    required=8
+    if value(p.doc,r,"code_sha256")?!=sha256(sections.code) { return Err("linked code digest mismatch") }
+    let rows=object(p.doc,field(p.doc,r,"components")?)?
+    if rows.len<2 || rows.len>=256 { return Err("invalid certified component count") }
+    let table=Table(rows,word_map(),word_map(),words(rows.len))
+    for i in 0..rows.len { map_put(table.keys,p.doc.fields[rows.start+i].key,i) }
+    for i in 0..mods.len { map_put(table.sources,mods[i].path,i) }
+    // Graph edges are taken from the root certificate. Apply the same
+    // schema and size bound as a standalone proof, including its newline.
+    let cert=field(p.doc,r,"certificate")?
+    if part(p,cert).len>=max_cert_size() { return Err("source certificate exceeds size limit") }
+    let info=validate_certificate_at(p.doc,cert)?
+    let keys=links(p.doc,r)?
+    for i in 0..keys.len {
+      visit(p,table,mods,mut g,keys[i])?
+      direct.push(keys[i])
+    }
+    if g.nodes.len!=rows.len { return Err("unrelated component in evidence") }
+  } else if format!="slop-bundle-1" { return Err("unknown bundle format") }
+  let proof=extensions(p,r,required)?
+  let key=sha256(data)
+  let lib=make_library(p,r,key,format,sections.code,proof,mods,direct,word_map())?
+  map_put(g.index,key,g.nodes.len)
+  g.nodes.push(move(lib))
+  Ok()
+}
+
+pub fn max_file()->usize = max_code()+max_evidence()
+
+pub fn graph(data:Bytes)->Result[Graph,Bytes] = {
+  if data.len>max_file() { return Err("bundle exceeds file size limit") }
+  let mut g=Graph(Vec[Library](),word_map())
+  load(data,false,mut g)?
+  Ok(move(g))
+}
+
+fn widths(dst:Buffer,items:Bytes)->Unit = {
+  buf_push(dst,91)
+  for i in 0..items.len {
+    if i!=0 { buf_push(dst,44) }
+    buf_append(dst,number_text(widen(items[i])))
+  }
+  buf_push(dst,93)
+}
+
+fn describe(dst:Buffer,in node:Library)->Unit = {
+  buf_append(dst,"{\"sha256\":\"")
+  buf_append(dst,node.digest)
+  buf_append(dst,"\",\"format\":\"")
+  buf_append(dst,node.format)
+  buf_append(dst,"\",\"exports\":")
+  strings_json(dst,node.wasm)
+  buf_append(dst,",\"memory_pages\":")
+  buf_append(dst,number_text(node.wasm.pages))
+  buf_append(dst,",\"memory_limit_pages\":")
+  buf_append(dst,number_text(node.wasm.limit))
+  buf_append(dst,",\"has_code_certificate\":")
+  buf_append(dst,if node.code_certificate=="" then "false" else "true")
+  buf_append(dst,",\"packages\":")
+  buf_append(dst,if node.packages.locks=="" then "{}" else node.packages.locks)
+  buf_append(dst,",\"functions\":[")
+  for i in 0..node.wasm.bodies.len {
+    let f=node.wasm.bodies[i]
+    if i!=0 { buf_push(dst,44) }
+    buf_append(dst,"{\"name\":\"")
+    buf_append(dst,f.name)
+    buf_append(dst,"\",\"parameters\":")
+    widths(dst,f.signature.params)
+    buf_append(dst,",\"results\":")
+    widths(dst,f.signature.results)
+    buf_append(dst,",\"body_sha256\":\"")
+    buf_append(dst,f.digest)
+    buf_append(dst,"\"}")
+  }
+  buf_append(dst,"]}")
+}
+
+pub fn inspection(in g:Graph)->Bytes = {
+  let last=g.nodes.len-1
+  let dst=buffer()
+  buf_append(dst,"{\"format\":\"")
+  buf_append(dst,g.nodes[last].format)
+  buf_append(dst,"\",\"root_sha256\":\"")
+  buf_append(dst,g.nodes[last].digest)
+  buf_append(dst,"\",\"nodes\":[")
+  for i in 0..g.nodes.len {
+    if i!=0 { buf_push(dst,44) }
+    describe(dst,g.nodes[i])
+  }
+  buf_append(dst,"]}")
+  buf_take_bytes(dst)
+}

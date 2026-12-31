@@ -1,0 +1,132 @@
+// A strict JSON parse establishes the tree and all token boundaries. Check
+// the unique spelling of each token too, keeping canonical subdocuments
+// intact for hashing. Integer tokens can exceed the proof arithmetic width.
+use std.option.{Option}
+use tools.native_kernel.bigint.{big_pool}
+use tools.native_kernel.json.{JSpan,JVal,JsonDoc,obj_get,parse_json}
+use tools.native_kernel.order.{before}
+
+pub type Packed = {doc:JsonDoc,bytes:Bytes,starts:Words,ends:Words}
+
+pub fn field(in d:JsonDoc,id:usize,key:Bytes)->Result[usize,Bytes] = match obj_get(d,id,key) {
+  Some(n)=>Ok(n), None=>Err("missing evidence field")
+}
+
+pub fn has(in d:JsonDoc,id:usize,key:Bytes)->Bool = match obj_get(d,id,key) {
+  Some(n)=>true, None=>false
+}
+
+pub fn object(in d:JsonDoc,id:usize)->Result[JSpan,Bytes] = match d.vals[id] {
+  JObj(s)=>Ok(s), JStr(x)=>Err("expected object"), JArr(a)=>Err("expected object"),
+  JNum(n)=>Err("expected object"), JBool(b)=>Err("expected object"), JNull=>Err("expected object")
+}
+
+pub fn array(in d:JsonDoc,id:usize)->Result[JSpan,Bytes] = match d.vals[id] {
+  JArr(s)=>Ok(s), JStr(x)=>Err("expected array"), JObj(a)=>Err("expected array"),
+  JNum(n)=>Err("expected array"), JBool(b)=>Err("expected array"), JNull=>Err("expected array")
+}
+
+pub fn string(in d:JsonDoc,id:usize)->Result[Bytes,Bytes] = match d.vals[id] {
+  JStr(s)=>Ok(s), JArr(x)=>Err("expected string"), JObj(a)=>Err("expected string"),
+  JNum(n)=>Err("expected string"), JBool(b)=>Err("expected string"), JNull=>Err("expected string")
+}
+
+pub fn value(in d:JsonDoc,id:usize,key:Bytes)->Result[Bytes,Bytes] = string(d,field(d,id,key)?)
+
+pub fn part(in p:Packed,id:usize)->Bytes = {
+  let data=p.bytes
+  data[word_get(p.starts,id)..word_get(p.ends,id)]
+}
+pub fn raw(in p:Packed,id:usize,key:Bytes)->Result[Bytes,Bytes] = {
+  Ok(part(p,field(p.doc,id,key)?))
+}
+
+// parse_json has checked UTF-8, surrogate pairs, and the syntax of escapes.
+// json.dumps(ensure_ascii=True) escapes every code point outside 32..126,
+// using lowercase hex unless one of the seven short escapes applies.
+fn quoted(src:Bytes,start:usize)->Result[usize,Bytes] = {
+  let mut i=start+1
+  while i<src.len decreases src.len-i {
+    let c=src[i]
+    i=i+1
+    if c==34 { return Ok(i) }
+    if c>126 { return Err("expected ASCII evidence") }
+    if c!=92 { continue }
+    let esc=src[i]
+    i=i+1
+    if esc==47 { return Err("non-canonical JSON escape") }
+    if esc!=117 { continue }
+    let mut cp=0
+    for j in 0..4 {
+      let x=find_byte("0123456789abcdef",0,src[i+j])
+      if x==16 { return Err("expected lowercase JSON escape") }
+      cp=cp*16+x
+    }
+    if cp>=32 && cp<127 || cp==8 || cp==9 || cp==10 || cp==12 || cp==13 {
+      return Err("non-canonical JSON escape")
+    }
+    i=i+4
+  }
+  Err("unterminated string")
+}
+
+fn canonical(in p:Packed,id start:usize)->Result[usize,Bytes] = {
+  let src=p.bytes
+  word_set(p.starts,id,start)
+  let mut i=start
+  if src[i]<=32 { return Err("unexpected whitespace in evidence") }
+  match p.doc.vals[id] {
+    JNull=>{ i=i+4 },
+    JBool(b)=>{ i=i+(if b then 4 else 5) },
+    JNum(n)=>{
+      if starts_with(src,i,"-0") { return Err("non-canonical JSON integer") }
+      i=skip_any(src,i,"-0123456789")
+    },
+    JStr(s)=>{ i=quoted(src,i)? },
+    JArr(a)=>{
+      i=i+1
+      for j in 0..a.len {
+        if j!=0 {
+          if src[i]!=44 { return Err("non-canonical array") }
+          i=i+1
+        }
+        i=canonical(p,p.doc.items[a.start+j],i)?
+      }
+      if src[i]!=93 { return Err("non-canonical array") }
+      i=i+1
+    },
+    JObj(o)=>{
+      i=i+1
+      for j in 0..o.len {
+        let f=p.doc.fields[o.start+j]
+        if j!=0 {
+          if src[i]!=44 || !before(p.doc.fields[o.start+j-1].key,f.key) {
+            return Err("expected sorted evidence fields without whitespace")
+          }
+          i=i+1
+        }
+        if src[i]!=34 { return Err("non-canonical object key") }
+        i=quoted(src,i)?
+        if src[i]!=58 { return Err("non-canonical object") }
+        i=canonical(p,f.val,i+1)?
+      }
+      if src[i]!=125 { return Err("non-canonical object") }
+      i=i+1
+    }
+  }
+  word_set(p.ends,id,i)
+  Ok(i)
+}
+
+pub fn max_evidence()->usize = 12*1024*1024
+
+pub fn packed(data:Bytes)->Result[Packed,Bytes] = {
+  if data.len==0 { return Err("missing slop.evidence") }
+  if data.len>max_evidence() { return Err("evidence exceeds the size limit") }
+  let mut bp=big_pool()
+  let doc=parse_json(data,mut bp)?
+  let n=doc.vals.len
+  let p=Packed(move(doc),data,words(n),words(n))
+  if canonical(p,p.doc.root,0)?!=data.len { return Err("non-canonical evidence") }
+  Ok(move(p))
+}

@@ -15,13 +15,19 @@
 //     Validates CERT.proof strictly (<= 8 MiB, schema, unit, question hashes)
 //     and checks every question against Q.json under a shared work budget.
 //
+//   slop-verify --inspect-bundle FILE
+//   slop-verify --verify-bundle-sources FILE --work-dir DIR --project ROOT --slopc PATH [--component FILE]...
+//
 //   slop-verify [--target native|wasm32-wasi] (--encode-unit UNIT | --verify-unit UNIT CERT)
 
 use std.inspect.{InspectError,ReadError,read_regular}
 use std.option.{Option}
 use tools.native_kernel.bigint.{big_pool,big_pool_copy}
 use tools.native_kernel.cert.{decide_question_obj,default_cert_work,default_question_work,max_cert_size,validate_certificate_doc,verify_cert_against_questions}
-use tools.native_kernel.encode.{Encoded,encode_unit}
+use tools.native_kernel.encode.{Encoded,encode_unit,verify_unit}
+use tools.native_kernel.bundle.{graph,inspection,max_file}
+use tools.native_kernel.bundle_source.{replay}
+use tools.native_kernel.sha256.{sha256}
 use tools.native_kernel.json.{JVal,obj_get,parse_json}
 
 fn read_stdin_bounded(limit:usize)->Result[Bytes,Bytes] = {
@@ -191,25 +197,9 @@ fn load_unit(path target:Bytes,max_size:usize)->Result[Encoded,Bytes] = {
   }
 }
 
-fn verify_unit(encoded:Encoded,cert_path:Bytes,budget_init:i64)->Result[usize,Bytes] = {
-  let data=read_input(cert_path,max_cert_size(),true)?
-  let mut bp=big_pool()
-  let cert=parse_json(data,mut bp)?
-  let info=validate_certificate_doc(cert)?
-  if info.questions.len!=word_len(encoded.kinds) {
-    return Err("the certificate includes missing or unused questions")
-  }
-  // The kernel decides satisfiability. The encoder determines which
-  // answer establishes the source claim, independently of the evidence.
-  for i in 0..info.questions.len {
-    let row=cert.items[info.questions.start+i]
-    let kind=word_get(encoded.kinds,i)
-    let witness=match obj_get(cert,row,"witness") { Some(id) => true, None => false }
-    if (kind==0 && witness) || (kind==1 && !witness) { return Err("invalid evidence for question") }
-  }
-  let questions=parse_json(encoded.questions,mut bp)?
-  let mut budget=budget_init
-  verify_cert_against_questions(cert,questions,bp,mut budget)
+fn verify_path(encoded:Encoded,path:Bytes,budget:i64)->Result[usize,Bytes] = {
+  let data=read_input(path,max_cert_size(),true)?
+  verify_unit(encoded,data,budget)
 }
 
 fn unit_usage()->usize = {
@@ -229,7 +219,7 @@ fn run_unit(path target cert_path:Bytes,budget:i64,max_size:usize)->usize = {
     print_line(encoded.questions)
     return 0
   }
-  match verify_unit(encoded,cert_path,budget) {
+  match verify_path(encoded,cert_path,budget) {
     Ok(count) => {
       write_num(count)
       print_line(" accepted, 0 rejected")
@@ -336,7 +326,71 @@ fn run_batch(in files:Vec[Bytes],budget_val:i64,use_shared:Bool,max_size:usize)-
   if rejected==0 && accepted>0 then 0 else 1
 }
 
+fn read_bundle(path:Bytes)->Result[Bytes,Bytes] = {
+  if path=="" || path=="-" { return Err("expected a regular bundle file") }
+  match read_input(path,max_file(),false) {
+    Ok(data)=>Ok(data),
+    Err(msg)=>Err(if msg=="certificate exceeds the size limit" then "bundle exceeds file size limit" else msg)
+  }
+}
+
+fn bundle_command(inspect:Bool)->Result[Bytes,Bytes] = {
+  if argc()<2 || (inspect && argc()!=2) { return Err("expected one bundle file") }
+  let path=arg(1)
+  let data=read_bundle(path)?
+  let g=graph(data)?
+  if inspect { return Ok(inspection(g)) }
+  let mut work=""
+  let mut project=""
+  let mut compiler=""
+  let mut pins=Vec[Bytes]()
+  let mut snapshots=Vec[Bytes]()
+  let seen=word_map()
+  let mut i=2
+  while i<argc() decreases argc()-i {
+    if i+1>=argc() || arg(i+1)=="" { return Err("missing bundle option value") }
+    let flag=arg(i)
+    let item=arg(i+1)
+    i=i+2
+    if flag=="--work-dir" && work=="" then { work=item }
+    else if flag=="--project" && project=="" then { project=item }
+    else if flag=="--slopc" && compiler=="" then { compiler=item }
+    else if flag=="--component" {
+      let file=read_bundle(item)?
+      let key=sha256(file)
+      if map_has(seen,key) || !map_has(g.index,key) || key==g.nodes[g.nodes.len-1].digest {
+        return Err("expected a distinct pinned dependency")
+      }
+      map_put(seen,key,1)
+      pins.push(item)
+      snapshots.push(file)
+    } else { return Err("unknown or duplicate bundle option") }
+  }
+  if work=="" || project=="" || compiler=="" {
+    return Err("expected --work-dir DIR --project ROOT --slopc PATH")
+  }
+  let count=replay(g,work,project,compiler)?
+  for j in 0..pins.len {
+    if read_bundle(pins[j])?!=snapshots[j] { return Err("component changed during verification") }
+  }
+  if read_bundle(path)?!=data { return Err("bundle changed during verification") }
+  let summary=join_bytes("verified bundle sources: ",number_text(g.nodes.len))
+  Ok(join_bytes(join_bytes(summary," nodes, "),join_bytes(number_text(count)," source questions")))
+}
+
 fn main()->usize = {
+  if argc()>0 && (arg(0)=="--inspect-bundle" || arg(0)=="--verify-bundle-sources") {
+    return match bundle_command(arg(0)=="--inspect-bundle") {
+      Ok(summary)=>{
+        print_line(summary)
+        0
+      },
+      Err(issue)=>{
+        err_line(issue)
+        1
+      }
+    }
+  }
   let mut files=Vec[Bytes]()
   let mut parse_cert_path=""
   let mut cert_path=""

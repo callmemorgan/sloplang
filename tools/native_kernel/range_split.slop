@@ -1,0 +1,244 @@
+// Reproduce lab/range_split.py's source obligations for writable slices.
+// Terms use distinct ids for fresh binders. Never substitute a free term
+// into a scope which could capture it.
+use tools.native_kernel.arithmetic.{compare}
+use tools.native_kernel.bigint.{Fail}
+use tools.native_kernel.terms.{Term,Terms,binder,conjunction,expects_whole,identical_terms,junction,part,prove_goal,read_cell,two}
+
+type Range = {path:Words,index:usize,inside:usize,body:usize}
+
+fn range(in t:Terms,id:usize)->Range = {
+  let guards=words(0)
+  let mut k=id
+  while k>0 decreases k {
+    let n=t.nodes[k]
+    if n.op=="=>" {
+      word_push(guards,part(t,k,0))
+      k=part(t,k,1)
+    } else if n.op=="and" && n.count==1 then { k=part(t,k,0) }
+    else { break }
+  }
+  if t.nodes[k].op=="forall" {
+    let body=part(t,k,1)
+    if t.nodes[body].op=="=>" {
+      return Range(guards,part(t,k,0),part(t,body,0),part(t,body,1))
+    }
+  }
+  Range(guards,0,0,0)
+}
+
+// A term's children precede it. Mark only reachable nodes, visiting shared
+// subexpressions once even if a substituted equation uses them many times.
+fn reachable(in t:Terms,root:usize)->Words = {
+  let seen=words(root+1)
+  word_set(seen,root,1)
+  for i in 0..root {
+    let id=root-i
+    if word_get(seen,id)==0 { continue }
+    for j in 0..t.nodes[id].count { word_set(seen,part(t,id,j),1) }
+  }
+  seen
+}
+
+fn contains_id(in t:Terms,id target:usize)->Bool =
+  id>=target && word_get(reachable(t,id),target)!=0
+
+fn rebuild(mut t:Terms,id:usize,values memo:Words,depth:usize)->Result[usize,Fail] = {
+  if depth>128 { return Err(Fail) }
+  if word_get(values,id)!=0 { return Ok(word_get(values,id)) }
+  if word_get(memo,id)!=0 { return Ok(word_get(memo,id)) }
+  let n=t.nodes[id]
+  if n.count==0 { return Ok(id) }
+  let offset=word_len(t.args)
+  for i in 0..n.count { word_push(t.args,0) }
+  let mut changed=false
+  for i in 0..n.count {
+    let old=part(t,id,i)
+    let next=rebuild(mut t,old,values,memo,depth+1)?
+    word_set(t.args,offset+i,next)
+    if old!=next { changed=true }
+  }
+  let mut result=id
+  if changed {
+    result=t.nodes.len
+    t.nodes.push(Term(n.op,n.atom,offset,n.count,n.boolean))
+  }
+  word_set(memo,id,result)
+  Ok(result)
+}
+
+fn put(mut t:Terms,id from to:usize)->Result[usize,Fail] = {
+  if id<from { return Ok(id) }
+  let values=words(t.nodes.len)
+  word_set(values,from,to)
+  let memo=words(t.nodes.len)
+  rebuild(mut t,id,values,memo,0)
+}
+
+// A matching equation of a prior range leaves only the guards and the
+// containment of the two intervals to establish.
+fn already(mut t:Terms,want:Range)->Result[usize,Fail] = {
+  let ways=words(0)
+  for i in 0..word_len(t.facts) {
+    let known=range(t,word_get(t.facts,i))
+    if known.index==0 || contains_id(t,known.body,want.index) || contains_id(t,known.inside,want.index) { continue }
+    let body=put(mut t,known.body,known.index,want.index)?
+    if !identical_terms(t,body,want.body)? { continue }
+    let covered=put(mut t,known.inside,known.index,want.index)?
+    let guard=conjunction(mut t,known.path)
+    word_push(ways,two(mut t,"and",guard,covered))
+  }
+  if word_len(ways)==0 { return Ok(0) }
+  let possible=if word_len(ways)==1 then word_get(ways,0) else junction(mut t,"or",ways)
+  let inner=two(mut t,"=>",want.inside,possible)
+  let all=binder(mut t,"forall",want.index,inner)
+  let path=conjunction(mut t,want.path)
+  Ok(two(mut t,"=>",path,all))
+}
+
+fn names(in t:Terms,id:usize,known:WordMap,add:Bool)->Bool = {
+  let seen=reachable(t,id)
+  for k in 1..id+1 {
+    if word_get(seen,k)==0 { continue }
+    let n=t.nodes[k]
+    if n.op=="Int" || n.op=="Bool" || n.op=="read" || n.op=="array" {
+      if add then map_put(known,n.atom,1)
+      else if !map_has(known,n.atom) { return false }
+    }
+  }
+  true
+}
+
+fn previous(mut t:Terms,w:Range,store:usize)->Result[usize,Fail] = {
+  let at=part(t,store,1)
+  let prior=part(t,store,0)
+  let seen=reachable(t,w.body)
+  let values=words(t.nodes.len)
+  for i in 1..w.body+1 {
+    if word_get(seen,i)==0 || t.nodes[i].op!="select" || part(t,i,0)!=store { continue }
+    let pos=part(t,i,1)
+    let mut direct=pos==w.index
+    if t.nodes[pos].op=="+" {
+      for j in 0..2 {
+        let other=t.nodes[part(t,pos,1-j)]
+        if part(t,pos,j)==w.index && other.op=="int" && other.atom=="0" { direct=true }
+      }
+    }
+    if direct { word_set(values,i,read_cell(mut t,prior,pos)) }
+  }
+  let memo=words(t.nodes.len)
+  let body=rebuild(mut t,w.body,values,memo,0)?
+  let different=compare(mut t,"!=",w.index,at)?
+  let inside=two(mut t,"and",w.inside,different)
+  let known=already(mut t,Range(w.path,w.index,inside,body))?
+  if known!=0 { return Ok(known) }
+  let claim=two(mut t,"=>",inside,body)
+  let all=binder(mut t,"forall",w.index,claim)
+  Ok(under(mut t,w.path,all))
+}
+
+fn under(mut t:Terms,guards:Words,claim:usize)->usize = {
+  let mut result=claim
+  for i in 0..word_len(guards) {
+    result=two(mut t,"=>",word_get(guards,word_len(guards)-1-i),result)
+  }
+  result
+}
+
+// Only eliminate definitions that hold on the path shared by both
+// questions. Keep all other assumptions in their original order.
+fn both(mut t:Terms,site path left right:usize)->Result[Unit,Fail] = {
+  let facts=t.facts
+  let keep=words(0)
+  let keys=words(0)
+  let values=words(t.nodes.len)
+  for i in 0..word_len(facts) {
+    let fact=word_get(facts,i)
+    let mut current=fact
+    if path!=0 && t.nodes[fact].op=="=>" && identical_terms(t,part(t,fact,0),path)? {
+      current=part(t,fact,1)
+    }
+    while t.nodes[current].op=="and" && t.nodes[current].count==1 decreases current {
+      current=part(t,current,0)
+    }
+    if t.nodes[current].op=="=" {
+      let key=part(t,current,0)
+      if t.nodes[key].op=="Int" && word_get(values,key)==0 {
+        let memo=words(t.nodes.len)
+        let rhs=part(t,current,1)
+        let v=rebuild(mut t,rhs,values,memo,0)?
+        if !contains_id(t,v,key) {
+          for j in 0..word_len(keys) {
+            let old=word_get(keys,j)
+            word_set(values,old,put(mut t,word_get(values,old),key,v)?)
+          }
+          word_push(keys,key)
+          word_set(values,key,v)
+          continue
+        }
+      }
+    }
+    word_push(keep,fact)
+  }
+  let memo=words(t.nodes.len)
+  let subst=words(0)
+  for i in 0..word_len(keep) {
+    word_push(subst,rebuild(mut t,word_get(keep,i),values,memo,0)?)
+  }
+  let a=rebuild(mut t,left,values,memo,0)?
+  let b=rebuild(mut t,right,values,memo,0)?
+  t.facts=subst
+  prove_goal(mut t,site,a)?
+  prove_goal(mut t,site,b)?
+  t.facts=facts
+  Ok()
+}
+
+pub fn prove_range(mut t:Terms,site condition:usize,writable:Bool,choices:WordMap)->Result[Unit,Fail] = {
+  if !writable { return prove_goal(mut t,site,condition) }
+  let w=range(t,condition)
+  if w.index==0 || map_len(choices)>0 && expects_whole(mut t,site,condition,choices) {
+    return prove_goal(mut t,site,condition)
+  }
+  for i in 0..word_len(t.facts) {
+    if contains_id(t,word_get(t.facts,i),w.index) { return prove_goal(mut t,site,condition) }
+  }
+  // A loop invariant over [0,i) alone cannot establish [0,i+1).
+  // Keep the complete obligation when the body has not changed and
+  // the invariant needs an additional value from this iteration.
+  let upper=if t.nodes[w.inside].op=="and" && t.nodes[w.inside].count==2 then part(t,w.inside,1) else 0
+  let growing=t.nodes[upper].op=="<" && t.nodes[part(t,upper,1)].op=="+"
+  let known=if growing && map_len(choices)==0 then 0 else already(mut t,w)?
+  if known!=0 {
+    let about=word_map()
+    let added=names(t,known,about,true)
+    let facts=t.facts
+    t.facts=words(0)
+    for i in 0..word_len(facts) {
+      let f=word_get(facts,i)
+      if names(t,f,about,false) { word_push(t.facts,f) }
+    }
+    prove_goal(mut t,site,known)?
+    t.facts=facts
+    return Ok()
+  }
+  let body=two(mut t,"=>",w.inside,w.body)
+  let seen=reachable(t,body)
+  let mut store=0
+  for i in 1..body+1 {
+    if word_get(seen,i)==0 { continue }
+    let op=t.nodes[i].op
+    if op=="forall" || op=="lambda" { return prove_goal(mut t,site,condition) }
+    if op=="store" {
+      if store!=0 { return prove_goal(mut t,site,condition) }
+      store=i
+    }
+  }
+  if store==0 || contains_id(t,store,w.index) { return prove_goal(mut t,site,condition) }
+  let left=previous(mut t,w,store)?
+  let index=part(t,store,1)
+  let at=put(mut t,body,w.index,index)?
+  let right=under(mut t,w.path,at)
+  let path=if t.nodes[condition].op=="=>" then part(t,condition,0) else 0
+  both(mut t,site,path,left,right)
+}

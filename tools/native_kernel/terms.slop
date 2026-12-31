@@ -190,6 +190,9 @@ pub fn select_value(mut t:Terms,test yes no:usize)->usize = {
     let x=t.views[a.first]
     let y=t.views[b.first]
     let data=array_choice(mut t,test,x.data,y.data)
+    if x.kind=="fixed" && y.kind=="fixed" && x.len==y.len {
+      return slice_value(mut t,make_view(x.element,data,x.start,x.len,"fixed","",0,0))
+    }
     let start=choose(mut t,test,x.start,y.start)
     let size=choose(mut t,test,x.len,y.len)
     let simple=(x.kind=="literal" || x.number!=0) && (y.kind=="literal" || y.number!=0)
@@ -314,7 +317,9 @@ pub fn identical_terms(in t:Terms,a b:usize)->Result[Bool,Fail] = {
   Ok(left==right)
 }
 
-fn write_question(in t:Terms,root site:usize,helper goal:Bytes)->Result[Unit,Fail] = {
+type Question = {data:Bytes,start:usize}
+
+fn question(in t:Terms,root site:usize,helper goal:Bytes)->Result[Question,Fail] = {
   let dst=buffer()
   buf_append(dst,"[[")
   if helper!="" {
@@ -336,14 +341,19 @@ fn write_question(in t:Terms,root site:usize,helper goal:Bytes)->Result[Unit,Fai
   let rows=Rows(words(t.nodes.len),word_map(),dst,words(max_depth()+1),words(1))
   let index=visit(t,root,0,0,rows,word_map())?
   buf_append(dst,"]]")
-  let data=buf_take_bytes(dst)
+  Ok(Question(buf_take_bytes(dst),start))
+}
+
+fn write_question(in t:Terms,root site:usize,helper goal:Bytes)->Result[Unit,Fail] = {
+  let q=question(t,root,site,helper,goal)?
+  let data=q.data
   if word_len(t.kinds)!=0 { buf_push(t.output,44) }
   buf_append(t.output,"{\"checker\":\"")
   buf_append(t.output,t.checker)
   buf_append(t.output,"\",\"question\":\"")
   buf_append(t.output,sha256(data))
   buf_append(t.output,"\",\"nodes\":")
-  buf_append(t.output,data[start..data.len-1])
+  buf_append(t.output,data[q.start..data.len-1])
   buf_push(t.output,125)
   Ok()
 }
@@ -356,12 +366,32 @@ pub fn ask(mut t:Terms,site test direction:usize)->Result[Unit,Fail] =
 pub fn ask_under(mut t:Terms,site test direction assumption:usize)->Result[Unit,Fail] = {
   if t.invalid || !t.nodes[test].boolean || t.serial>4096 || word_len(t.kinds)>=max_cert_questions() ||
      word_len(t.facts)>max_nodes() { return Err(Fail) }
+  let root=with_facts(mut t,test,assumption)
+  submit(t,root,site,direction,"","")
+}
+
+fn with_facts(mut t:Terms,test assumption:usize)->usize = {
   for i in 0..word_len(t.facts) { word_push(t.args,word_get(t.facts,i)) }
   word_push(t.args,test)
   if assumption!=0 { word_push(t.args,assumption) }
   let count=word_len(t.facts)+(if assumption==0 then 1 else 2)
-  let root=add(mut t,"and","",count,true)
-  submit(t,root,site,direction,"","")
+  add(mut t,"and","",count,true)
+}
+
+// A producer may have proved a range in one question after an attempt
+// to split it failed. A matching digest selects that route only. Both
+// routes derive their own complete obligations and check every answer.
+pub fn expects_whole(mut t:Terms,site condition:usize,choices:WordMap)->Bool = {
+  let test=unary(mut t,"not",condition)
+  let root=with_facts(mut t,test,0)
+  let mut found=false
+  scratch {
+    match question(t,root,site,"","") {
+      Ok(q)=>{ found=map_has(choices,join_bytes(number_text(word_len(t.kinds)),sha256(q.data))) },
+      Err(e)=>()
+    }
+  }
+  found
 }
 
 fn submit(in t:Terms,root site direction:usize,helper goal:Bytes)->Result[Unit,Fail] = {

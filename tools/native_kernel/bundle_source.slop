@@ -1,0 +1,354 @@
+// Replay only the carried source proofs. Each library gets a fresh tree,
+// and a caller may use only the exports of already checked dependencies.
+use std.fs.{cancel_new,create_new,finish_new,write_chunk}
+use std.process.{Status,capture}
+use tools.native_kernel.bigint.{big_pool}
+use tools.native_kernel.bundle.{Graph,Library}
+use tools.native_kernel.canonical.{array,field,has,object,string,value}
+use tools.native_kernel.cert.{default_cert_work,max_cert_size}
+use tools.native_kernel.encode.{verify_program}
+use tools.native_kernel.json.{JsonDoc,parse_json}
+use tools.native_kernel.order.{plan}
+use tools.native_kernel.unit.{Function,Param,Program,integer,read_unit}
+use tools.native_kernel.word_types.{annotate}
+
+fn path(dir name:Bytes)->Bytes = join_bytes(join_bytes(dir,"/"),name)
+
+fn mkdir(dir:Bytes)->Result[Unit,Bytes] = {
+  let mut args=Vec[Bytes]()
+  args.push("/bin/mkdir")
+  args.push(dir)
+  let reply=capture(args,"")
+  if reply.status!=Exited(0) { return Err("cannot create fresh bundle directory") }
+  Ok()
+}
+
+fn write(dir name data:Bytes,created:WordMap)->Result[Unit,Bytes] = {
+  for i in 0..name.len {
+    if name[i]!=47 { continue }
+    let parent=name[0..i]
+    if !map_has(created,parent) {
+      mkdir(path(dir,parent))?
+      map_put(created,parent,1)
+    }
+  }
+  match create_new(path(dir,name)) {
+    Err(e)=>Err("cannot create carried file"),
+    Ok(file)=>match write_chunk(file,data) {
+      Err(e)=>{
+        let closed=cancel_new(file)
+        Err("cannot write carried file")
+      },
+      Ok()=>match finish_new(file) {
+        Ok()=>Ok(), Err(e)=>Err("cannot publish carried file")
+      }
+    }
+  }
+}
+
+fn unpack(in lib:Library,dir:Bytes)->Result[Unit,Bytes] = {
+  mkdir(dir)?
+  let created=word_map()
+  mkdir(path(dir,"project"))?
+  mkdir(path(dir,"std"))?
+  map_put(created,"project",1)
+  map_put(created,"std",1)
+  for i in 0..lib.modules.len {
+    let m=lib.modules[i]
+    // A package module was checked against its tree and is written once below.
+    if m.role!="package" { write(dir,m.file,m.source,created)? }
+  }
+  if lib.packages.locks!="" {
+    for i in 0..lib.packages.files.len {
+      let row=lib.packages.files[i]
+      write(dir,path(path("packages",row.package),row.path),row.source,created)?
+    }
+    write(dir,"project/slop.packages",lib.packages.manifest,created)?
+  }
+  Ok()
+}
+
+fn compile(in lib:Library,dir project compiler:Bytes)->Result[Bytes,Bytes] = {
+  let mut args=Vec[Bytes]()
+  args.push(compiler)
+  args.push("--project")
+  args.push(project)
+  args.push("--focus")
+  args.push(lib.wasm.bodies[0].name)
+  args.push("--json")
+  args.push("--file")
+  args.push(path(dir,lib.modules[0].file))
+  args.push("--root")
+  args.push(path(dir,"project"))
+  args.push("--std-root")
+  args.push(path(dir,"std"))
+  args.push("--target")
+  args.push("wasm32-wasi")
+  args.push("--proof-library")
+  let reply=capture(args,"")
+  if reply.status!=Exited(0) { return Err("slopc refused the carried source unit") }
+  Ok(reply.stdout)
+}
+
+fn loaded(in lib:Library,dir:Bytes,in doc:JsonDoc)->Result[Unit,Bytes] = {
+  let mods=array(doc,field(doc,doc.root,"modules")?)?
+  if mods.len!=lib.modules.len || value(doc,doc.root,"name")?!=lib.wasm.bodies[0].name {
+    return Err("loaded modules or entry differ from bundle")
+  }
+  for i in 0..mods.len {
+    let r=doc.items[mods.start+i]
+    let m=lib.modules[i]
+    if value(doc,r,"path")?!=path(dir,m.file) || value(doc,r,"source")?!=m.source ||
+       lib.packages.locks!="" && value(doc,r,"id")?!=m.id {
+      return Err("loaded module differs from carried source")
+    }
+  }
+  if has(doc,doc.root,"packages")!=(lib.packages.locks!="") { return Err("unexpected compiler packages") }
+  if lib.packages.locks!="" {
+    let id=field(doc,doc.root,"packages")?
+    let locks=object(doc,id)?
+    let mut pool=big_pool()
+    let expected=parse_json(lib.packages.locks,mut pool)?
+    if object(expected,expected.root)?.len!=locks.len { return Err("package lock count differs") }
+    for i in 0..locks.len {
+      let e=doc.fields[locks.start+i]
+      if value(expected,expected.root,e.key)?!=string(doc,e.val)? { return Err("package locks differ") }
+    }
+  }
+  Ok()
+}
+
+fn width(ty:Bytes)->Result[u8,Bytes] = {
+  if !integer(ty) && ty!="Bool" { return Err("expected a scalar WebAssembly value") }
+  Ok(if ty=="i64" || ty=="u64" then 64 else 32)
+}
+
+// The proof descriptor does not contain a Wasm ABI. Derive it from the
+// checked entry module, including the two words for every slice.
+fn check_exports(in p:Program,in lib:Library)->Result[Unit,Bytes] = {
+  let reachable=words(p.funcs.len)
+  let todo=words(0)
+  for i in 0..lib.wasm.bodies.len {
+    let body=lib.wasm.bodies[i]
+    let symbol=join_bytes("0_",body.name)
+    if !map_has(p.symbols,symbol) { return Err("missing source export") }
+    let index=map_get(p.symbols,symbol)
+    let f=p.funcs[index]
+    if !f.exported { return Err("expected a public source export") }
+    word_push(todo,index)
+    word_set(reachable,index,1)
+    let args=buffer()
+    let results=buffer()
+    let mut writes=false
+    for j in 0..f.count {
+      let a=p.params[f.first+j]
+      if (a.ty=="Bytes" && a.mode=="values") ||
+         (a.ty=="u8" && (a.mode=="borrowed" || a.mode=="exclusive_slice")) {
+        if a.mode=="exclusive_slice" { writes=true }
+        buf_push(args,32)
+        buf_push(args,32)
+      } else if a.mode=="values" then buf_push(args,width(a.ty)?)
+      else { return Err("unsupported WebAssembly parameter") }
+    }
+    if f.result!="Unit" || !writes { buf_push(results,width(f.result)?) }
+    if buf_take_bytes(args)!=body.signature.params || buf_take_bytes(results)!=body.signature.results {
+      return Err("WebAssembly signature differs from source export")
+    }
+  }
+  for i in 0..p.funcs.len {
+    if i==word_len(todo) { break }
+    let caller=word_get(todo,i)
+    let f=p.funcs[caller]
+    if f.effects>1 || f.streams!=0 || word_get(p.recursive,caller)!=0 {
+      return Err("unsupported effects or recursion in WebAssembly export")
+    }
+    for j in 0..p.funcs.len {
+      if word_get(p.runtime,caller*p.funcs.len+j)!=0 && word_get(reachable,j)==0 {
+        word_set(reachable,j,1)
+        word_push(todo,j)
+      }
+    }
+  }
+  Ok()
+}
+
+// Retain just the checked declarations needed by later callers.
+type Interface = {functions:Vec[Function],params:Vec[Param],restricted:Bool}
+
+fn save(in p:Program)->Interface = {
+  let mut funcs=Vec[Function]()
+  let mut params=Vec[Param]()
+  let mut restricted=false
+  for i in 0..p.funcs.len {
+    let f=p.funcs[i]
+    if word_get(p.recursive,i)!=0 || starts_with(f.symbol,0,"0G") { restricted=true }
+    funcs.push(f)
+  }
+  for i in 0..p.params.len { params.push(p.params[i]) }
+  Interface(move(funcs),move(params),restricted)
+}
+
+fn same_signature(in p:Program,f:Function,in upstream:Interface,other:Function)->Bool = {
+  if !f.exported || f.result!=other.result || f.effects!=other.effects || f.count!=other.count { return false }
+  for i in 0..f.count {
+    let a=p.params[f.first+i]
+    let b=upstream.params[other.first+i]
+    if a.name!=b.name || a.ty!=b.ty || a.mode!=b.mode { return false }
+  }
+  true
+}
+
+fn edge(in p:Program,i j:usize)->Bool = {
+  let offset=i*p.funcs.len+j
+  word_get(p.runtime,offset)!=0 || word_get(p.logical,offset)!=0
+}
+
+fn dependency(in p:Program,in lib:Library,in dep:Library,in upstream:Interface,
+              covered public:WordMap,index:usize)->Result[Unit,Bytes] = {
+  if upstream.restricted { return Err("recursive or generic dependency") }
+  let slots=words(dep.modules.len)
+  let imported=words(lib.modules.len)
+  for i in 0..dep.modules.len {
+    let m=dep.modules[i]
+    for j in 1..lib.modules.len {
+      let local=lib.modules[j]
+      if local.role==m.role && local.path==m.path && local.source==m.source {
+        word_set(slots,i,j)
+        word_set(imported,j,1)
+        break
+      }
+    }
+    if word_get(slots,i)==0 { return Err("component import differs from its certified source") }
+  }
+  let closure=word_map()
+  for i in 0..upstream.functions.len {
+    let f=upstream.functions[i]
+    let symbol=f.symbol
+    let sep=find_byte(symbol,0,95)
+    if sep==symbol.len { return Err("invalid dependency function") }
+    let name=symbol[sep+1..symbol.len]
+    let local=join_bytes(number_text(word_get(slots,f.file)),symbol[sep..symbol.len])
+    if !map_has(p.symbols,local) { return Err("missing dependency function") }
+    map_put(closure,local,1)
+    map_put(covered,local,1)
+    if f.file!=0 { continue }
+    for k in 0..dep.wasm.bodies.len {
+      if name!=dep.wasm.bodies[k].name { continue }
+      if !same_signature(p,p.funcs[map_get(p.symbols,local)],upstream,f) {
+        return Err("component signature differs")
+      }
+      map_put(public,local,index)
+    }
+  }
+  for i in 0..p.funcs.len {
+    if word_get(imported,p.funcs[i].file)==0 { continue }
+    if !map_has(closure,p.funcs[i].symbol) { return Err("unexpected dependency function") }
+    for j in 0..p.funcs.len {
+      if edge(p,i,j) && !map_has(closure,p.funcs[j].symbol) {
+        return Err("component depends on its caller")
+      }
+    }
+  }
+  Ok()
+}
+
+fn bind(in p:Program,in g:Graph,in lib:Library,in checked:Vec[Interface])->Result[WordMap,Bytes] = {
+  let covered=word_map()
+  if lib.direct.len==0 { return Ok(covered) }
+  for i in 0..p.layouts.len {
+    if p.layouts[i].kind=="static_callback" { return Err("callbacks cannot cross component boundaries") }
+  }
+  let public=word_map()
+  for i in 0..lib.direct.len {
+    let index=map_get(g.index,lib.direct[i])
+    dependency(p,lib,g.nodes[index],checked[index],covered,public,i)?
+  }
+  let used=words(lib.direct.len)
+  for i in 0..p.funcs.len {
+    if map_has(covered,p.funcs[i].symbol) { continue }
+    for j in 0..p.funcs.len {
+      let target=p.funcs[j].symbol
+      if !edge(p,i,j) || !map_has(covered,target) { continue }
+      if !map_has(public,target) { return Err("caller uses an uncertified component function") }
+      word_set(used,map_get(public,target),1)
+    }
+  }
+  for i in 0..lib.direct.len {
+    if word_get(used,i)==0 { return Err("unused direct component") }
+  }
+  Ok(covered)
+}
+
+fn descriptor(original:Bytes,in keys:Vec[Bytes])->Bytes = {
+  if keys.len==0 { return original }
+  let dst=buffer()
+  buf_append(dst,original[0..original.len-1])
+  buf_append(dst,",\"component_sha256\":")
+  if keys.len>1 { buf_push(dst,91) }
+  for i in 0..keys.len {
+    if i>0 { buf_push(dst,44) }
+    buf_push(dst,34)
+    buf_append(dst,keys[i])
+    buf_push(dst,34)
+  }
+  if keys.len>1 { buf_push(dst,93) }
+  buf_push(dst,125)
+  buf_take_bytes(dst)
+}
+
+fn resolve(in lib:Library,dir bytes:Bytes)->Result[Program,Bytes] = {
+  let mut bp=big_pool()
+  let doc=parse_json(bytes,mut bp)?
+  loaded(lib,dir,doc)?
+  match read_unit(doc,bp,"wasm32-wasi") {
+    Ok(unit)=>Ok(move(unit)), Err(e)=>Err("unsupported source unit")
+  }
+}
+
+fn check(in g:Graph,in lib:Library,dir project compiler:Bytes,mut checked:Vec[Interface])->Result[usize,Bytes] = {
+  if lib.certificate.len>=max_cert_size() { return Err("bundle source certificate exceeds size limit") }
+  unpack(lib,dir)?
+  let bytes=compile(lib,dir,project,compiler)?
+  let mut p=resolve(lib,dir,bytes)?
+  match plan(mut p,true) { Ok()=>(), Err(e)=>{ return Err("invalid source call graph") } }
+  match annotate(mut p) { Ok()=>(), Err(e)=>{ return Err("unsupported source types") } }
+  check_exports(p,lib)?
+  let covered=bind(p,g,lib,checked)?
+  p.descriptor=descriptor(p.descriptor,lib.direct)
+  // Reclaim this node's proof and regenerated questions before replaying
+  // the next node. Only its checked interface is needed by a caller.
+  let mut count=0
+  let issue=buffer()
+  scratch {
+    match verify_program(p,covered,lib.certificate,default_cert_work()) {
+      Ok(n)=>{ count=n },
+      Err(e)=>{ buf_append(issue,e) }
+    }
+  }
+  if count==0 { return Err(buf_take_bytes(issue)) }
+  checked.push(save(p))
+  Ok(count)
+}
+
+pub fn replay(in g:Graph,work project compiler:Bytes)->Result[usize,Bytes] = {
+  let dir=real_path(work)
+  let exe=real_path(compiler)
+  if dir=="" || exe=="" { return Err("expected a private work directory and slopc path") }
+  let mut checked=Vec[Interface]()
+  let entries=word_map()
+  let names=word_map()
+  let mut total=0
+  for i in 0..g.nodes.len {
+    let entry=g.nodes[i].modules[0].path
+    if map_has(entries,entry) { return Err("duplicate component entry") }
+    map_put(entries,entry,1)
+    for j in 0..g.nodes[i].wasm.bodies.len {
+      let name=g.nodes[i].wasm.bodies[j].name
+      if map_has(names,name) { return Err("conflicting component export") }
+      map_put(names,name,1)
+    }
+    let folder=path(dir,join_bytes("n",number_text(i)))
+    total=total+check(g,g.nodes[i],folder,project,exe,mut checked)?
+  }
+  Ok(total)
+}

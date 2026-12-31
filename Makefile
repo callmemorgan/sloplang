@@ -341,7 +341,8 @@ verified-code:
 
 verified-wasm:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_byte_sets lab.test_caller_promises
+	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_byte_sets lab.test_caller_promises \
+	    tools.test_native_bundle
 
 # Byte comparisons, searches and nested loops in linked libraries.
 verified-searches:

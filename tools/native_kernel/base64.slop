@@ -1,0 +1,43 @@
+fn alphabet()->Bytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fn base64(data:Bytes)->Bytes = {
+  let dst=buffer()
+  let chars=alphabet()
+  for i in 0..(data.len+2)/3 {
+    let j=3*i
+    let a=widen(data[j])
+    let b=if j+1<data.len then widen(data[j+1]) else 0
+    let c=if j+2<data.len then widen(data[j+2]) else 0
+    buf_push(dst,chars[a>>2])
+    buf_push(dst,chars[((a & 3)<<4) | (b>>4)])
+    buf_push(dst,if j+1<data.len then chars[((b & 15)<<2) | (c>>6)] else 61)
+    buf_push(dst,if j+2<data.len then chars[c & 63] else 61)
+  }
+  buf_take_bytes(dst)
+}
+
+pub fn binary(src:Bytes)->Result[Bytes,Bytes] = {
+  if src.len==0 || src.len%4!=0 { return Err("invalid base64 size") }
+  let dst=buffer()
+  let chars=alphabet()
+  for i in 0..src.len/4 {
+    let j=4*i
+    let a=find_byte(chars,0,src[j])
+    let b=find_byte(chars,0,src[j+1])
+    let c=find_byte(chars,0,src[j+2])
+    let d=find_byte(chars,0,src[j+3])
+    if a==64 || b==64 { return Err("invalid base64 digit") }
+    buf_push(dst,narrow((a<<2) | (b>>4)))
+    if c==64 {
+      if j+4!=src.len || src[j+2]!=61 || src[j+3]!=61 || (b & 15)!=0 { return Err("invalid base64 padding") }
+      break
+    }
+    buf_push(dst,narrow(((b & 15)<<4) | (c>>2)))
+    if d==64 {
+      if j+4!=src.len || src[j+3]!=61 || (c & 3)!=0 { return Err("invalid base64 padding") }
+      break
+    }
+    buf_push(dst,narrow(((c & 3)<<6) | d))
+  }
+  Ok(buf_take_bytes(dst))
+}

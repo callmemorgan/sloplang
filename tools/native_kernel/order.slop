@@ -152,6 +152,8 @@ pub fn plan(mut p:Program,wasm:Bool)->Result[Unit,Fail] = {
     for j in 0..word_len(calls.links) { discover(seen,inserted,word_get(calls.links,j)) }
     for j in 0..word_len(proofs.links) { discover(seen,inserted,word_get(proofs.links,j)) }
   }
+  p.runtime=runtime
+  p.logical=logical
   let reach=words(n*n)
   for i in 0..n*n { word_set(reach,i,word_get(runtime,i)) }
   for k in 0..n {

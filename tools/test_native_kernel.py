@@ -1276,6 +1276,11 @@ fn main()->usize !{} ensures out==0 =
                 self.native("--cert", self.cert, "--questions", self.questions)
                 self.native("--verify-unit", "-", self.cert, data=tree, code=1)
 
+    def test_writable_slice(self):
+        cmd, tree = self.export("fn main()->usize !{} ensures out==0 = 0\n"
+                                "fn f(mut xs:[u8])->Unit !{state} requires xs.len>0 ensures xs[0]==0 = xs.set(0,0)\n")
+        self.check_lean(self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native"))
+
     def test_fail_closed(self):
         cmd, tree = self.export("fn main()->usize !{} ensures out==0 = 0\n")
         self.compare(cmd, tree, native_kernel.Questions(no_z3=True), "native")
@@ -1289,7 +1294,6 @@ fn main()->usize !{} ensures out==0 =
             unit = dict(json.loads(tree), **{field: replacement})
             self.native("--encode-unit", "-", data=certificates.packed(unit), code=2)
         for body in ("fn f(s:Bytes)->usize requires count_byte(s,0)==0 ensures out==0 = 0",
-                     "fn f(mut xs:[u8])->Unit !{state} requires xs.len>0 ensures xs[0]==0 = xs.set(0,0)",
                      "fn f(n:usize)->usize ensures all(1,0,|i| i<n) = n",
                      "fn f(n:usize)->usize ensures all(n,n,|i| i<n) = n",
                      "fn f(n:usize)->usize ensures all(0,n,|n| n<out) = n",

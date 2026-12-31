@@ -29,6 +29,11 @@ pub fn borrowed(mut t:Terms,element:Bytes,bits:usize,owner:Bool)->usize = {
     let fits=two(mut t,"<=",size,max)
     word_push(t.facts,fits)
   }
+  typed_cells(mut t,element,data,serial,bits)
+  slice_value(mut t,make_view(element,data,start,size,"","",0,0))
+}
+
+fn typed_cells(mut t:Terms,element:Bytes,data serial bits:usize)->Unit = {
   if t.checker=="ranges" {
     let index=named(mut t,"Int","cell",serial)
     let cell=read_cell(mut t,data,index)
@@ -36,7 +41,36 @@ pub fn borrowed(mut t:Terms,element:Bytes,bits:usize,owner:Bool)->usize = {
     let typed=binder(mut t,"forall",index,valid)
     word_push(t.facts,typed)
   }
-  slice_value(mut t,make_view(element,data,start,size,"","",0,0))
+}
+
+// A mut slice has a fixed length. A call or an arbitrary loop iteration
+// may replace its entire array but cannot change that length.
+pub fn writable(mut t:Terms,element:Bytes,bits:usize)->Result[usize,Fail] = {
+  let id=borrowed(mut t,element,bits,false)
+  let v=view(t,id)?
+  let zero=num(mut t,"0")
+  Ok(slice_value(mut t,make_view(element,v.data,zero,v.len,"fixed","",0,0)))
+}
+
+pub fn rewritten(mut t:Terms,id bits:usize)->Result[usize,Fail] = {
+  let v=view(t,id)?
+  t.serial=t.serial+1
+  let serial=t.serial
+  let data=named(mut t,"array","slice",serial)
+  typed_cells(mut t,v.element,data,serial,bits)
+  let zero=num(mut t,"0")
+  Ok(slice_value(mut t,make_view(v.element,data,zero,v.len,v.kind,"",0,0)))
+}
+
+pub fn replace_cell(mut t:Terms,id index cell guard site:usize)->Result[usize,Fail] = {
+  let mut v=view(t,id)?
+  let zero=num(mut t,"0")
+  let lo=two(mut t,">=",index,zero)
+  let hi=two(mut t,"<",index,v.len)
+  let valid=two(mut t,"and",lo,hi)
+  let checked=guarded(mut t,site,guard,valid)?
+  v.data=store_cell(mut t,v.data,index,cell)
+  Ok(slice_value(mut t,v))
 }
 
 pub fn empty_vector(mut t:Terms,element:Bytes)->usize = {

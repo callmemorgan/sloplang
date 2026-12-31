@@ -1,6 +1,7 @@
 // Symbolic evaluation of checked proof units. A machine path includes
 // enclosing guards. The live condition separately tracks early returns.
 // A zero logical path substitutes a clause already checked for totality.
+use std.option.{Option}
 use tools.native_kernel.arithmetic.{arithmetic,check_range,compare,digits,divide}
 use tools.native_kernel.bits.{BitCache,bit_cache,combine,operation,width}
 use tools.native_kernel.bigint.{BigPool,Fail,big_pool,num_cmp,num_parse_decimal,num_sign}
@@ -9,26 +10,29 @@ use tools.native_kernel.chunk_model.{chunk_model}
 use tools.native_kernel.chunks.{failure,reduce,window}
 use tools.native_kernel.supervision.{receipts,workers}
 use tools.native_kernel.flow.{Jumps,freeze,jumps,ordered,place_type,resume,writes}
-use tools.native_kernel.json.{JsonDoc}
+use tools.native_kernel.json.{JsonDoc,obj_get,parse_json}
+use tools.native_kernel.ast.{j_str}
+use tools.native_kernel.cert.{CertInfo,max_cert_size,validate_certificate_doc,verify_cert_against_questions}
 use tools.native_kernel.order.{plan}
+use tools.native_kernel.range_split.{prove_range}
 use tools.native_kernel.output.{append,render,streams,trace,write}
 use tools.native_kernel.terms.{Terms,ask,binder,bound,bundle,choose,conjunction,fresh,fresh_tag,guarded,junction,named,num,outcome,part,prove_goal,read_cell,scalar,select_value,terms,truth,two,unary,view}
 use tools.native_kernel.unit.{Function,Layout,Program,Span,Syntax,arity,at,channel,child,constructor,element,fold_kind,integer,layout,literal,member,read_unit,stream,visible_in}
 use tools.native_kernel.values.{copy_env,fields,fits,join_env,lookup,place,project,relation,update}
-use tools.native_kernel.views.{access,argument,borrowed,change,empty_vector}
-use tools.native_kernel.vector_model.{vector_model}
+use tools.native_kernel.views.{access,argument,borrowed,change,empty_vector,replace_cell,rewritten,writable}
+use tools.native_kernel.vector_model.{range_model,vector_model}
 use tools.native_kernel.word_types.{annotate}
 
 type Scope = {env:WordMap,old:WordMap,path:usize,machine:Bool}
 type Check = {
   t:Terms,index:usize,live:usize,returns:Words,rank:usize,
   depth:usize,steps:usize,fallback:usize,defining:Bytes,bits:BitCache,
-  locals:WordMap,types:WordMap,looping:Bool,has_loop:Bool,jumps:Jumps,precondition:Bool
+  locals:WordMap,types:WordMap,choices:WordMap,looping:Bool,has_loop:Bool,jumps:Jumps,precondition:Bool
 }
 
 fn start_check(f:Function,checker:Bytes,dst:Buffer,kinds:Words,index:usize,defining:Bytes)->Check =
   Check(terms(f,checker,dst,kinds),index,1,words(0),0,0,0,0,defining,bit_cache(),
-        word_map(),word_map(),false,false,jumps(word_map()),false)
+        word_map(),word_map(),word_map(),false,false,jumps(word_map()),false)
 
 // Fresh values allocate scalar leaves in the same order as the source
 // declaration. Inactive payloads still have their declared type and bounds.
@@ -70,7 +74,9 @@ fn outputs(in p:Program,mut c:Check,f:Function,args:WordMap,possible:Bool)->Resu
   let after=copy_env(args)
   for i in 0..f.count {
     let param=p.params[f.first+i]
-    if param.mode=="exclusive" { map_put(after,param.name,arbitrary(p,mut c,param.ty)?) }
+    if param.mode=="exclusive_slice" {
+      map_put(after,param.name,rewritten(mut c.t,map_get(args,param.name),p.bits)?)
+    } else if param.mode=="exclusive" { map_put(after,param.name,arbitrary(p,mut c,param.ty)?) }
   }
   if f.result!="Unit" { map_put(after,"out",arbitrary(p,mut c,f.result)?) }
   streams(mut c.t,f,after,if possible then f.streams else f.emits)?
@@ -83,7 +89,7 @@ fn leave(in p:Program,mut c:Check,env:WordMap,taken v:usize)->Unit = {
   let f=c.t.owner
   for i in 0..f.count {
     let param=p.params[f.first+i]
-    if param.mode=="exclusive" { word_push(c.returns,map_get(env,param.name)) }
+    if param.mode=="exclusive" || param.mode=="exclusive_slice" { word_push(c.returns,map_get(env,param.name)) }
   }
   for i in 0..2 {
     if (f.streams & (1<<i))!=0 { word_push(c.returns,map_get(env,stream(i))) }
@@ -167,9 +173,11 @@ fn invoke(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool)->Res
   for i in 0..f.count {
     let param=p.params[f.first+i]
     let arg=child(p,n,i+1)
-    if (param.mode=="exclusive")!=(arg.kind=="borrow_mut") { return Err(Fail) }
+    if (param.mode=="exclusive" || param.mode=="exclusive_slice")!=(arg.kind=="borrow_mut") { return Err(Fail) }
     let v=if arg.kind=="borrow_mut" then lookup(p,c.t,s.env,place(p,arg)?)? else value(p,mut c,arg,s)?
-    if param.mode=="borrowed" || param.ty=="Bytes" {
+    if param.mode=="exclusive_slice" {
+      if view(c.t,v)?.element!=param.ty { return Err(Fail) }
+    } else if param.mode=="borrowed" || param.ty=="Bytes" {
       let element=if param.mode=="borrowed" then param.ty else "u8"
       argument(mut c.t,v,element,p.bits,arg.start,if s.machine then 0 else s.path)?
     } else {
@@ -207,7 +215,7 @@ fn apply_call(in p:Program,mut c:Check,n:Syntax,s:Scope,index:usize,lemma:Bool,a
   }
   for i in 0..f.count {
     let param=p.params[f.first+i]
-    if param.mode=="exclusive" {
+    if param.mode=="exclusive" || param.mode=="exclusive_slice" {
       let path_name=place(p,child(p,n,i+1))?
       update(p,mut c.t,s.env,path_name,map_get(after,param.name))?
     }
@@ -632,6 +640,17 @@ fn method(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   let ty=element(receiver.ty)
   if ty=="" { return Err(Fail) }
   if name=="view" && arity(n)==2 { return value(p,mut c,receiver,s) }
+  if receiver.kind=="borrow_mut" && name=="set" && arity(n)==4 {
+    let path=place(p,receiver)?
+    let index=value(p,mut c,child(p,n,2),s)?
+    let cell=value(p,mut c,child(p,n,3),s)?
+    let before=lookup(p,c.t,s.env,path)?
+    if !fits(c.t,before,receiver.ty) || !fits(c.t,index,"usize") || !fits(c.t,cell,ty) { return Err(Fail) }
+    let guard=active(mut c,s)
+    let after=replace_cell(mut c.t,before,index,cell,guard,n.start)?
+    update(p,mut c.t,s.env,path,after)?
+    return Ok(0)
+  }
   if receiver.kind!="borrow_mut" || !((name=="push" && arity(n)==3) || (name=="pop" && arity(n)==2)) {
     return Err(Fail)
   }
@@ -640,6 +659,7 @@ fn method(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[usize,Fail] = {
   let before=lookup(p,c.t,s.env,path)?
   if !fits(c.t,before,receiver.ty) || (name=="push" && !fits(c.t,arg,ty)) { return Err(Fail) }
   let guard=active(mut c,s)
+  if view(c.t,before)?.kind=="fixed" { return Err(Fail) }
   let after=change(mut c.t,before,arg,guard,n.start,p.bits)?
   update(p,mut c.t,s.env,path,after)?
   if name=="push" { return Ok(0) }
@@ -819,7 +839,8 @@ fn loop_rules(in p:Program,mut c:Check,n:Syntax,first end:usize,env old:WordMap,
       let fact=two(mut c.t,"=>",guard,condition)
       word_push(c.t.facts,fact)
     } else {
-      let checked=guarded(mut c.t,rule.start,guard,condition)?
+      let claim=two(mut c.t,"=>",guard,condition)
+      prove_range(mut c.t,rule.start,claim,p.writable,c.choices)?
     }
   }
   Ok()
@@ -885,7 +906,9 @@ fn iteration(in p:Program,mut c:Check,n:Syntax,s:Scope)->Result[Unit,Fail] = {
     let output=(path=="stdout" && (c.t.owner.streams & 1)!=0) ||
                (path=="stderr" && (c.t.owner.streams & 2)!=0)
     let ty=if output then "" else place_type(p,c.locals,c.types,path)?
-    let any=if output then trace(mut c.t) else arbitrary(p,mut c,ty)?
+    let fixed=element(ty)!="" && view(c.t,current)?.kind=="fixed"
+    let any=if output then trace(mut c.t) else if fixed then rewritten(mut c.t,current,p.bits)?
+            else arbitrary(p,mut c,ty)?
     let v=if ranged then select_value(mut c.t,at_start,current,any) else any
     update(p,mut c.t,head,path,v)?
   }
@@ -1063,10 +1086,12 @@ fn coverage(in p:Program,mut c:Check,after initial:WordMap,exits:usize)->Result[
     } else {
       let i=slot-2
       if !f.exported || (i==f.count && f.result=="Unit") { continue }
-      if i<f.count && p.params[f.first+i].mode!="exclusive" { continue }
+      if i<f.count && p.params[f.first+i].mode!="exclusive" && p.params[f.first+i].mode!="exclusive_slice" { continue }
       key=if i==f.count then "out" else p.params[f.first+i].name
       let ty=if i==f.count then f.result else p.params[f.first+i].ty
-      map_put(changed,key,arbitrary(p,mut c,ty)?)
+      if i<f.count && p.params[f.first+i].mode=="exclusive_slice" {
+        map_put(changed,key,rewritten(mut c.t,map_get(initial,key),p.bits)?)
+      } else { map_put(changed,key,arbitrary(p,mut c,ty)?) }
     }
     let rules=words(0)
     for j in 0..f.post.len {
@@ -1090,14 +1115,18 @@ fn check_rule(in p:Program,d:Layout,dst:Buffer,kinds:Words)->Result[Unit,Fail] =
   ask(mut c.t,p.tree[d.rule].start,1,1)
 }
 
-fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,Fail] = {
+fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words,choices:WordMap)->Result[Unit,Fail] = {
   let f=p.funcs[index]
   let initial=word_map()
   let mut c=start_check(f,p.checker,dst,kinds,index,"")
+  c.choices=choices
   for i in 0..f.count {
     let param=p.params[f.first+i]
-    let arg=if param.mode=="borrowed" then borrowed(mut c.t,param.ty,p.bits,false) else arbitrary(p,mut c,param.ty)?
+    let arg=if param.mode=="borrowed" then borrowed(mut c.t,param.ty,p.bits,false)
+            else if param.mode=="exclusive_slice" then writable(mut c.t,param.ty,p.bits)?
+            else arbitrary(p,mut c,param.ty)?
     map_put(initial,param.name,arg)
+    if param.mode=="exclusive_slice" { mutable_type(c,param.name,join_bytes("0V",param.ty)) }
     if param.mode=="exclusive" { mutable_type(c,param.name,param.ty) }
   }
   c.precondition=true
@@ -1147,7 +1176,7 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
   }
   for i in 0..f.count {
     let arg=p.params[f.first+i]
-    if arg.mode=="exclusive" { map_put(after,arg.name,map_get(scope.env,arg.name)) }
+    if arg.mode=="exclusive" || arg.mode=="exclusive_slice" { map_put(after,arg.name,map_get(scope.env,arg.name)) }
   }
   let mut stride=f.writes+2
   for i in 0..2 {
@@ -1162,7 +1191,7 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
     let mut pos=i*stride+2
     for j in 0..f.count {
       let arg=p.params[f.first+j]
-      if arg.mode!="exclusive" { continue }
+      if arg.mode!="exclusive" && arg.mode!="exclusive_slice" { continue }
       let v=select_value(mut c.t,taken,word_get(c.returns,pos),map_get(after,arg.name))
       map_put(after,arg.name,v)
       pos=pos+1
@@ -1183,7 +1212,7 @@ fn check_function(in p:Program,index:usize,dst:Buffer,kinds:Words)->Result[Unit,
     let n=p.tree[at(p,f.post,i)]
     let promise=clause(p,mut c,n,after,initial,0)?
     let goal=if c.has_loop then two(mut c.t,"=>",exits,promise) else promise
-    prove_goal(mut c.t,n.start,goal)?
+    prove_range(mut c.t,n.start,goal,p.writable,c.choices)?
   }
   coverage(p,mut c,after,initial,exits)?
   if c.t.invalid || c.t.serial>4096 { return Err(Fail) }
@@ -1196,6 +1225,12 @@ pub fn encode_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Encoded,Fail
   let mut p=read_unit(d,bp,target)?
   plan(mut p,target=="wasm32-wasi")?
   annotate(mut p)?
+  encode_program(p,target,word_map(),word_map())
+}
+
+// Plan and annotate the entire unit before omitting already checked
+// component functions. Their declarations still resolve caller contracts.
+fn encode_program(in p:Program,target:Bytes,covered choices:WordMap)->Result[Encoded,Fail] = {
   let dst=buffer()
   let kinds=words(0)
   buf_append(dst,"{\"unit\":")
@@ -1210,17 +1245,67 @@ pub fn encode_unit(in d:JsonDoc,in bp:BigPool,target:Bytes)->Result[Encoded,Fail
     }
   }
   if p.vectors { vector_model(p.funcs[0],dst,kinds,p.bits)? }
+  if p.writable { range_model(p.funcs[0],dst,kinds,p.bits)? }
   for i in 0..word_len(p.rules) {
     check_rule(p,p.layouts[word_get(p.rules,i)],dst,kinds)?
   }
   for i in 0..word_len(p.order) {
+    if map_has(covered,p.funcs[word_get(p.order,i)].symbol) { continue }
     let mut ok=false
     scratch {
-      ok=match check_function(p,word_get(p.order,i),dst,kinds) { Ok() => true, Err(e) => false }
+      ok=match check_function(p,word_get(p.order,i),dst,kinds,choices) { Ok() => true, Err(e) => false }
     }
     if !ok { return Err(Fail) }
   }
   if word_len(kinds)==0 { return Err(Fail) }
   buf_append(dst,"]}")
   Ok(Encoded(buf_take_bytes(dst),kinds))
+}
+
+pub fn verify_unit(encoded:Encoded,data:Bytes,budget_init:i64)->Result[usize,Bytes] = {
+  if data.len>max_cert_size() { return Err("certificate exceeds the size limit") }
+  let mut bp=big_pool()
+  let cert=parse_json(data,mut bp)?
+  let info=validate_certificate_doc(cert)?
+  verify_questions(encoded,cert,info,mut bp,budget_init)
+}
+
+pub fn verify_program(in p:Program,covered:WordMap,data:Bytes,budget:i64)->Result[usize,Bytes] = {
+  let mut bp=big_pool()
+  let cert=parse_json(data,mut bp)?
+  let info=validate_certificate_doc(cert)?
+  let choices=word_map()
+  if p.writable {
+    for i in 0..info.questions.len {
+      let row=cert.items[info.questions.start+i]
+      let key=match obj_get(cert,row,"question") {
+        Some(id)=>id, None=>{ return Err("missing question hash") }
+      }
+      let digest=match j_str(cert,key) {
+        Ok(s)=>s, Err(e)=>{ return Err("invalid question hash") }
+      }
+      map_put(choices,join_bytes(number_text(i),digest),1)
+    }
+  }
+  let encoded=match encode_program(p,"wasm32-wasi",covered,choices) {
+    Ok(unit)=>unit, Err(e)=>{ return Err("cannot encode source questions") }
+  }
+  verify_questions(encoded,cert,info,mut bp,budget)
+}
+
+fn verify_questions(encoded:Encoded,in cert:JsonDoc,info:CertInfo,mut bp:BigPool,budget_init:i64)->Result[usize,Bytes] = {
+  if info.questions.len!=word_len(encoded.kinds) {
+    return Err("the certificate includes missing or unused questions")
+  }
+  // The kernel decides satisfiability. The encoder determines which
+  // answer establishes the source claim, independently of the evidence.
+  for i in 0..info.questions.len {
+    let row=cert.items[info.questions.start+i]
+    let kind=word_get(encoded.kinds,i)
+    let witness=match obj_get(cert,row,"witness") { Some(id) => true, None => false }
+    if (kind==0 && witness) || (kind==1 && !witness) { return Err("invalid evidence for question") }
+  }
+  let questions=parse_json(encoded.questions,mut bp)?
+  let mut budget=budget_init
+  verify_cert_against_questions(cert,questions,bp,mut budget)
 }

@@ -141,7 +141,11 @@ pub fn decide_question_obj(in doc:JsonDoc,q_id:usize,mut bp:BigPool,mut shared_b
 pub type CertInfo = {unit_id:usize,questions:JSpan}
 
 pub fn validate_certificate_doc(in doc:JsonDoc)->Result[CertInfo,Bytes] = {
-  let root_sp=match doc.vals[doc.root] {
+  validate_certificate_at(doc,doc.root)
+}
+
+pub fn validate_certificate_at(in doc:JsonDoc,root:usize)->Result[CertInfo,Bytes] = {
+  let root_sp=match doc.vals[root] {
     JObj(sp) => sp,
     JNull => { return Err("expected a bounded list of certified questions and one unit descriptor") },
     JBool(vb) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
@@ -152,7 +156,7 @@ pub fn validate_certificate_doc(in doc:JsonDoc)->Result[CertInfo,Bytes] = {
   if root_sp.len!=2 {
     return Err("expected a bounded list of certified questions and one unit descriptor")
   }
-  let unit_id=match obj_get(doc,doc.root,"unit") {
+  let unit_id=match obj_get(doc,root,"unit") {
     Some(id) => id,
     None => { return Err("expected a bounded list of certified questions and one unit descriptor") }
   }
@@ -164,7 +168,7 @@ pub fn validate_certificate_doc(in doc:JsonDoc)->Result[CertInfo,Bytes] = {
     JStr(vs) => { return Err("expected a bounded list of certified questions and one unit descriptor") },
     JArr(va) => { return Err("expected a bounded list of certified questions and one unit descriptor") }
   }
-  let q_id=match obj_get(doc,doc.root,"questions") {
+  let q_id=match obj_get(doc,root,"questions") {
     Some(id) => id,
     None => { return Err("expected a bounded list of certified questions and one unit descriptor") }
   }

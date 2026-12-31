@@ -1,0 +1,235 @@
+// A closed Wasm library. Bodies include the local declarations and final
+// end opcode, without their size prefixes. Decoding never runs instructions.
+use tools.native_kernel.sha256.{sha256}
+
+pub type Split = {code:Bytes,evidence:Bytes}
+pub type Signature = {params:Bytes,results:Bytes}
+pub type Body = {name:Bytes,signature:Signature,raw:Bytes,digest:Bytes}
+pub type Wasm = {pages:usize,limit:usize,bodies:Vec[Body]}
+type Reader = {data:Bytes,pos:usize}
+type Limits = {low:usize,high:usize}
+
+pub fn max_code()->usize = 1024*1024
+pub fn max_exports()->usize = 64
+fn max_functions()->usize = max_exports()+1
+
+fn take(mut r:Reader,n:usize)->Result[Bytes,Bytes] = {
+  if n>r.data.len-r.pos { return Err("truncated WebAssembly data") }
+  let start=r.pos
+  r.pos=start+n
+  let data=r.data
+  Ok(data[start..r.pos])
+}
+
+fn byte(mut r:Reader)->Result[u8,Bytes] = {
+  if r.pos==r.data.len { return Err("truncated WebAssembly data") }
+  let data=r.data
+  let v=data[r.pos]
+  r.pos=r.pos+1
+  Ok(v)
+}
+
+// Both kinds allow padding. Only four value bits remain in byte five.
+// A signed terminal byte must extend bit 31 through the other three bits.
+// The only signed operand here is an unused global's i32 initializer.
+fn integer(mut r:Reader,signed:Bool)->Result[usize,Bytes] = {
+  let mut value=0
+  for i in 0..5 {
+    let b=widen(byte(mut r)?)
+    if i==4 && (if signed then b>7 && b<120 || b>127 else b>15) {
+      return Err("invalid or overlong WebAssembly integer")
+    }
+    value=value | ((b & (if i==4 then 15 else 127))<<(7*i))
+    if b<128 {
+      if signed && i<4 && b>=64 { value=value | (4294967295 ^ ((1<<(7*i+7))-1)) }
+      return Ok(value)
+    }
+  }
+  Err("overlong WebAssembly integer")
+}
+
+fn block(mut r:Reader)->Result[Bytes,Bytes] = {
+  let size=integer(mut r,false)?
+  take(mut r,size)
+}
+
+fn finish(r:Reader)->Result[Unit,Bytes] =
+  if r.pos==r.data.len then Ok() else Err("unexpected trailing bytes in WebAssembly section")
+
+fn header(data:Bytes)->Result[Reader,Bytes] = {
+  if data.len<8 || data[0]!=0 || data[1..4]!="asm" || data[4]!=1 ||
+     data[5]!=0 || data[6]!=0 || data[7]!=0 { return Err("expected a WebAssembly 1 module") }
+  Ok(Reader(data,8))
+}
+
+fn prefix(dst:Buffer,size:usize)->Unit = {
+  let mut n=size
+  while n>=128 decreases n {
+    buf_push(dst,narrow(128 | (n & 127)))
+    n=n>>7
+  }
+  buf_push(dst,narrow(n))
+}
+
+pub fn attach(code document:Bytes)->Bytes = {
+  let name="slop.evidence"
+  let dst=buffer()
+  buf_append(dst,code)
+  buf_push(dst,0)
+  prefix(dst,1+name.len+document.len)
+  prefix(dst,name.len)
+  buf_append(dst,name)
+  buf_append(dst,document)
+  buf_take_bytes(dst)
+}
+
+pub fn split(data:Bytes)->Result[Split,Bytes] = {
+  let mut r=header(data)?
+  let mut previous:u8=0
+  while r.pos<data.len decreases data.len-r.pos {
+    let start=r.pos
+    let tag=byte(mut r)?
+    let section=block(mut r)?
+    if tag==0 {
+      let mut custom=Reader(section,0)
+      if previous!=10 || r.pos!=data.len || block(mut custom)?!="slop.evidence" {
+        return Err("expected only slop.evidence after the code section")
+      }
+      if start>max_code() { return Err("WebAssembly code exceeds the size limit") }
+      let code=data[0..start]
+      let doc=section[custom.pos..section.len]
+      if attach(code,doc)!=data { return Err("non-canonical evidence section length") }
+      return Ok(Split(code,doc))
+    }
+    if tag<=previous { return Err("out of order WebAssembly sections") }
+    previous=tag
+  }
+  if data.len>max_code() { return Err("WebAssembly code exceeds the size limit") }
+  Ok(Split(data,""))
+}
+
+fn count(mut r:Reader,max:usize)->Result[usize,Bytes] = {
+  let n=integer(mut r,false)?
+  if n>max then Err("too many WebAssembly vector entries") else Ok(n)
+}
+
+fn widths(mut r:Reader,max:usize)->Result[Bytes,Bytes] = {
+  let dst=buffer()
+  let n=count(mut r,max)?
+  for i in 0..n {
+    let t=byte(mut r)?
+    if t!=127 && t!=126 { return Err("expected i32 or i64") }
+    buf_push(dst,if t==127 then 32 else 64)
+  }
+  Ok(buf_take_bytes(dst))
+}
+
+fn limits(mut r:Reader,cap most:usize)->Result[Limits,Bytes] = {
+  let flag=byte(mut r)?
+  if flag>1 { return Err("unsupported WebAssembly limits") }
+  let low=count(mut r,cap)?
+  let high=if flag==1 then integer(mut r,false)? else most
+  if high<low || high>most { return Err("invalid WebAssembly limits") }
+  Ok(Limits(low,high))
+}
+
+fn memory(sections:Strings,seen:Words)->Result[Limits,Bytes] = {
+  if word_get(seen,4)!=0 {
+    let mut refs=Reader(text_get(sections,4),0)
+    if integer(mut refs,false)?!=1 || byte(mut refs)?!=112 { return Err("unexpected function table") }
+    let bounds=limits(mut refs,1,1)?
+    finish(refs)?
+  }
+  if word_get(seen,6)!=0 {
+    let mut g=Reader(text_get(sections,6),0)
+    if integer(mut g,false)?!=1 || byte(mut g)?!=127 || byte(mut g)?!=1 || byte(mut g)?!=65 {
+      return Err("unexpected global declaration")
+    }
+    let initial=integer(mut g,true)?
+    if byte(mut g)?!=11 { return Err("invalid global initializer") }
+    finish(g)?
+  }
+  let mut mem=Reader(text_get(sections,5),0)
+  if integer(mut mem,false)?!=1 { return Err("expected a single private memory") }
+  let pages=limits(mut mem,256,65536)?
+  finish(mem)?
+  Ok(pages)
+}
+
+// The legacy evidence names exports but has no ABI. Preserve the decoded
+// widths in evidence order for comparison with the checked source unit.
+pub fn read_wasm(data:Bytes,in names:Vec[Bytes])->Result[Wasm,Bytes] = {
+  if data.len>max_code() { return Err("WebAssembly code exceeds the size limit") }
+  let mut r=header(data)?
+  let sections=strings()
+  let seen=words(11)
+  let mut previous=0
+  while r.pos<data.len decreases data.len-r.pos {
+    let tag=widen(byte(mut r)?)
+    if tag<=previous || tag==2 || tag==8 || tag==9 || tag>10 {
+      return Err("unexpected WebAssembly section in library")
+    }
+    previous=tag
+    word_set(seen,tag,1)
+    text_set(sections,tag,block(mut r)?)
+  }
+  for i in 1..11 {
+    if (i==1 || i==3 || i==5 || i==7 || i==10) && word_get(seen,i)==0 {
+      return Err("missing required WebAssembly section")
+    }
+  }
+  let mut types=Reader(text_get(sections,1),0)
+  let mut table=Vec[Signature]()
+  let size=count(mut types,max_functions()+1)?
+  for i in 0..size {
+    if byte(mut types)?!=96 { return Err("expected a function type") }
+    let params=widths(mut types,32)?
+    let results=widths(mut types,1)?
+    table.push(Signature(params,results))
+  }
+  finish(types)?
+  let mut declarations=Reader(text_get(sections,3),0)
+  let n=count(mut declarations,max_functions())?
+  if n!=names.len { return Err("expected one function for each export") }
+  let indices=words(n)
+  for i in 0..n {
+    let id=integer(mut declarations,false)?
+    if id>=size { return Err("unknown WebAssembly function type") }
+    word_set(indices,i,id)
+  }
+  finish(declarations)?
+  let pages=memory(sections,seen)?
+  let mut exports=Reader(text_get(sections,7),0)
+  if count(mut exports,max_functions()+1)?!=n+1 { return Err("unexpected WebAssembly export count") }
+  let exported=word_map()
+  let used=words(n)
+  for i in 0..n+1 {
+    let name=block(mut exports)?
+    let kind=byte(mut exports)?
+    let index=integer(mut exports,false)?
+    if map_has(exported,name) { return Err("duplicate WebAssembly export") }
+    if name=="memory" {
+      if kind!=2 || index!=0 { return Err("invalid memory export") }
+    } else {
+      if kind!=0 || index>=n || word_get(used,index)!=0 { return Err("invalid function export") }
+      word_set(used,index,1)
+    }
+    map_put(exported,name,index)
+  }
+  finish(exports)?
+  if !map_has(exported,"memory") { return Err("missing memory export") }
+  let mut code=Reader(text_get(sections,10),0)
+  if integer(mut code,false)?!=n { return Err("WebAssembly code count mismatch") }
+  let raw=strings()
+  for i in 0..n { text_set(raw,i,block(mut code)?) }
+  finish(code)?
+  let mut bodies=Vec[Body]()
+  for i in 0..n {
+    let name=names[i]
+    if !map_has(exported,name) { return Err("WebAssembly exports differ from evidence") }
+    let slot=map_get(exported,name)
+    let body=text_get(raw,slot)
+    bodies.push(Body(name,table[word_get(indices,slot)],body,sha256(body)))
+  }
+  Ok(Wasm(pages.low,pages.high,move(bodies)))
+}

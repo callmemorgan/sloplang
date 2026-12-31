@@ -199,7 +199,7 @@ pub fn annotate(mut p:Program)->Result[Unit,Fail] = {
     let names=Names(word_map(),word_map())
     for j in 0..f.count {
       let param=p.params[f.first+j]
-      bind(names,param.name,if param.mode=="borrowed" then join_bytes("0V",param.ty) else param.ty)
+      bind(names,param.name,if param.mode=="borrowed" || param.mode=="exclusive_slice" then join_bytes("0V",param.ty) else param.ty)
     }
     settle(mut p,f.body,local(names),"",false)?
     bind(names,"out",f.result)
