@@ -287,6 +287,7 @@ class Obligation:
     recorder = None  # A list that gets each loop of the main pass, for a proof that needs no search.
     loop = None  # Only a trial follows a single loop.
     unrolled = False  # Whether the compiler wrote out an inner loop.
+    extends = False  # Whether 32 bits stand for a longer register that repeats their sign, as on RISC-V.
 
     def __init__(self, spec, name, pages=(1, PAGE)):
         from . import linked_memory
@@ -378,6 +379,7 @@ class Obligation:
         self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in self.parts] + limits
         self.arguments = tuple(self.domain)
         self.recipes = {}      # what was enough for each loop when an earlier path entered it
+        self.reused = False    # whether another path relied on one of those
         self.skipped = False   # whether the search for loop facts passed over a local that no iteration reads
         self.thorough = False  # and whether to try those as well
         self.samples = []  # states that short runs of the loops got to
@@ -503,7 +505,7 @@ class Obligation:
         # solver search. Only a separately checked refutation suffices.
         if self.product_guards:
             from . import linked_integer
-            if linked_integer.refuted_product(domain, condition):
+            if linked_integer.refuted(domain, condition):
                 self.integer_refutations += 1
                 return
 
@@ -543,6 +545,12 @@ class Obligation:
             # A claim about all rows also holds for this one, but the solver may not think of it.
             here = [z3.Implies(claim, instance(z3, claim, i)) for claim in outermost(z3, condition) for i in self.indexes]
             if self.entails(z3.BoolVal(True), condition, [*self.ranges, *here]):
+                return
+        if outcome == z3.unknown and not self.regions:
+            from . import linked_integer
+            # The code behind a division by a constant is hard for the solver, though linear bounds settle it.
+            if linked_integer.refuted(domain, condition, products=False):
+                self.integer_refutations += 1
                 return
         if outcome == z3.unknown:
             from . import contracts, second_tries
@@ -1012,6 +1020,31 @@ class Obligation:
         before = linked_memory.View(*self.source(source, length, guard, memory))
         return linked_memory.Filled(memory, self.target(target, length, guard), target, length,
                                     lambda address: before[source+(address-target)])
+
+    def afresh(self, settled, *pages):
+        """The same proof, but with a full search for the facts about each loop.
+
+        What was settled before the first attempt still holds and still counts.
+        """
+        again = type(self)(self.spec, self.name, *pages)
+        again.result_check, again.expected, again.thorough = self.result_check, self.expected, True
+        again.count, again.integer_refutations = settled
+        return again
+
+    def patiently(self, check):
+        """Check a native function. Returns the report and the proof that it comes from.
+
+        What was enough for a loop on one path can be true but too little on
+        another, so a proof that relied on that gets a second attempt.
+        """
+        settled = self.count, self.integer_refutations
+        try:
+            return check(self), self
+        except Failure:
+            if not self.reused:
+                raise
+        proof = self.afresh(settled)
+        return check(proof), proof
 
     def settle(self):
         """A weak postcondition can admit two different implementations.

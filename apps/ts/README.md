@@ -108,7 +108,7 @@ With Z3 installed, try rewriting the subtraction in the bounds check as an addit
 
 If `first` is 1 and `count` is the largest machine word, the sum overflows before the comparison. The original code checks `first<=words` before subtracting.
 
-On Linux x86-64, `make check-ts-positions` takes this one step further. It builds the [position helpers](positions.slop) as a separate library and [checks the linked instructions](../../design/verification.md#checking-division-by-five) for every input, without Z3. The full `sts` executable still relies on the C compiler.
+On 64-bit Linux, `make check-ts-positions` takes this one step further. It builds the [position helpers](positions.slop) as a separate library and [checks the linked instructions](../../design/verification.md#checking-division-by-five) for every input, without Z3. On ARM64, this needs GCC. The full `sts` executable still relies on the C compiler.
 
 ## Check it
 

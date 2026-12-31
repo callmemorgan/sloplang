@@ -86,6 +86,18 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r lab/verification-requirements.txt -r lab/wasm-requirements.txt
+      # QEMU runs the RISC-V instructions that the checker reads. GCC and GNU ld write other libraries than Zig does.
+      - name: Install an emulator and a second compiler for RISC-V
+        if: matrix.group == 'verified-code'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -qy qemu-user gcc-riscv64-linux-gnu
+      # QEMU also runs a C program that calls a library for another processor.
+      - name: Install an emulator and the C libraries for ARM64 and RISC-V
+        if: matrix.group == 'verified-library'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -qy qemu-user libc6-arm64-cross libc6-riscv64-cross
       - name: Check verified builds, including rejected programs
         run: make -s ${{ matrix.group }} CFLAGS=-O1 2>&1 | tee tests.log
       - name: Fail if a test was skipped

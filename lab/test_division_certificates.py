@@ -233,7 +233,7 @@ class DivisionCertificates(unittest.TestCase):
     def test_saved_wasm_contract_and_changed_fallback(self):
         self.compare("wasm", "divide_or-wasm.proof", "--zig", binary.ZIG)
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_saved_native_contract_and_changed_fallback(self):
         report = json.loads(self.call("check", guards.DIVIDE, "--no-z3", "--json").stdout)
         if report["usize_bits"] == 32:

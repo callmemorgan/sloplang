@@ -442,7 +442,7 @@ class BitBuilds(unittest.TestCase):
             report = certify.certify(self.source,compiler=builds.COMPILER,library="f",output=self.output)
             self.assertEqual(report["usize_bits"],64)
 
-    @unittest.skipUnless(builds.native_proof.supported(64), "Linux x86-64 required")
+    @unittest.skipUnless(builds.native_proof.supported(64), "native code proof required")
     def test_checked_native_exit_with_no_solver(self):
         if self.bits != 64:
             self.skipTest("native proof needs a 64-bit compiler")

@@ -215,7 +215,7 @@ class LinkedDivision(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
     call = policy.ProofPolicy.call
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_linked_libraries_across_widths(self):
         for bits in (8, 16, 32, 64):
             self.source.write_text(arithmetic(bits))
@@ -267,7 +267,7 @@ for (let p=0;p<data.length;p+=48) {
 }
 """, self.output, str(bits), *NAMES], input=b"".join(vectors(bits)), timeout=20, check=True)
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_recheck_detects_a_changed_fallback(self):
         args = ("--json", "--export", "divide_or")
         self.call("lib", DIVIDE, *args, "-o", self.output)

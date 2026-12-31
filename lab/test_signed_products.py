@@ -223,13 +223,13 @@ class MachineWords(unittest.TestCase):
     def test_arithmetic_search_cannot_authorize_a_bad_product(self):
         x, y = z3.Ints("x y")
         domain = [x >= 0, x <= 7, y >= 0, y <= 7]
-        self.assertTrue(linked_integer.refuted_product(domain, x*y <= 49))
-        self.assertFalse(linked_integer.refuted_product(domain, x*y < 49))
+        self.assertTrue(linked_integer.refuted(domain, x*y <= 49))
+        self.assertFalse(linked_integer.refuted(domain, x*y < 49))
         with patch.object(integer_search, "refutation", return_value=[]):
-            self.assertFalse(linked_integer.refuted_product(domain, x*y < 49))
+            self.assertFalse(linked_integer.refuted(domain, x*y < 49))
         with patch.object(division_kernel.InstructionProblem, "refute",
                           side_effect=integer_kernel.Invalid("bad refutation")):
-            self.assertFalse(linked_integer.refuted_product(domain, x*y <= 49))
+            self.assertFalse(linked_integer.refuted(domain, x*y <= 49))
 
 
 class LinkedProducts(unittest.TestCase):
@@ -279,7 +279,7 @@ pub fn checked(x y:i8)->i8 !{}
         self.assertFalse(-128 <= x*y < 128)
         self.assertEqual(issue["outcome"]["out"], max(-128, min(127, x*y)))
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_native_signed_products(self):
         self.source.write_text(fixtures.STATUS)
         if json.loads(self.call("check", self.source, "--no-z3", "--json").stdout)["usize_bits"] == 32:

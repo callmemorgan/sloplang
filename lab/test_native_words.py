@@ -77,6 +77,7 @@ BOUNDS = {"u64": (0, 2**64-1), "i64": (-2**63, 2**63-1), "u32": (0, 2**32-1), "i
 # The sign of rax fills more of rax for "widen" and all of rdx for "high".
 OPCODES = {
     "add": "01 03 05 81/0 83/0 ff/0", "or": "09 0b 0d 81/1 83/1", "adc": "11 13 15 81/2 83/2",
+    "sbb": "19 1b 1d 81/3 83/3",
     "and": "21 23 25 81/4 83/4", "sub": "29 2b 2d 81/5 83/5 ff/1 f7/3", "xor": "31 33 35 81/6 83/6",
     "cmp": "39 3b 3d 81/7 83/7", "test": "85 85 a9 f7/0", "load": "b8 c7/0", "move": "89 8b",
     "sign": "0fbf 63", "widen": "98", "high": "99", "zero": "0fb7", "not": "f7/2", "lea": "8d", "left": "c1/4",
@@ -142,6 +143,13 @@ sub add adcV
 sub not adc
 right adc
 flip adc
+add sbbV
+sub add sbbV
+sub not sbb
+cmp sbbV:aa
+sub sbbV:cc
+cmp sbbW:aa andW:a addW:a
+cmp sbbW:aa sbbV:cc
 load64:a andV:ab
 load64:b andV:ab
 load64:a orV:ab
@@ -529,7 +537,7 @@ class RefusalTests(unittest.TestCase):
         # c0 and c1 are by two here. The reader cannot learn an opcode without
         # a new entry, so look it up in both manuals.
         tables = {
-            "wwww": "00-05 08-0d 10-15 20-25 28-2d 30-35 38-3d 80/0124567 81/0124567 83/0124567 "
+            "wwww": "00-05 08-0d 10-15 18-1d 20-25 28-2d 30-35 38-3d 80/01234567 81/01234567 83/01234567 "
                     "84 85 a8 a9 d0/457 d1/457 f6/03 f7/03",
             "wwwu": "c0/457 c1/457", "kwww": "fe/01 ff/01", "wuuw": "69 6b 0faf f6/45 f7/45",
             "wuuu": "0fa3 0fba/7", "uuuu": "f6/67 f7/67",

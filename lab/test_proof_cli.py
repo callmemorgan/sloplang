@@ -35,7 +35,7 @@ class ProofCliTests(unittest.TestCase):
             prove_scan.main()
         self.assertEqual(caught.exception.code, 2)
         verify.assert_not_called()
-        self.assertIn("usage: scan", self.err.getvalue())
+        self.assertRegex(self.err.getvalue(), r"^usage: .* \[--compiler COMPILER\]\n")  # Python 3.14 names the program differently.
         self.assertEqual(self.out.getvalue(), "")
 
     def test_expected_errors_only(self):

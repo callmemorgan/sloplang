@@ -18,7 +18,7 @@ from unittest.mock import patch
 import z3
 
 from lab import arm64_proof, codeproof, contracts, elf_library, native_proof, test_policy as policy, test_verified as builds
-from lab import test_wasm_proof as wasm, verified, x86_proof
+from lab import riscv64_proof, test_wasm_proof as wasm, verified, x86_proof
 from tools import library
 
 
@@ -50,6 +50,38 @@ int main(int argc, char **argv) {
     if (slop_export_first_line(a, 6, a, 0) != 3) return 7;
     if (slop_export_first_line(a, 3, a + 3, 2) != 3 || memcmp(data, "aaaaae", 6)) return 8;
     return 0;
+}
+"""
+# The machine in each file format, and the signals that __builtin_trap can raise there.
+TARGETS = {"linux-x86_64-sysv": (elf_library.X86_64, {signal.SIGILL}), "linux-arm64-elf": (elf_library.AARCH64, {signal.SIGTRAP}),
+           "linux-riscv64-elf": (elf_library.RISCV64, {signal.SIGTRAP, signal.SIGILL})}
+# Loops up to a number that a helper works out. A compiler can turn it into an address and test for that after the body.
+LIMITS = """fn least(a b:usize)->usize ensures out==(if a<b then a else b) = if a<b then a else b
+fn cap(n:u8)->u8 ensures out==(if n>100 then 100 else n) = if n>100 then 100 else n
+pub fn fill(mut dst:[u8],most:usize,c:u8)->Unit !{state}
+  ensures all(0,dst.len,|j| dst[j]==(if j<most then c else old(dst[j])))
+= {
+  let n=least(most,dst.len)
+  for i in 0..n
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then c else old(dst[j]))) { dst.set(i,c) }
+}
+pub fn found(in src:[u8],most:usize,c:u8)->Bool
+  ensures out==!all(0,if src.len<most then src.len else most,|j| src[j]!=c)
+= {
+  let n=least(src.len,most)
+  let mut seen=false
+  for i in 0..n
+    invariant seen==!all(0,i,|j| src[j]!=c) { if src[i]==c { seen=true } }
+  seen
+}
+pub fn capped(mut dst:[u8],most:u8,c:u8)->Unit !{state}
+  ensures all(0,dst.len,|j| dst[j]==(if j<most && j<100 && dst.len>=100 then c else old(dst[j])))
+= {
+  let n=cap(most)
+  if dst.len>=100 {
+    for i in 0..usize(n)
+      invariant all(0,dst.len,|j| dst[j]==(if j<i then c else old(dst[j]))) { dst.set(i,c) }
+  }
 }
 """
 FILTER = "pub fn selected(code:u32)->Bool ensures out==(500<=code<600) = code>=500 && code<600\n"
@@ -142,6 +174,27 @@ class LibraryBuilds(unittest.TestCase):
         self.assertEqual(error["code"], code, error)
         return error
 
+    def test_compilers_with_strict_warnings(self):
+        # Each library starts with a few lines that work around a compiler. They must not cause a warning.
+        for cc in filter(shutil.which, ("cc", "clang")):
+            with self.subTest(cc=cc):
+                self.build(cc=f"{cc} -Wpedantic -Werror")
+
+    def test_no_compiler_looks_up_cases_in_a_table(self):
+        # GCC and Clang both like to, each with a flag of its own against it. The proof covers no data.
+        cases = "".join(f"if kind=={i} then {n} else " for i, n in enumerate((7000000001, 100000000003, 31000000007, 5000000000011, 1200000009)))
+        # Without a table, GCC picks one of two numbers by subtracting the carry flag and a register from that register.
+        prices = "if size==0 then 7 else if size==1 then 100 else if size==2 then 31 else if size==3 then 5000 else 0"
+        steps = "if n==0 then 1 else if n==1 then 2 else if n==2 then 3 else if n==3 then 4 else 0"
+        self.source.write_text(f"""pub fn seed(kind:u8)->u64 !{{}} ensures out==({cases}0) = {cases}0
+pub fn price(size:u8)->u32 !{{}} ensures out==({prices}) = {prices}
+pub fn tier(n:u8)->u8 !{{}} ensures out==({steps}) = {steps}
+pub fn near(code:u32)->u32 !{{}} ensures out==(if 10<=code<=12 then 5 else 1) = if code==10 || code==11 || code==12 then 5 else 1
+""")
+        for cc in filter(shutil.which, ("cc", "clang")):
+            with self.subTest(cc=cc):
+                self.build(self.source, ("seed", "price", "tier", "near"), cc=cc)
+
     def test_command_rechecks_every_supplied_export_without_loading_any_code(self):
         args = ("lib", STATUS, "--export", "selected", "--json")
         report = json.loads(self.call(*args, "-o", self.output).stdout)
@@ -226,7 +279,7 @@ int main(void) {
     def test_unit_result_and_writable_slice_header(self):
         from lab.test_wasm_writes import PUT
 
-        # The eighth word is on the stack on x86-64 and in X7 on ARM64.
+        # The eighth word is on the stack on x86-64 and in a register elsewhere.
         self.source.write_text(PUT + """
 pub fn eighth(in src:[u8],a b c d e f:usize)->usize ensures out==f = f
 """)
@@ -244,21 +297,64 @@ int main(void) {
         subprocess.run(["cc", "-std=c11", "-pedantic-errors", caller, self.output, "-o", host], check=True, timeout=10)
         subprocess.run([host], check=True, timeout=10)
 
+    def test_two_loops_that_write_one_after_another(self):
+        # Each loop needs facts of its own, also about the buffer that the other one fills.
+        self.source.write_text("""fn wipe(mut dst:[u8])->Unit !{state}
+  ensures all(0,dst.len,|i| dst[i]==0)
+= {
+  for i in 0..dst.len
+    invariant all(0,dst.len,|j| dst[j]==(if j<i then 0 else old(dst[j]))) { dst.set(i,0) }
+}
+pub fn wipe_both(mut a b:[u8])->Unit !{state}
+  ensures all(0,a.len,|i| a[i]==0) && all(0,b.len,|i| b[i]==0)
+= {
+  wipe(mut a)
+  wipe(mut b)
+}
+""")
+        proof = self.build(self.source, ["wipe_both"], no_z3=True)["executable_proof"]
+        self.assertEqual(proof["functions"][0]["loops"], 2)
+
+    def test_loops_up_to_a_computed_limit(self):
+        self.source.write_text(LIMITS)
+        for cc in filter(shutil.which, ("cc", "clang")):
+            with self.subTest(cc=cc):
+                rows = self.build(self.source, ("fill", "found", "capped"), cc=cc, no_z3=True)["executable_proof"]["functions"]
+                self.assertEqual([row["loops"] for row in rows], [1, 1, 1])
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "ELF required")
     def test_elf_slices_and_real_c_caller(self):
-        self.check_search("cc", arm=not native_proof.linux_x86_64())
+        self.check_search("cc", "linux-x86_64-sysv" if native_proof.linux_x86_64() else
+                          "linux-riscv64-elf" if native_proof.linux_riscv64() else "linux-arm64-elf")
 
     @unittest.skipUnless(native_proof.linux_x86_64(), "Linux x86-64 required")
     def test_cross_compiled_elf_slices_and_offline_recheck(self):
-        cc = "aarch64-linux-gnu-gcc"
+        self.cross("aarch64", "linux-arm64-elf")
+
+    @unittest.skipUnless(native_proof.linux_x86_64(), "Linux x86-64 required")
+    def test_cross_compiled_riscv_slices_and_offline_recheck(self):
+        self.cross("riscv64", "linux-riscv64-elf")
+
+    def cross(self, name, target):
+        cc = name+"-linux-gnu-gcc"
         if not shutil.which(cc):
             from tools.wasm import find_zig
+            try:
+                zig = os.fspath(find_zig())
+            except ValueError:
+                self.skipTest(f"Zig or {cc} required")
             # Zig needs -lc for target headers under -nostdlib. Link
             # only if used, since the ELF proof rejects dependencies.
-            cc = shlex.join([os.fspath(find_zig()), "cc", "-target", "aarch64-linux-gnu", "-Wl,--as-needed", "-lc"])
-        self.check_search(cc, arm=True, cross=True)
+            cc = shlex.join([zig, "cc", "-target", name+"-linux-gnu", "-Wl,--as-needed", "-lc"])
+        qemu, libraries = f"qemu-{name}", Path(f"/usr/{name}-linux-gnu")
+        # Other packages put their files there too. A program needs the loader of the C library.
+        emulator = [qemu, "-L", libraries] if shutil.which(qemu) and any(libraries.glob("lib/ld-linux-*")) else None
+        self.check_search(cc, target, emulator)
+        if not emulator:
+            self.skipTest(f"{qemu} and {libraries} required to run the C program")
 
-    def check_search(self, cc, *, arm, cross=False):
+    def check_search(self, cc, target, emulator=()):
+        machine, signals = TARGETS[target]
         self.output = self.work/"last good.so"
         header, caller, host = (self.work/name for name in ("bytes.h", "caller.c", "caller"))
         self.env["CC"] = cc
@@ -268,7 +364,7 @@ int main(void) {
         data = self.output.read_bytes()
         self.assertIn(sha256(data).hexdigest(), header.read_text())
         checked = json.loads(build.stdout)["executable_proof"]
-        self.assertEqual(checked["format"], "linux-arm64-elf" if arm else "linux-x86_64-sysv")
+        self.assertEqual(checked["format"], target)
         self.env["CC"] = "/no-cc"
         saved = self.call(*args, "--no-z3", "--recheck", self.output, timeout=240)
         for proof in (checked, json.loads(saved.stdout)["executable_proof"]):
@@ -282,11 +378,11 @@ int main(void) {
         caller.write_text(CALLER)
         subprocess.run([*shlex.split(cc), "-std=c11", "-pedantic-errors", "-Werror", caller, self.output, "-o", host],
                        check=True, cwd=self.work, timeout=120)
-        if not cross or shutil.which("qemu-aarch64") and Path("/usr/aarch64-linux-gnu").is_dir():
-            run = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu", host] if cross else [host]
+        if emulator is not None:
+            run = [*emulator, host]
             subprocess.run(run, check=True, cwd=self.work, timeout=10)
             trapped = subprocess.run([*run, "overlap"], capture_output=True, cwd=self.work, timeout=10)
-            self.assertEqual(trapped.returncode, -signal.SIGTRAP if arm else -signal.SIGILL)
+            self.assertIn(-trapped.returncode, signals)
 
         # A contract that leaves the choice of match open cannot justify
         # this loop. Recheck the same library without recompiling it.
@@ -295,22 +391,22 @@ int main(void) {
         bad = self.call("lib", self.source, *exports, "--recheck", self.output, "--json", status=1, timeout=90)
         self.assertEqual(json.loads(bad.stderr)["code"], "code_result")
         peek = elf_library.functions(data, NAMES)["peek"]
-        other = elf_library.X86_64 if arm else elf_library.AARCH64
-        with self.assertRaises(verified.Failure):
-            elf_library.functions(data, NAMES, machine=other)
+        for other, _ in TARGETS.values():
+            if other != machine:
+                with self.assertRaises(verified.Failure):
+                    elf_library.functions(data, NAMES, machine=other)
         # An otherwise valid symbol must be within the linker's .text.
         table = native_proof.HEADER.unpack_from(data)[6]
         no_text = changed(data, table+4*elf_library.SECTION.size+32, bytes(8))
         with self.assertRaises(verified.Failure):
             elf_library.functions(no_text, NAMES)
-        if arm:
-            _, load, dynamic, _ = native_proof.SEGMENT.iter_unpack(data[native_proof.HEADER.size:elf_library.START])
-            if load[5] > dynamic[5]:
-                got = load[2]+dynamic[5]
-                with self.assertRaises(verified.Failure):
-                    elf_library.functions(changed(data, got+8, b"\x01"), NAMES)
-        pos = peek.start + (3 if arm else 0)
-        self.output.write_bytes(changed(data, pos, b"\xff" if arm else b"\xf4"))
+        _, load, dynamic, _ = native_proof.SEGMENT.iter_unpack(data[native_proof.HEADER.size:elf_library.START])
+        for got in range(load[2]+dynamic[5], load[2]+load[5], 8):
+            with self.assertRaises(verified.Failure):
+                elf_library.functions(changed(data, got, b"\x01"), NAMES)
+        # HLT on x86-64, and numbers that no other processor accepts.
+        pos = peek.start + (3 if machine == elf_library.AARCH64 else 0)
+        self.output.write_bytes(changed(data, pos, b"\xf4" if machine == elf_library.X86_64 else b"\xff"))
         bad = self.call(*args, "--no-z3", "--recheck", self.output, status=1, timeout=90)
         self.assertEqual(json.loads(bad.stderr)["code"], "code_format")
 
@@ -397,6 +493,8 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
         self.denied(changed(data, lookup+8, bytes(buckets*4)), spec)
         for n in (0, 40, elf_library.START-1, end-1, base+16):
             self.denied(data[:n], spec)
+        for pos in range(64+32, elf_library.START, 56):
+            self.denied(changed(data, pos, struct.pack("<Q", 2**64-1)), spec)  # The size of a segment.
         self.denied(data+bytes(native_proof.MAX_SIZE), spec)
 
     @unittest.skipUnless(native_proof.linux_x86_64(), "ELF required")
@@ -484,7 +582,7 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
         self.assertEqual(issue.exception.fields["code"], "source_output")
         self.output.unlink()
         self.build(self.source)
-        checker = x86_proof if native_proof.linux_x86_64() else arm64_proof
+        checker = x86_proof if native_proof.linux_x86_64() else riscv64_proof if native_proof.linux_riscv64() else arm64_proof
         real = checker.validate
 
         def change(data, spec, **kwargs):

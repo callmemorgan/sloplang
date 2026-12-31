@@ -28,7 +28,7 @@ The contract uses mathematical integers, while at runtime the addition runs only
 ./slop run examples/contracts/advance.slop --no-z3
 ```
 
-On Linux x86-64, you can also verify the [linked function](../../docs/libraries.md#build-a-verified-native-library) for every possible input:
+On 64-bit Linux, you can also verify the [linked function](../../docs/libraries.md#build-a-verified-native-library) for every possible input:
 
 ```sh
 ./slop lib examples/contracts/advance.slop --export advance --no-z3 -o build/advance.so
@@ -58,7 +58,7 @@ The first command succeeds silently, while the last reports an overflow in `firs
 
 What if a caller can pass any numbers? The same file defines `offset_or(first,last,count,width,fallback)`, which returns the starting byte offset for a valid range and `fallback` if the range is invalid or the allocation exceeds `usize`. The [fallible multiplication](#prove-a-product-and-a-division) `count *? width` catches overflow before `byte_window` is called.
 
-Slop can check the linked instructions for `offset_or` across every input. Run the first command on Linux x86-64, or the second with Zig installed:
+Slop can check the linked instructions for `offset_or` across every input. Run the first command on 64-bit Linux, or the second with Zig installed:
 
 ```sh
 ./slop lib examples/contracts/byte_window.slop --no-z3 --export offset_or -o build/offset.so
@@ -77,7 +77,7 @@ pub fn average(x y:u32)->u32 !{}
 
 This promises the average rounded down. Because the contract uses mathematical integers, it holds even when `x+y` would overflow `u32`, and Slop also proves that both calls to `midpoint` meet its precondition.
 
-After `make ready`, try the [native proof](midpoint-native.proof) on Linux x86-64 or the [WebAssembly proof](midpoint-wasm.proof) with Zig. Both require Python 3.12 or later, and neither needs Z3.
+After `make ready`, try the [native proof](midpoint-native.proof) on 64-bit Linux or the [WebAssembly proof](midpoint-wasm.proof) with Zig. Both require Python 3.12 or later, and neither needs Z3.
 
 ```sh
 ./slop lib examples/contracts/midpoint.slop --proof examples/contracts/midpoint-native.proof --export average -o build/average.so
@@ -99,7 +99,7 @@ pub fn complete_pairs(n:usize)->usize !{}
 
 Pair `i` occupies positions `2*i` and `2*i+1`. The first clause says the second byte of every counted pair fits; the second says the next pair would reach past the end. Both clauses use mathematical integers, even at `usize.max`.
 
-Try the [native proof](pairs-native.proof) on Linux x86-64 or the [WebAssembly proof](pairs-wasm.proof) with Zig. Both commands work without Z3 after `make ready`.
+Try the [native proof](pairs-native.proof) on 64-bit Linux or the [WebAssembly proof](pairs-wasm.proof) with Zig. Both commands work without Z3 after `make ready`.
 
 ```sh
 file=examples/contracts/pairs
@@ -126,7 +126,7 @@ pub fn area(w h:u32)->u64 !{}
 
 The second command fails: 65,536 squared is 4,294,967,296, one more than the largest `u32`, so widening after multiplying is too late.
 
-You can also check the compiled `area` function without Z3. On Linux x86-64, build a library with the [saved source proof](area-native.proof), then re-prove the source and verify the library's instructions:
+You can also check the compiled `area` function without Z3. On 64-bit Linux, build a library with the [saved source proof](area-native.proof), then re-prove the source and verify the library's instructions:
 
 ```sh
 ./slop lib examples/contracts/area.slop --export area --proof examples/contracts/area-native.proof -o build/area.so
@@ -158,7 +158,7 @@ In contracts, use `trunc_div(n,d)` and `trunc_rem(n,d)` for [machine rounding](.
 
 [The `divide_or` example](divide_or.slop) takes a numerator, a divisor, and a fallback, returning the fallback whenever the divisor is zero or the quotient would overflow. For instance, `divide_or(-17,5,7)` returns `-3`, while `divide_or(42,0,7)` returns `7`.
 
-On Linux x86-64, build a [native library](../../docs/libraries.md#build-a-verified-native-library) with the [saved source proof](divide_or-native.proof), then re-prove the source and check the same library without Z3:
+On 64-bit Linux, build a [native library](../../docs/libraries.md#build-a-verified-native-library) with the [saved source proof](divide_or-native.proof), then re-prove the source and check the same library without Z3:
 
 ```sh
 ./slop lib examples/contracts/divide_or.slop --export divide_or --proof examples/contracts/divide_or-native.proof -o build/divide.so
@@ -206,7 +206,7 @@ With Zig installed, build a WebAssembly module using the [saved proof](scale-was
 ./slop wasm examples/contracts/scale.slop --export capped --export scale_or --export low --export fits --no-z3 --recheck build/scale.wasm
 ```
 
-On Linux x86-64, check the same four functions in a native library with the [saved proof](scale-native.proof).
+On 64-bit Linux, check the same four functions in a native library with the [saved proof](scale-native.proof).
 
 ```sh
 ./slop lib examples/contracts/scale.slop --export capped --export scale_or --export low --export fits --proof examples/contracts/scale-native.proof -o build/scale.so
@@ -223,7 +223,7 @@ Eight days before a deadline is one week and one day before it. In the [weeks ex
 ensures 7*weeks(days)+out==days
 ```
 
-The [native proof](weeks-native.proof) and [WebAssembly proof](weeks-wasm.proof) let you check the example without Z3. After `make ready`, try the first command on Linux x86-64 or the second with Zig installed.
+The [native proof](weeks-native.proof) and [WebAssembly proof](weeks-wasm.proof) let you check the example without Z3. After `make ready`, try the first command on 64-bit Linux or the second with Zig installed.
 
 ```sh
 ./slop lib examples/contracts/weeks.slop --proof examples/contracts/weeks-native.proof \
@@ -276,7 +276,7 @@ The helper `has` tests a single flag with `flags & 1<<bit != 0`, using `bit<32` 
   --replace 'has(changed,7)' 'has(changed,32)'
 ```
 
-You can check the [native proof](flags-native.proof) on Linux x86-64 without Z3. Slop replays 28 source questions and checks the command's exit status in the linked instructions.
+On Linux with an x86-64 or 64-bit RISC-V processor, you can check the [native proof](flags-native.proof) without Z3. Slop replays 28 source questions and checks the command's exit status in the linked instructions.
 
 ```sh
 ./slop build examples/contracts/flags.slop --proof examples/contracts/flags-native.proof \
@@ -322,7 +322,7 @@ You can also update a cursor inside a loop condition. [This reader](accept.slop)
 
 The second command fails because the cursor moves even when the function returns `false`. Read the [loop rules](../../design/verification.md#induction-and-termination) for how Slop checks progress when the test itself can write.
 
-The cursor example also exports `label`, which uses a local cursor and returns zero for any starting position above 8. These commands replay 25 source questions without Z3 and check the linked instructions for every input to `label`. Use Linux x86-64 for the first and Zig for the second.
+The cursor example also exports `label`, which uses a local cursor and returns zero for any starting position above 8. These commands replay 25 source questions without Z3 and check the linked instructions for every input to `label`. Use 64-bit Linux for the first and Zig for the second.
 
 ```sh
 ./slop lib examples/contracts/cursor.slop --export label \
@@ -405,7 +405,7 @@ The first command [shows both helper contracts](../../tools/focus.md#see-the-hel
 
 The [retry delay](wait_seconds.slop) uses [a status parser](status.slop) that returns either a validated status record or the invalid number. For a 429 or a server error, a second helper accepts a suggested delay of 1 through 60 seconds and falls back to a one-second wait for zero or anything above 60. Every other status returns zero.
 
-On Linux x86-64, build the original policy with its [saved proof](wait_seconds-native.proof), then lower the helper's limit to 59 in both its contract and body while leaving the public contract unchanged:
+On 64-bit Linux, build the original policy with its [saved proof](wait_seconds-native.proof), then lower the helper's limit to 59 in both its contract and body while leaving the public contract unchanged:
 
 ```sh
 ./slop lib examples/contracts/wait_seconds.slop --export wait_seconds --proof examples/contracts/wait_seconds-native.proof -o build/wait.so
@@ -431,7 +431,7 @@ The [transfer example](after_transfer.slop) takes two balances, an amount, and a
 
 The caller passes plain values, and `after_transfer` updates local copies by calling [`transfer`](accounts.slop) with two `mut` arguments. Slop verifies the helper's preconditions and both updates in the source, then checks the linked function's return value for every input and both balance choices.
 
-Try the [native proof](after_transfer-native.proof) on Linux x86-64 or the [WebAssembly proof](after_transfer-wasm.proof) with Zig. Both work without Z3.
+Try the [native proof](after_transfer-native.proof) on 64-bit Linux or the [WebAssembly proof](after_transfer-wasm.proof) with Zig. Both work without Z3.
 
 ```sh
 file=examples/contracts/after_transfer
@@ -996,7 +996,7 @@ These builds keep the C runtime checks enabled. Slop checks application contract
 
 ### Check every input without Z3
 
-You can build the status filter as a Linux x86-64 library or a WebAssembly module. The [native certificate](validated.proof) covers the library and its import, while the [WebAssembly certificate](service.proof) also covers the command that calls it.
+You can build the status filter as a native library on 64-bit Linux or as a WebAssembly module. The [native certificate](validated.proof) covers the library and its import, while the [WebAssembly certificate](service.proof) also covers the command that calls it.
 
 After `make ready`, build the native library with your C compiler.
 

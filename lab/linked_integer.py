@@ -39,15 +39,15 @@ def operand(proof, expression, path=None, *, magnitudes=False):
     return expression
 
 
-def refuted_product(domain, condition):
-    """Replay a product refutation directly from a solver-built expression."""
+def refuted(domain, condition, *, products=True):
+    """Replay a refutation directly from a solver-built expression, by default only of one with a product."""
     from . import integer_terms
     import z3
 
     try:
         nodes, _ = integer_terms.encode([*domain, z3.Not(condition)], ranges=True)
         problem = division_kernel.InstructionProblem(slice_terms.lower(nodes), kernel.Budget())
-        if not problem.products:
+        if products and not problem.products:
             return False
         steps = integer_search.refutation(problem, kernel.Budget())
         division_kernel.InstructionProblem(slice_terms.lower(nodes), kernel.Budget()).refute(steps, kernel.Budget())

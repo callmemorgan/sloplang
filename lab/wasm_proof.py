@@ -776,7 +776,7 @@ def check(spec, name, data, exits, pages, errors, recorder=None):
         # Only the contract can settle the result here. If it can't, say so
         # before spending any time on the loops.
         proof.settle()
-    failed = None
+    settled, failed = (proof.count, proof.integer_refutations), None
     while True:
         if recorder is not None:
             proof.recorder = []
@@ -797,13 +797,11 @@ def check(spec, name, data, exits, pages, errors, recorder=None):
                     raise example from error
                 except (Invalid, *errors):
                     pass
-            if failed is not None or not proof.skipped:
+            if failed is not None or not (proof.skipped or proof.reused):
                 raise
-            # The source may say something about a local that this code no longer reads.
-            failed = error
-            again = codeproof.Obligation(spec, name, pages)
-            again.result_check, again.expected, again.thorough = proof.result_check, proof.expected, True
-            proof = again
+            # The source may say something about a local that this code no longer reads,
+            # or what was enough for a loop on one path may be too little on another.
+            failed, proof = error, proof.afresh(settled, pages)
     require_a_caller(spec, name, pages)
     if recorder is not None:
         recorder[name] = proof

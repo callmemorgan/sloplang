@@ -40,7 +40,9 @@ Use the same commands as on other Linux systems. `make bootstrap verify-seed che
 
 Neither GCC nor Clang accepts `-march=native` for RISC-V, so the default app builds leave it out. The C compiler then targets whatever processor it assumes by default. On Ubuntu 25.10 and later, that is the RVA23 profile, which includes vectors. If your compiler assumes less and your processor has vectors, use them with `make apps APPFLAGS='-O3 -march=rv64gcv'`.
 
-CI has no RISC-V computer. It compiles the [vector code](marks.h) with Zig and runs it under QEMU, which can imitate registers of any size.
+The tests for [checked commands](../lab/test_native_proof.py) and [libraries](../lab/test_library.py) also run on the board. Most tests of the [RISC-V proofs](../lab/test_riscv64_proof.py) work on any computer because the checker only reads the file. To run all of them on another Linux machine, install `qemu-user`, `gcc-riscv64-linux-gnu` and [Zig](../docs/development.md#development-setup).
+
+CI has no RISC-V computer. It compiles the [vector code](marks.h) with Zig and runs it under QEMU, which can imitate registers of any size. It also builds RISC-V libraries with Zig and GCC, checks their machine code, and compares the checker's instructions with QEMU.
 
 ### Earlier build results
 
@@ -482,11 +484,11 @@ In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. R
 
 ## Native command proofs
 
-On Linux x86-64 the launcher can link a pure command without the C runtime and [check its exit instructions](../design/verification.md#native-command-proofs). The [linker script](../tools/command.ld) keeps the layout simple enough to check without a disassembler. Use `--hosted` with `./slop build` or `./slop run` for a source-verified build that needs the C runtime, including builds with sanitizers.
+On Linux with an x86-64 or 64-bit RISC-V processor, the launcher can link a pure command without the C runtime and [check its exit instructions](../design/verification.md#native-command-proofs). The [linker script](../tools/command.ld) keeps the layout simple enough to check without a disassembler. Use `--hosted` with `./slop build` or `./slop run` for a source-verified build that needs the C runtime, including builds with sanitizers.
 
 ## Native libraries
 
-`./slop lib examples/contracts/validated.slop --export selected -o build/filter.so` builds a [verified Linux x86-64 shared library](../docs/libraries.md#build-a-verified-native-library) with no `main` function or runtime dependencies. See [the C interface](../design/verification.md#calling-from-c) for integer widths and the symbol prefix. If the compiler emits unsupported instructions, the build stops before replacing the old library.
+`./slop lib examples/contracts/validated.slop --export selected -o build/filter.so` builds a [verified shared library](../docs/libraries.md#build-a-verified-native-library) on 64-bit Linux with no `main` function or runtime dependencies. See [the C interface](../design/verification.md#calling-from-c) for integer widths and the symbol prefix. If the compiler emits unsupported instructions, the build stops before replacing the old library.
 
 ## WebAssembly
 

@@ -334,7 +334,7 @@ class LinkedRanges(unittest.TestCase):
         self.assertEqual(bad.exception.fields["code"], "code_unknown")
         self.assertNotIn("inputs", bad.exception.fields)
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_native_links_and_separate_rechecks(self):
         for cc in ("cc", "clang"):
             if not shutil.which(cc):

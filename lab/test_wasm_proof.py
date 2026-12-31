@@ -401,8 +401,12 @@ cp fixture "$2"
         proof = codeproof.Obligation(self.spec, "selected")
         self.assertTrue(proof.implied(z3.BoolVal(True), z3.BoolVal(True)))
         with patch.object(z3.Solver, "check", return_value=z3.unknown):
-            self.denied(module(), "code_unknown")
             self.assertFalse(proof.implied(z3.BoolVal(True), z3.BoolVal(True)))
+            # The integer checker can still settle a claim, but only with a complete refutation.
+            self.assertGreater(wasm_proof.validate(module(), self.spec)["integer_refutations"], 0)
+            self.denied(module(SELECT.replace(b"\xe4", b"\xe5")), "code_unknown")
+            with patch.object(linked_integer, "refuted", return_value=False):
+                self.denied(module(), "code_unknown")
         # A join that lost a path would leave some inputs without an answer.
         code = bytes.fromhex("02 40 20 00 41 f4 03 49 0d 00 20 00 41 d8 04 49 0f 0b 41 00")
         wasm_proof.validate(module(code), self.spec)

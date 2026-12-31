@@ -4,7 +4,7 @@ from copy import copy
 import itertools
 import struct
 
-from . import arm64_flow as flow, codeproof, elf_library, machine_words, macho_library, wasm_loops
+from . import arm64_flow as flow, codeproof, elf_library, machine_words, macho_library, native_proof, wasm_loops
 from .contracts import Rejected, solver_problem, truncating_division
 from .focus_proof import Failure
 from .wasm_binary import Invalid
@@ -187,6 +187,8 @@ def mask(word, bits):
 
 
 class Machine:
+    Text, Flow = flow.Text, flow.Flow
+
     def __init__(self, proof, code):
         self.proof, self.ops = proof, proof.ops
         self.code = code
@@ -629,15 +631,11 @@ class Machine:
         self.regs = {reg: (word, width) for (reg, width), (_, word) in zip(registers, slots)}
         self.memory = slots[-1][1]
 
-    def enter(self, graph, point):
-        proof = self.proof
-        registers = tuple((reg, width) for reg, (_, width) in sorted(self.regs.items()))
-        slots = self.slots(registers)
-        # An overestimate is safe. Each return to the head also checks the
-        # unchanged slots, so a new instruction cannot silently escape this list.
+    @staticmethod
+    def effects(words):
+        """The registers that these instructions can change, and whether one stores."""
         wrote, stores = set(), False
-        for node in graph.heads[point]:
-            word = graph.text.words[node.at]
+        for word in words:
             if flow.writeback(word):
                 wrote.add(word >> 5 & 31)
             if flow.memory(word) and not word & (1 << 22):
@@ -645,13 +643,28 @@ class Machine:
             elif (flow.conditional(word) is None and word & 0x7c000000 != 0x14000000
                   and word & 0x3fe00410 != 0x3a400000 and word != RET):
                 wrote.add(word & 31)
+        return wrote, stores
+
+    def carried(self, graph, point, wrote):
+        """Each register that has a value here, with the width to follow through the loop."""
+        return tuple((reg, width) for reg, (_, width) in sorted(self.regs.items()))
+
+    def enter(self, graph, point):
+        proof = self.proof
+        # An overestimate is safe. Each return to the head also checks the
+        # unchanged slots, so a new instruction cannot silently escape this list.
+        wrote, stores = self.effects(graph.text.words[node.at] for node in graph.heads[point])
+        registers = self.carried(graph, point, wrote)
+        slots = self.slots(registers)
         changed = tuple(i for i, (reg, _) in enumerate(registers) if reg in wrote)
         if stores and not proof.outputs:
             self.invalid("store without a writable slice")
         proof.loops.add(point.at)
         self.path = proof.admitted(self.path)
         simplify_counters(proof, self.path, changed, slots)
-        loop_guesses(proof, point.at, changed, slots)
+        # Another path can arrive with other registers. What it learned about its slots says nothing about these.
+        place = point.at, tuple(reg for reg, _ in registers)
+        loop_guesses(proof, place, changed, slots)
 
         def follow(trial, loop, head):
             state = copy(self)
@@ -660,7 +673,7 @@ class Machine:
             state.walk(graph, point, {point: (loop, registers)}, trial_head=point)
 
         loop = wasm_loops.enter(proof, self.path, slots, (*changed, -1) if stores else changed,
-                                len(changed), follow, point.at)
+                                len(changed), follow, place)
         self.resume(registers, slots)
         return loop, registers
 
@@ -671,6 +684,18 @@ class Machine:
             if index not in loop.changed and not before.eq(after):
                 self.invalid("unexpected change on a loop back-edge")
         loop.again(self.proof, self.path, slots)
+
+    def returned(self):
+        """The value that the caller sees."""
+        proof = self.proof
+        result = self.get(0, proof.results[0]) if proof.results else self.ops.IntVal(0)
+        if self.join and result.eq(self.join[0]) and proof.implied(self.path, self.join[2]):
+            return self.join[1]
+        return result
+
+    @staticmethod
+    def selects(word):
+        return word & 0x7fe00c00 == 0x1a800000  # CSEL / CSINC
 
     def walk(self, graph, entry, loops, *, trial_head=None):
         proof = self.proof
@@ -695,13 +720,11 @@ class Machine:
                 if not proof.trial:
                     graph.text.visited.add(at)
                 word, edges = graph.text.words[at], graph.edges[point]
-                if word == RET and not edges:
-                    result = state.get(0, proof.results[0]) if proof.results else self.ops.IntVal(0)
-                    if state.join and result.eq(state.join[0]) and proof.implied(state.path, state.join[2]):
-                        result = state.join[1]
+                if graph.returns(word) and not edges:
+                    result = state.returned()
                     cases.append((state.path, result, state.memory) if proof.outputs else (state.path, result))
                     break
-                if word == flow.TRAP:
+                if graph.traps(word):
                     if proof.regions:
                         proof.stop(state.path)
                     else:
@@ -712,10 +735,10 @@ class Machine:
                 # CSINC. Try each half separately when guessing invariants
                 # that depend on a precondition. Split at most once. The
                 # actual proof still checks the original conditional words.
-                split = (proof.trial and proof.promised is not None and state.trial_choice is None
-                         and word & 0x7fe00c00 == 0x1a800000)
+                split = (proof.trial and proof.promised is not None and self.selects(word)
+                         and state.trial_choice is None)
                 if len(edges) == 2 or split:
-                    cc = word >> 12 & 15
+                    cc = word >> 12 & 15 if split else None
                     guard = state.condition(cc) if split else state.branch(word)
                     taken = copy(state)
                     taken.regs = state.regs.copy()
@@ -727,7 +750,7 @@ class Machine:
                         state.step(word)
                     pending.append((taken, edges[0], loops))
                     state.path = self.ops.And(state.path, self.ops.Not(guard))
-                elif word not in (RET, flow.SAVE, flow.FRAME, flow.RESTORE) and word & 0x7c000000 != 0x14000000:
+                elif not graph.moves_only(word):
                     state.step(word)
                 point = edges[-1]
         return cases
@@ -735,8 +758,8 @@ class Machine:
     def verify(self, text=None):
         standalone = text is None
         if standalone:
-            text = flow.Text({self.proof.name: self.code})
-        graph = flow.Flow(text, self.proof.name, self.proof.regions or self.proof.depth)
+            text = self.Text({self.proof.name: self.code})
+        graph = self.Flow(text, self.proof.name, self.proof.regions or self.proof.depth)
         cases = self.walk(graph, graph.entry, {})
         if standalone:
             text.complete()
@@ -749,12 +772,11 @@ class Machine:
 
 
 def simplify_counters(proof, path, changed, slots):
-    # A compiler may initialize a counter from the carry flag just
-    # tested by a range check. Only the successful path reaches the loop.
+    # A compiler may initialize a counter from any register that a branch
+    # has just found to be zero, such as the carry flag of a range check.
     for i in changed:
         width, value = slots[i]
-        if (machine_words.predicate_bit(proof.ops, value) is not None and
-                proof.implied(path, value == 0)):
+        if machine_words.constant(proof.ops, value) is None and proof.implied(path, value == 0):
             slots[i] = (width, proof.ops.IntVal(0))
 
 
@@ -806,25 +828,55 @@ def loop_guesses(proof, at, changed, slots):
                 s[f][1] == 0, n-s[l][1]+1 == s[p][1]))
 
 
-def elf_bodies(raw, names):
+def elf_bodies(raw, names, *, machine=elf_library.AARCH64):
     # The dynamic symbol table is in hash order. Rebuild the complete
     # .text in address order, including any private helpers between
     # exports, so PC-relative instructions retain their real targets.
-    functions = elf_library.functions(raw, names, machine=elf_library.AARCH64)
+    functions = elf_library.functions(raw, names, machine=machine)
     spans = [(fn.start, fn.end, name) for name, fn in functions.items()]
     spans.extend((lo, hi, lo) for lo, hi in next(iter(functions.values())).gaps)
-    bodies = {}
+    bodies, unit = {}, native_proof.unit(raw) if machine == elf_library.RISCV64 else 4
     for lo, hi, name in sorted(spans):
-        elf_library.require(lo % 4 == hi % 4 == 0, "unaligned ARM64 instructions")
+        elf_library.require(lo % unit == hi % unit == 0, "unaligned instructions")
         bodies[name] = raw[lo:hi]
     return bodies
 
 
-def validate(raw, spec, *, filename=None, elf=False):
+def prove(spec, bodies, text, machine, target):
+    """Check each export against its contract and source, then require that no instruction is left over."""
+    errors, too_deep = codeproof.undecided(spec.program)
+    rows, count = [], 0
+    try:
+        for name in spec.exports:
+            proof = Obligation(spec, name)
+            if proof.regions:
+                proof.settle()
+                proof.caller()
+            row, proof = proof.patiently(lambda proof: machine(proof, bodies[name]).verify(text))
+            rows.append(row)
+            count += proof.integer_refutations
+        text.complete()
+    except Invalid as exc:
+        codeproof.fail("code_format", f"invalid {target} loop. {exc}")
+    except errors as exc:
+        codeproof.fail("code_unknown", f"could not decide a native function obligation. {solver_problem(exc)}")
+    except too_deep:
+        codeproof.fail("code_unknown", "could not decide a native function obligation. It chains too many operations")
+    except Rejected as exc:
+        codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}",
+                       **{key: value for key, value in exc.diagnostic.items() if key not in ("category", "code", "message")})
+    return {"functions": rows, "imports": [], **codeproof.engine(spec, count),
+            "obligations": sum(row["obligations"] for row in rows)}
+
+
+def native_profile(spec, target):
     if spec.program.data["usize_bits"] != 64:
-        codeproof.fail("code_profile", "arm64 requires a 64-bit source proof")
-    if not isinstance(spec, Profile):
-        spec = library_profile(spec.program, tuple(spec.exports))
+        codeproof.fail("code_profile", f"{target} requires a 64-bit source proof")
+    return spec if isinstance(spec, Profile) else library_profile(spec.program, tuple(spec.exports))
+
+
+def validate(raw, spec, *, filename=None, elf=False):
+    spec = native_profile(spec, "arm64")
     if elf:
         bodies = elf_bodies(raw, spec.exports)
     else:
@@ -835,25 +887,4 @@ def validate(raw, spec, *, filename=None, elf=False):
         for at, word in text.words.items():
             if word == 0xd4207d00:
                 text.words[at] = flow.TRAP
-    errors, too_deep = codeproof.undecided(spec.program)
-    rows, count = [], 0
-    try:
-        for name in spec.exports:
-            proof = Obligation(spec, name)
-            if proof.regions:
-                proof.settle()
-                proof.caller()
-            rows.append(Machine(proof, bodies[name]).verify(text))
-            count += proof.integer_refutations
-        text.complete()
-    except Invalid as exc:
-        codeproof.fail("code_format", f"invalid arm64 loop. {exc}")
-    except errors as exc:
-        codeproof.fail("code_unknown", f"could not decide a native function obligation. {solver_problem(exc)}")
-    except too_deep:
-        codeproof.fail("code_unknown", "could not decide a native function obligation. It chains too many operations")
-    except Rejected as exc:
-        codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}",
-                       **{key: value for key, value in exc.diagnostic.items() if key not in ("category", "code", "message")})
-    return {"format": "linux-arm64-elf" if elf else "macos-arm64-macho", "functions": rows, "imports": [],
-            **codeproof.engine(spec, count), "obligations": sum(row["obligations"] for row in rows)}
+    return {"format": "linux-arm64-elf" if elf else "macos-arm64-macho", **prove(spec, bodies, text, Machine, "arm64")}

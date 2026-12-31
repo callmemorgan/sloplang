@@ -331,7 +331,7 @@ make ready
 
 With `--no-z3`, Slop [constructs a proof](../design/verification.md#local-proof-search) in memory, re-reads the source, and replays the proof before letting the build proceed. If the sources change, the proof is incomplete, or the program needs a rule the local checker lacks, the command stops. To keep a copy of the proof, use [`certify --no-z3`](#make-a-proof-without-z3).
 
-On Linux x86-64 you can also require Slop to check the exit instructions and then recheck the executable without running it.
+On Linux with an x86-64 or 64-bit RISC-V processor, you can also require Slop to check the exit instructions and then recheck the executable without running it.
 
 ```sh
 ./slop build examples/contracts/increment.slop --no-z3 --require-code-proof -o build/direct
@@ -370,7 +370,7 @@ make ready
 
 Expect four witnesses, four refutations, and `0 solver queries`. For example, zero is an allowed input, while an overflow would need an input of at least 255, contradicting the precondition. Slop checks each answer before using it and replays the entire proof before saving the file.
 
-On Linux x86-64 you can use that new proof to check a real executable, still without Z3.
+On Linux with an x86-64 or 64-bit RISC-V processor, you can use that new proof to check a real executable, still without Z3.
 
 ```sh
 ./slop build examples/contracts/increment.slop --proof build/fresh.proof --require-code-proof -o build/fresh
@@ -464,7 +464,7 @@ Slop reads the contracts and types from the older version; the old code still ha
 
 ## Build with a saved proof
 
-On Linux x86-64 you can build [the increment example](../examples/contracts/increment.slop) using [its native 64-bit certificate](../examples/contracts/increment.proof). You need the usual bootstrap tools and Python 3.12 or later. You can run these commands without installing Z3.
+On Linux with an x86-64 or 64-bit RISC-V processor, you can build [the increment example](../examples/contracts/increment.slop) using [its native 64-bit certificate](../examples/contracts/increment.proof). You need the usual bootstrap tools and Python 3.12 or later. You can run these commands without installing Z3.
 
 ```sh
 make ready

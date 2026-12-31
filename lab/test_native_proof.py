@@ -98,10 +98,14 @@ class NativeCommands(unittest.TestCase):
         if native.apple_arm64():
             from lab import macho_library
             pos, _ = macho_library.bodies(raw)
+            loads = [(0x52800000 | status << 5).to_bytes(4, "little") for status in range(256)]
+        elif native.linux_riscv64():
+            loads = [(0x00000513 | status << 20).to_bytes(4, "little") for status in range(256)]  # li a0, status
+            pos = raw.index(loads[255], native.START)
         else:
             pos = raw.index(b"\xbf\xff\x00\x00\x00", native.START) + 1
-        for status in range(256):
-            load = (0x52800000 | status << 5).to_bytes(4, "little") if native.apple_arm64() else bytes([status])
+            loads = [bytes([status]) for status in range(256)]
+        for status, load in enumerate(loads):
             image = changed(raw, pos, load)
             self.assertEqual(native.validate(image, status)["exit_status"], status)
             self.refused(image, (status+1) % 256, "code_mismatch")
@@ -111,12 +115,12 @@ class NativeCommands(unittest.TestCase):
         load = bytes.fromhex("b8 e7 00 00 00")
         copy = bytes.fromhex("48 89 c7")
         exit_ = bytes.fromhex("0f 05")
-        with patch.object(native, "instructions", return_value=load+copy+exit_):
+        with patch.object(native, "instructions", return_value=(native.X86_64, load+copy+exit_)):
             self.assertEqual(native.validate(b"", 231)["exit_status"], 231)
             self.refused(b"", 230, "code_mismatch")
         for raw in (copy+load+exit_, load+bytes.fromhex("48 89 cf")+exit_,
                     load+copy+copy+exit_, load+copy[:-1]+exit_):
-            with self.subTest(raw=raw), patch.object(native, "instructions", return_value=raw):
+            with self.subTest(raw=raw), patch.object(native, "instructions", return_value=(native.X86_64, raw)):
                 self.refused(b"")
 
     def test_recheck_uses_entry_bytes_and_current_source(self):
@@ -139,7 +143,7 @@ class NativeCommands(unittest.TestCase):
     def test_load_commands_and_every_instruction_byte_matter(self):
         self.build(37)
         image = self.output.read_bytes()
-        code = native.instructions(image)
+        _, code = native.instructions(image)
         end = native.START + len(code)
         for n in range(end):
             self.refused(image[:n], 37)
@@ -214,10 +218,11 @@ chmod +x "$last"
         self.assertEqual(subprocess.check_output([self.output]), b"")
 
     @unittest.skipUnless(shutil.which("clang"), "Clang required")
-    @unittest.skipUnless(native.linux_x86_64(), "Linux x86-64 required")
+    @unittest.skipIf(native.apple_arm64(), "Linux required")
     def test_two_compilers_and_optional_control_flow_markers(self):
+        markers = "-fcf-protection=branch" if native.linux_x86_64() else ""
         for cc in ("cc", "clang"):
-            self.env["CC"] = self.script("wrapper", f'exec {cc} -fcf-protection=branch "$@"')
+            self.env["CC"] = self.script("wrapper", f'exec {cc} {markers} "$@"')
             result = self.call("build", SERVICE, "--require-code-proof", "-o", self.output, "--json")
             report = json.loads(result.stdout)
             self.assertEqual(report["executable_proof"]["exit_status"], 0)

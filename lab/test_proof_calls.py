@@ -423,7 +423,7 @@ class LinkedEquations(unittest.TestCase):
             self.assertEqual(info["outcome"]["out"], (length+4095)//4096)
             self.assertNotEqual(info["outcome"]["out"], (length+2047)//2048)
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_native_code_has_to_meet_the_expanded_postcondition(self):
         proof = self.work/"pages.proof"
         report = certify.certify(PAGES, compiler=builds.COMPILER, output=proof, library="pages")

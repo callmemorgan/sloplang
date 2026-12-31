@@ -476,7 +476,7 @@ A [test](../lab/test_native_words.py) compares the checker against real hardware
 
 The [WebAssembly checker](../lab/wasm_proof.py) can keep paths with different signs separate at a block boundary. It starts with one pass through the function and can make up to 15 extra passes from block boundaries. After that, it combines remaining states under their branch conditions. It must still prove that every input is covered and that each return satisfies the contract.
 
-During an ordinary build, the [linked checker](../lab/codeproof.py) can prove a product claim by building an integer refutation and checking it independently. The optional JSON field `executable_proof.integer_refutations` counts these checks and any [proofs of uniqueness or independence from unused slots](#exact-export-results) made by the integer checker. Z3 handles the remaining obligations. With `--no-z3` or a saved proof, the integer checker handles every linked obligation. Either way, an unresolved obligation stops the build.
+During an ordinary build, the [linked checker](../lab/codeproof.py) can prove a product claim by building an integer refutation and checking it independently. The optional JSON field `executable_proof.integer_refutations` counts these checks and any [proofs of uniqueness or independence from unused slots](#exact-export-results) made by the integer checker. Z3 handles the remaining obligations. If Z3 can't decide one for a function without slices, the integer checker tries it too. With `--no-z3` or a saved proof, the integer checker handles every linked obligation. Either way, an unresolved obligation stops the build.
 
 #### Checking division by five
 
@@ -484,7 +484,7 @@ The TypeScript parser stores each list in five words. Its [`list_id` function](.
 
 The [x86-64 checker](../lab/x86_proof.py) tracks both halves of a signed or unsigned product, including which bits of the destination registers survive a short write. It checks the carry and overflow flags and rejects branches that depend on undefined flags. To prove that the instructions compute the right quotient, [proof search](../lab/integer_search.py) can replace `x` using an equality like `x==5*q` before eliminating `q`. That keeps the fact that `x` is divisible by five. The checker verifies each substitution with the existing integer rules.
 
-Run `make check-ts-positions` on Linux x86-64. It builds a separate shared library from the parser’s position module, proves all eleven exports and rechecks the file without loading it. When the compiler uses this sequence, the [test](../lab/test_linked_proof.py) also flips one bit of the multiplier and requires the check to reject the altered code with a concrete failing input. The instruction proof covers this separate library. The [`sts` build](../apps/ts/README.md#what-the-reader-proves) checks the source proofs and generated C, and it still trusts the C compiler.
+Run `make check-ts-positions` on 64-bit Linux. On ARM64, use GCC because the checker can't prove what Clang writes there. The command builds a separate shared library from the parser's position module, proves all eleven exports, and rechecks the file without loading it. When the compiler uses this sequence, the [test](../lab/test_linked_proof.py) also flips one bit of the multiplier and requires the check to reject the altered code with a concrete failing input. The instruction proof covers this separate library. The [`sts` build](../apps/ts/README.md#what-the-reader-proves) checks the source proofs and generated C, and it still trusts the C compiler.
 
 For a [signed day count](../examples/contracts/README.md#split-a-signed-day-count), the compiler can multiply by a negative constant and adjust the result using the sign bit. Shifting a word right until only the sign bit remains gives zero or one for a logical shift and zero or minus one for an arithmetic shift. The [instruction tests](../lab/test_machine_words.py) check both operations and the flags they set at all four widths. The [word simplifier](../lab/machine_words.py) keeps small negative multipliers intact. Rewriting them as large positive numbers can make the proof harder even when the low bits match.
 
@@ -506,7 +506,7 @@ The [tests](../lab/test_machine_words.py) include a function that returns the ri
 
 ### Native command proofs
 
-[`build` and `run`](../docs/libraries.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires an argument-free entry point. The only effect it permits is [local state](#local-state-in-linked-code). All reachable functions must be free of array operations, loops and recursion. The JSON field `executable_proof.exit_check` describes how Slop determines the expected status.
+[`build` and `run`](../docs/libraries.md#check-a-native-executable) automatically check eligible commands on Linux with an x86-64 or 64-bit RISC-V processor. The [shared rule](../lab/codeproof.py) requires an argument-free entry point. The only effect it permits is [local state](#local-state-in-linked-code). Reachable functions cannot use array operations, loops or recursion. The JSON field `executable_proof.exit_check` describes how Slop determines the expected status.
 
 | Value | What the checker establishes |
 | --- | --- |
@@ -520,9 +520,9 @@ A [cached source verdict](../lab/proof_cache.py) contains no equation. When the 
 
 The launcher compiles the program body with a small entry point that takes the low byte of its result and exits. A [linker script](../tools/command.ld) produces a static ELF image without the C runtime. The launcher retains a digest of the verification record across linking. Changes to that record, the candidate C or the source revision stop the build. A cached source proof still requires a fresh check of the linked code.
 
-The [native checker](../lab/native_proof.py) reads the ELF header and both program headers. It requires a fixed entry point, one read-only executable mapping and a non-executable stack. The allowed code sets the Linux `exit_group` number and status with two register writes and issues the system call. For status 231, the second write can copy the already known system call number. A leading `endbr64` is also permitted. No path can depend on the initial register values. The [tests](../lab/test_native_proof.py) change the mapping, instructions and exit values and substitute a different program during linking.
+The [native checker](../lab/native_proof.py) reads the ELF header and both program headers. It requires a fixed entry point, one read-only executable mapping and a non-executable stack. The allowed code sets the Linux `exit_group` number and status with two register writes and issues the system call. For status 231, the second write can copy the already known system call number. A leading `endbr64` is also permitted. On RISC-V, the code loads constants into `a7` and `a0` and issues the same call. No path can depend on the initial register values. The [tests](../lab/test_native_proof.py) change the mapping, instructions and exit values, and substitute a different program during linking.
 
-The proof covers the observable exit of this closed command. It assumes a normal Linux loader, x86-64 execution, a working exit system call and no outside interference. It trusts the source checker, the binary reader and their models. It makes no guarantees about other ELF files, system libraries or code the compiler optimized away. Like the WebAssembly checker, it needs a trusted build environment.
+The proof covers the observable exit of this closed command. It assumes a normal Linux loader, a processor that follows its manual, a working exit system call and no outside interference. It trusts the source checker, the binary reader and their models. It makes no guarantees about other ELF files, system libraries or code the compiler optimized away. Like the WebAssembly checker, it needs a trusted build environment.
 
 Outside the supported source profile the standard build verifies the source and uses the C runtime. `--require-code-proof` rejects that case. If a compiler emits instructions the checker cannot validate, the build stops. You can explicitly select `--hosted` for a source-verified build with the normal C runtime. `check --recheck FILE` always requires a code proof and leaves the file alone.
 
@@ -538,7 +538,7 @@ The [two-transfer command](../examples/contracts/balance.slop) has one observabl
 
 ### Native library proofs
 
-[Build a shared library](../docs/libraries.md#build-a-verified-native-library) on Linux x86-64 with `./slop lib`. The [driver](../tools/library.py) asks the compiler for the checked Slop tree and the corresponding C definitions without a program entry point. All loaded functions have to pass the usual source checks, including unused helpers. Public functions with outputs need meaningful postconditions. Library builds and rechecks also require proofs of every requested export in the linked file.
+[Build a shared library](../docs/libraries.md#build-a-verified-native-library) on Linux or an Apple Silicon Mac with `./slop lib`. The [driver](../tools/library.py) asks the compiler for the checked Slop tree and the corresponding C definitions without a program entry point. All loaded functions have to pass the usual source checks, including unused helpers. Public functions with outputs need meaningful postconditions. Library builds and rechecks also require proofs of every requested export in the linked file.
 
 #### Calling from C
 
@@ -548,7 +548,7 @@ For the example filter, an export named `selected` becomes `uint32_t slop_export
 
 #### Following a library call
 
-The [ELF reader](../lab/elf_library.py) checks the actual mappings and the dynamic symbol lookup table. It follows each bucket and collision chain, checks the names against the request and locates each complete function in the read-only executable mapping. It rejects overlapping functions, unexpected imports, relocations, initializers and finalizers. The [linker script](../tools/library.ld) fixes the supported layout.
+The [ELF reader](../lab/elf_library.py) checks the actual mappings and the dynamic symbol lookup table. It follows each bucket and collision chain, checks the names against the request and locates each complete function in the read-only executable mapping. It rejects overlapping functions, unexpected imports, relocations, initializers and finalizers. The [linker script](../tools/library.ld) sets the supported layout. The proof covers code but not data, so Slop asks the C compiler to keep constants in the code instead of a table. Slop also turns off vector instructions, which the checker can't read.
 
 The loader does not read the section headers, but a C linker does. The reader checks that they describe the same tables and that the file has no other sections. Without this check a linker could connect the caller to a different library.
 
@@ -557,6 +557,20 @@ The [instruction checker](../lab/x86_proof.py) starts with the integer arguments
 Branches can share an earlier return. The checker rejects a cycle on any path, overlapping instructions, a result that depends on unspecified bits or flags, ordinary memory access, calls and adjustments to the stack.
 
 GCC sometimes places an overflow trap outside the function. The reader allows a branch there only when it lands on the two bytes of a `ud2` instruction in the executable mapping, outside the lookup tables and every exported function. The checker must prove the branch can never reach the trap. Every reachable path must return. The limits are 128 distinct instructions and 1,024 instruction visits per function. An unsupported encoding or undecided proof blocks the build.
+
+#### Following RISC-V instructions
+
+The [RISC-V checker](../lab/riscv64_proof.py) accepts the [integer instructions](../lab/riscv64_flow.py) of RV64GC, including multiplication, division and all of their 16-bit forms. It refuses everything else, such as floating point, vectors, atomics, fences, AUIPC and encodings reserved by the manual. A jump has to land on the first byte of an instruction that the checker has read, so no byte can belong to two instructions.
+
+A register holds 64 bits. The calling convention sign-extends every 32-bit value to fill it, even an unsigned value, and compilers rely on that when they compare two words. The checker assumes this for each argument and proves it for each result. In a loop, it starts with the narrowest width that fits each register and widens it if some iteration needs more.
+
+RISC-V has no flags, and its base instructions have no conditional move. Compilers compare a sum with one of its terms to detect overflow, or turn a comparison into a mask of ones or zeros. The checker recognizes these sequences and replaces each one with an equivalent condition that is easier to prove. Not every processor can load a word from an address that isn't a multiple of its size, so each wide access also needs a proof that its address is aligned.
+
+`ebreak` and `unimp` stop a program. However, a certain shift of the zero register right before a 32-bit `ebreak` asks an attached debugger for a service instead. QEMU provides those services too. The checker refuses a library that contains this pair, even outside its code.
+
+[The tests](../lab/test_riscv64_words.py) follow over 3,000 short programs, both with the checker and with an interpreter written from the manual. Every register and branch has to agree. A RISC-V machine or QEMU then runs the same bytes.
+
+#### What a library proof covers
 
 [The tests](../lab/test_library.py) exercise C callers, reuse the same bytes with changed contracts, change the machine instructions and challenge lookup and branch rules. The proof trusts the front end, the two readers, the instruction model, the platform and either Z3 or the [integer checker](#linked-integer-checks). It assumes the host resolves the named symbol from the checked file, supplies the declared argument widths and provides a valid return address and stack. It covers the interface contract and [exact result](#exact-export-results). It makes no claim about the rest of the calling program.
 
@@ -625,10 +639,12 @@ A compiler can rename a loop's variables, combine them and move the test to the 
 
 1. Forget the value of every local that the loop can change. If each iteration replaces a local before reading it, no fact about it can help, so the next steps skip it.
 2. [Run the loop](../lab/loop_samples.py) on a few small inputs and record those locals before each iteration. For a sequence of searches, run earlier loops first so the next search can start with the values they left behind.
-3. Guess facts about them. Some guesses take a source invariant, a loop's range or its test, and replace the variables with machine expressions. The others are simple, such as a counter staying below a slice's length, a flag being 0 or 1, or an address moving four bytes for each step of a counter. Drop any guess that a run contradicts.
+3. Guess facts about them. Some guesses take a source invariant, a loop's range, or its test, and replace the variables with machine expressions. The others are simple, such as a counter staying below a slice's length or a number the loop leaves alone, a flag being 0 or 1, or an address moving four bytes for each step of a counter. Drop any guess that a run contradicts.
 4. Drop any guess that the checker can't prove on entry or after one more iteration. Repeat until the rest support each other.
 5. Find a number that gets smaller each time the loop repeats and never goes below zero. That shows the loop has to stop.
 6. Prove the surviving facts again, this time as ordinary obligations. Use only those facts to check the reads, traps and results inside the loop and after it.
+
+Several paths can lead into the same loop. The checker first tries the facts that were enough on an earlier path. They can be true and still say too little about another path, so a proof that fails gets a second attempt with a full search on each path.
 
 Some facts need a [promise from the caller](#promises-from-a-caller). In `lower_bound`, every byte before `lo` is smaller than the key, but only if the bytes are sorted. The checker looks for those facts in a second pass and records each one with its condition.
 

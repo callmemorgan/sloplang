@@ -78,7 +78,7 @@ def bootstrap():
                              ("qemu-riscv64", "qemu-user")):
         if not shutil.which(command):
             packages.append(package)
-    for package in ("python3-venv", "clang-19", "libclang-rt-19-dev", "llvm-19"):
+    for package in ("python3-venv", "clang-19", "libclang-rt-19-dev", "llvm-19", "libc6-arm64-cross", "libc6-riscv64-cross"):
         status = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Status}", package],
                                 capture_output=True, text=True)
         if status.stdout != "installed":

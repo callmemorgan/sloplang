@@ -42,7 +42,7 @@ See the [macOS test notes](bootstrap/README.md#testing-on-apple-silicon) for opt
 
 ### 64-bit RISC-V
 
-The commands above work the same on 64-bit RISC-V Linux. Z3 and Zig both publish ready-made Python packages for it. The first `make check` can take several minutes on a small board. See the [RISC-V test notes](bootstrap/README.md#testing-on-64-bit-risc-v) for build times and vector code.
+The commands above work the same on 64-bit RISC-V Linux. Z3 and Zig both publish ready-made Python packages for it. Slop also checks the RISC-V instructions in [closed commands](docs/libraries.md#check-a-native-executable) and [native libraries](docs/libraries.md#build-a-verified-native-library). The first `make check` can take several minutes on a small board. See the [RISC-V test notes](bootstrap/README.md#testing-on-64-bit-risc-v) for build times and vector code.
 
 ## Read a Slop function
 

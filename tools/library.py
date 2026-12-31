@@ -1,4 +1,4 @@
-"""Build or recheck a verified Slop shared library on Linux x86-64, Linux ARM64, or macOS arm64."""
+"""Build or recheck a verified Slop shared library on Linux (x86-64, ARM64 or riscv64) or macOS arm64."""
 
 import argparse
 from hashlib import sha256
@@ -31,9 +31,13 @@ def wrappers(code, spec):
 
     # Keep portable checks for x86 scalar exports. Elsewhere, overflow
     # builtins avoid out-of-line division and extra spills on slice paths.
-    guard = b"1" if spec.slices else b"defined(__aarch64__)"
-    code = code.replace(b'#include "integers.h"\n', b'#if ' + guard + b'\n#undef SLOP_VERIFIED_LIBRARY\n'
-                        b'#endif\n#include "integers.h"\n#define SLOP_VERIFIED_LIBRARY 1\n')
+    guard = b"1" if spec.slices else b"defined(__aarch64__) || defined(__riscv)"
+    # GCC can also move a product that a function needs often into a helper.
+    # Its callers then save registers, which only the x86-64 checker follows.
+    code = code.replace(b'#include "integers.h"\n', b'#if ' + guard + b'\n#undef SLOP_VERIFIED_LIBRARY\n#endif\n'
+                        b'#if defined(__GNUC__) && !defined(__clang__) && !defined(__x86_64__)\n'
+                        b'#define inline inline __attribute__((always_inline))\n#endif\n'
+                        b'#include "integers.h"\n#undef inline\n#define SLOP_VERIFIED_LIBRARY 1\n')
     # When several loops write bytes, GCC can outline the runtime store
     # and pass a pointer to a stack temporary. Keep that store in place.
     if spec.slices:
@@ -64,6 +68,39 @@ def c_header(spec, digest):
                       "typedef struct { void *data; size_t len; } slop_mut_bytes;", "#endif", ""))
     lines.extend(arm64_proof.declaration(spec, name) + ";" for name in spec.exports)
     return "\n".join([*lines, "", f"#endif /* {guard} */", ""]).encode("ascii")
+
+
+def options(driver, env, work):
+    """What this compiler needs to write code that the checker can follow."""
+    driver = [*map(os.fspath, driver)]
+    question, answer = work / "options.c", work / "options.i"
+    question.write_text("__riscv_xlen __riscv_mul __riscv_compressed __clang__\n")
+
+    def probe(*flags):
+        # The preprocessor replaces each name that it knows. It fails if it doesn't know a flag, but not for a warning
+        # about one that only the linker needs. CC can be a script that prints something itself or leaves another
+        # program running, so read the answer from a file.
+        run = subprocess.run([*driver, *flags, "-Wno-error", "-E", "-P", question, "-o", answer], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return answer.read_bytes().split()[-4:] if run.returncode == 0 and answer.exists() else []
+
+    # The proof covers code but no tables. A compiler may not look up cases or large numbers in one.
+    # The checker doesn't read vector instructions either, and older versions of Clang like them even with -Os.
+    flags = ["-fno-jump-tables", "-fno-tree-vectorize", "-fno-tree-slp-vectorize"]
+    width, *extras, clang = [*probe(), *[None]*4][:4]
+    gcc = clang == b"__clang__"
+    if gcc:
+        flags.append("-fno-tree-switch-conversion")
+    if width == b"64":
+        if not gcc:
+            flags.extend(["-mllvm", "-riscv-disable-using-constant-pool-for-large-ints"])
+        if extras == [b"1", b"1"] and not any(word.startswith(("-march=", "-mcpu=")) for word in driver):
+            # Some distributions build for newer processors unless told otherwise. Other machines can't run
+            # those instructions, and the checker doesn't know them. Ask for the ones that nearly every 64-bit
+            # RISC-V Linux machine has. CC can name another processor itself, and a compiler that multiplies
+            # in software or writes no 16-bit instructions can stay that way. Zig has its own name for the usual ones.
+            flags.extend([flag for flag in ("-march=rv64gc", "-mcpu=baseline") if probe(flag)][:1])
+    return flags
 
 
 def destinations(report, output, header):
@@ -117,8 +154,11 @@ def validate(command, report, spec, path, *, destination=None):
     raw = path.read_bytes()
     if native_proof.apple_arm64():
         report["executable_proof"] = arm64_proof.validate(raw, spec, filename=os.fsencode((destination or path).name))
-    elif elf_library.architecture(raw) == elf_library.AARCH64:
+    elif (machine := elf_library.architecture(raw)) == elf_library.AARCH64:
         report["executable_proof"] = arm64_proof.validate(raw, spec, elf=True)
+    elif machine == elf_library.RISCV64:
+        from lab import riscv64_proof
+        report["executable_proof"] = riscv64_proof.validate(raw, spec)
     else:
         from lab import x86_proof
         report["executable_proof"] = x86_proof.validate(raw, spec)
@@ -142,7 +182,7 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
     from lab import arm64_proof, native_proof
 
     if not supported(report["usize_bits"]):
-        raise verified.Failure("code_profile", "native libraries require Linux x86-64, Linux ARM64, or macOS arm64")
+        raise verified.Failure("code_profile", "native libraries require Linux (x86-64, ARM64 or riscv64) or macOS arm64")
     spec = arm64_proof.library_profile(program, names)
     report["artifact"] = "shared_library"
     if recheck is not None:
@@ -178,7 +218,7 @@ def build(source, names, *, compiler, root=None, std_root=None, output=None, rec
         if not driver:
             raise ValueError("expected a compiler in CC")
         env = {"ZIG_LOCAL_CACHE_DIR": str(Path(tmp).absolute() / "cache"), **os.environ}
-        subprocess.run([*driver, "-std=c11", *flags,
+        subprocess.run([*driver, "-std=c11", *flags, *options(driver, env, Path(tmp)),
                         "-fno-asynchronous-unwind-tables", "-I", ROOT / "bootstrap",
                         unit, "-o", candidate], stdin=subprocess.DEVNULL, check=True, env=env)
         validate(command, report, spec, candidate, destination=output)

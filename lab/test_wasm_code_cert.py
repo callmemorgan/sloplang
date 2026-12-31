@@ -222,7 +222,7 @@ class Files(Kernels):
         output = output or source.with_suffix(".wasm")
         more = [flag for name in names[1:] for flag in ("--export", name)]
         run = subprocess.run([builds.SLOP, "wasm", source, "--library", names[0], *more, *flags, "--certified", "--json", "-o", output],
-                             env=self.env, capture_output=True, timeout=900)
+                             env=self.env, capture_output=True, timeout=1800)
         self.assertEqual(run.returncode, 0, run.stderr[:900])
         report = json.loads(run.stdout)["bundle"]
         self.assertEqual((report["code_certificate"], report["warnings"]), (True, []))

@@ -12,6 +12,7 @@ measure then rules out an endless loop.
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
+from operator import le, lt
 
 from . import address_ranges, integer_kernel as kernel, linked_memory, loop_nests, loop_samples, machine_words, replay_terms, search_loops
 from .contracts import Rejected
@@ -386,13 +387,27 @@ def places(proof, source):
     return found[:MAX_PLACES]
 
 
+def fits(proof, bits, ty):
+    """Whether a machine local can hold a source local. On RISC-V, any register might."""
+    return proof.extends or bits >= proof.spec.width(ty)
+
+
+def decoded(proof, local, ty):
+    """The source local in a machine local."""
+    bits, word = local
+    if bits == 32 and proof.spec.width(ty) == 64:
+        word = proof.spec.decode(word, "i32")
+        return word if ty == "i64" else proof.ops.If(word < 0, word+(1 << 64), word)
+    return proof.spec.decode(word, ty)
+
+
 def held(proof, changed, start, ty, places):
     """Machine expressions for a value that this loop leaves alone, such as the counter of a loop around it."""
     if ty in proof.spec.program.bounds:
         for i, (bits, word) in enumerate(start):
-            if (i not in changed and bits >= proof.spec.width(ty) and not proof.ops.is_int_value(word)
+            if (i not in changed and fits(proof, bits, ty) and not proof.ops.is_int_value(word)
                     and not any(word is raw for raw in proof.raw)):
-                yield lambda state, i=i: proof.simplify(proof.spec.decode(state[i][1], ty))
+                yield lambda state, i=i: proof.simplify(decoded(proof, state[i], ty))
                 for low, _ in places:
                     yield lambda state, i=i, low=low: proof.simplify(state[i][1])-low
 
@@ -404,11 +419,13 @@ def readings(proof, changed, start, ty, places):
     if ty != "Bool" and ty not in spec.program.bounds:
         return
     words = []
+    if ty != "Bool":
+        changed.sort(key=lambda i: start[i][0] < spec.width(ty))  # Try those with the full width first.
     for i in changed:
         if ty == "Bool":
             yield lambda state, i=i: state[i][1] != 0
-        elif start[i][0] >= spec.width(ty):
-            words.append(lambda state, i=i: proof.simplify(spec.decode(state[i][1], ty)))
+        elif fits(proof, start[i][0], ty):
+            words.append(lambda state, i=i: proof.simplify(decoded(proof, state[i], ty)))
     # A local that still holds the variable itself is the best guess.
     yield from words
     if ty == "Bool":
@@ -459,22 +476,47 @@ def untouched(proof, start):
             state[MEMORY][1].within(region)[at] == start[MEMORY][1].within(region)[at]))
 
 
-def bounds(proof, changed, start, places, flags, ratios):
+def steady(proof, changed, start):
+    """The locals that this loop leaves alone. It might stop at one of them."""
+    found = []
+    for i, (bits, word) in enumerate(start[:MEMORY]):
+        word = proof.simplify(word)
+        if i not in changed and not any(bits == width and word.eq(other) for width, other in found):
+            found.append((bits, word))
+    return found
+
+
+def ends(proof, changed, start):
+    """More ways to say where a loop stops.
+
+    A compiler can test after the body, so that a counter stays strictly below
+    its limit. The limit can be the address where a slice ends, a sum that
+    might wrap around. On RISC-V, it can have another width than the counter.
+    """
+    for i, limit in product((i for i in changed if i != MEMORY), steady(proof, changed, start)):
+        if proof.extends or limit[0] == start[i][0]:
+            # Most constants have nothing to do with the number of iterations.
+            for order in (le,) if proof.ops.is_int_value(limit[1]) else (lt, le):
+                yield lambda state, i=i, limit=limit[1], order=order: order(state[i][1], limit)
+                yield lambda state, i=i, limit=limit[1], order=order: order(limit, state[i][1])
+
+
+def bounds(proof, changed, start, places, types, ratios):
     """Simple facts that a compiler relies on, whatever the source says."""
     changed = [i for i in changed if i != MEMORY]
     for (i, j), ratio in ratios.items():
         # An address can take several bytes for each step of a counter.
         yield lambda state, i=i, j=j, ratio=ratio: state[i][1]-start[i][1] == ratio*(state[j][1]-start[j][1])
-    if flags:
+    if "Bool" in types:
         for i in changed:
             yield lambda state, i=i: state[i][1] <= 1
-    limits = []
-    for i, (bits, word) in enumerate(start[:MEMORY]):
-        word = proof.simplify(word)
-        # A bound that wraps around is only good for counting down to it.
-        if (i not in changed and machine_words.unwrapped(proof.ops, word, bits) is None and
-                not any(word.eq(other) for _, other in limits)):
-            limits.append((bits, word))
+    for i, ty in product(changed, ("i8", "i16")):
+        if proof.extends and ty in types and start[i][0] == 32:
+            # A short signed number repeats its sign in the whole register.
+            yield lambda state, i=i, ty=ty: proof.spec.decode(state[i][1], "i32") == proof.spec.decode(state[i][1], ty)
+    # A bound that wraps around is only good for counting down to it.
+    limits = [(bits, word) for bits, word in steady(proof, changed, start)
+              if machine_words.unwrapped(proof.ops, word, bits) is None]
     for i in changed:
         first = start[i][1]
         yield lambda state, i=i, first=first: first <= state[i][1]
@@ -791,8 +833,6 @@ def enter(proof, live, slots, changed, needed, follow, position, *, outer=None, 
     before = [len(items) for items in assumed]
     proof.imagine(live, [word for i, (_, word) in enumerate(head) if i in changed and i != MEMORY])
 
-    clean = before[0] + sum(i != MEMORY for i in changed)  # without anything but the range of each new word
-
     def forget():
         for items, size in zip(assumed, before):
             del items[size:]
@@ -860,8 +900,9 @@ def enter(proof, live, slots, changed, needed, follow, position, *, outer=None, 
                    *(untouched(proof, start) if MEMORY in tried else ()),
                    *(lockstep(proof, tried, start, head, near, runs) if proof.outputs else ()),
                    *(remainders(proof, order, start, head, runs) if proof.outputs else ()),
-                   *islice(bounds(proof, tried, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
-                   *(fact for claim in single for fact in translate(claim, others, start))]
+                   *islice(bounds(proof, tried, start, near, known.types.values(), ratios), MAX_BOUNDS),
+                   *(fact for claim in single for fact in translate(claim, others, start)),
+                   *islice(ends(proof, tried, start), MAX_BOUNDS)]
         if wanted is not None:
             guesses = [guess for guess in usable(guesses, start) if noted(ops, guess, start, head).ranged == wanted]
         return plausible(proof, guesses, start, head, runs)
@@ -879,15 +920,15 @@ def enter(proof, live, slots, changed, needed, follow, position, *, outer=None, 
         plain, ranged, tried_before = recipe
         kept = inductive(proof, live, start, head, trial.edges, plain)
         if len(kept) == len(plain):
-            del proof.domain[clean:]
+            del proof.domain[before[0]:]
             for fact in kept:
                 proof.learn(live, fact.now)
             trial = attempt()
             kept += inductive(proof, live, start, head, trial.edges, ranged, kept)
         if len(kept) == len(plain)+len(ranged) and shrinks(tried_before):
-            measure = tried_before
+            measure, proof.reused = tried_before, True
         else:
-            del proof.domain[clean:]
+            del proof.domain[before[0]:]
             trial, kept = attempt(), []
     if measure is not None:
         pass
@@ -897,7 +938,7 @@ def enter(proof, live, slots, changed, needed, follow, position, *, outer=None, 
         guesses, settled = suggest(likely, False), []
         kept = inductive(proof, live, start, head, trial.edges, guesses, proved=settled)
         # What the body read may have been at an address that these facts now simplify.
-        del proof.domain[clean:]
+        del proof.domain[before[0]:]
         for fact in kept:
             proof.learn(live, fact.now)
         if trial.inner and known.counters:

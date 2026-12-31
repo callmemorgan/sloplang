@@ -237,11 +237,12 @@ class Machine:
 
     def arithmetic(self, op, bits, x, y):
         modulus = 1 << bits
-        if op == "adc":
+        if op in ("adc", "sbb"):
+            compute = operator.add if op == "adc" else operator.sub
             carry = self.ops.If(self.condition(2), 1, 0)
-            total = x + y + carry
-            exact = signed(self.ops, x, bits) + signed(self.ops, y, bits) + carry
-            self.carry = total >= modulus
+            total = compute(compute(x, y), carry)
+            exact = compute(compute(signed(self.ops, x, bits), signed(self.ops, y, bits)), carry)
+            self.carry = total >= modulus if op == "adc" else total < 0
             self.overflow = self.ops.Or(exact < -(modulus//2), exact >= modulus//2)
             value = total % modulus
         elif op in ("sub", "cmp", "dec", "add", "inc"):
@@ -652,7 +653,7 @@ class Machine:
 
     def compute(self, op, bits):
         src = None
-        group = ("add", "or", "adc", None, "and", "sub", "xor", "cmp")
+        group = ("add", "or", "adc", "sbb", "and", "sub", "xor", "cmp")
         if op in (0x80, 0x81, 0x83, 0xc6, 0xc7):
             action, dst = self.modrm(group=True, memory=True)
             if op in (0x80, 0xc6):
@@ -683,8 +684,8 @@ class Machine:
             dst, src = (reg, rm) if op & 2 else (rm, reg)
             if not op & 1:
                 bits = 8
-            if dst == src and name in ("xor", "sub"):
-                # These zeroing idioms have no dependency on an incoming value.
+            if dst == src and name in ("xor", "sub", "sbb"):
+                # The old value doesn't matter. The first two write zero and the last one copies the carry flag to every bit.
                 x = y = self.ops.IntVal(0)
             elif self.partial(name, dst, src, bits):
                 return
@@ -692,8 +693,6 @@ class Machine:
                 x, y = self.get(dst, bits), self.get(src, bits)
         else:
             self.invalid(f"unsupported opcode 0x{op:02x}")
-        if name is None:
-            self.invalid("unsupported arithmetic operation")
         if name == "xor" and bits >= 32:
             width = bits
             if src is not None:
@@ -746,7 +745,9 @@ class Machine:
         proof.loops.add(at)
         self.path = proof.admitted(self.path)
         simplify_counters(proof, self.path, changed, slots)
-        loop_guesses(proof, at, changed, slots)
+        # Another path can arrive with other registers. What it learned about its slots says nothing about these.
+        place = at, tuple(reg for reg, _ in registers)
+        loop_guesses(proof, place, changed, slots)
 
         def trial(check, loop, head):
             state = self.fork()
@@ -755,7 +756,7 @@ class Machine:
             follow(state, loop, registers)
 
         indexes = (*changed, -1) if -1 in writes else changed
-        loop = wasm_loops.enter(proof, self.path, slots, indexes, len(changed), trial, at)
+        loop = wasm_loops.enter(proof, self.path, slots, indexes, len(changed), trial, place)
         self.resume(registers, slots)
         return loop, registers
 
@@ -935,7 +936,9 @@ def validate(raw, spec):
             if proof.regions:
                 proof.settle()
                 proof.caller()
-            rows.append(Machine(proof, image.code, external_trap=image.external_trap, image=image).verify())
+            row, proof = proof.patiently(
+                lambda proof: Machine(proof, image.code, external_trap=image.external_trap, image=image).verify())
+            rows.append(row)
             count += proof.integer_refutations
     except Invalid as exc:
         codeproof.fail("code_format", f"invalid x86-64 loop. {exc}")

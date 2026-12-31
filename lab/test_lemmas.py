@@ -311,7 +311,7 @@ class LemmaBuilds(unittest.TestCase):
         self.assertEqual(false.exception.fields["function"], "split_fits")
         self.assertEqual(previous, self.output.read_bytes())
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_linked_integer_checks_include_the_lemma(self):
         proof = self.work/"upper.proof"
         report = certify.certify(UPPER, compiler=builds.COMPILER, output=proof, library="upper_half")

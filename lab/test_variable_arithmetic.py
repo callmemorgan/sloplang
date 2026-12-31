@@ -209,7 +209,7 @@ int main(void) {
         proof = json.loads(report.stdout)["executable_proof"]
         self.assertEqual(proof["functions"][-1]["name"], "area")
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_native_product(self):
         self.linked_area("lib")
 

@@ -488,7 +488,7 @@ class MidpointBuilds(unittest.TestCase):
             self.assertEqual(result["functions"], checked["functions"])
             self.assertIn("solver", result)
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_link_and_recheck_midpoint_across_register_widths(self):
         target = json.loads(self.call("check", SOURCE, "--no-z3", "--json").stdout)["usize_bits"]
         for cc in ("cc", "clang"):

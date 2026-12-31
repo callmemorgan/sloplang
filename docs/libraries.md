@@ -8,7 +8,7 @@ Build standalone executables, native shared libraries, and WebAssembly modules w
 
 ## Check a native executable
 
-On Linux x86-64 or an Apple Silicon Mac, try checking the final machine instructions of [service.slop](../examples/contracts/service.slop).
+On Linux with an x86-64 or 64-bit RISC-V processor, or on an Apple Silicon Mac, try checking the final machine instructions of [service.slop](../examples/contracts/service.slop).
 
 ```sh
 ./slop build examples/contracts/service.slop --require-code-proof -o build/service
@@ -56,7 +56,7 @@ You can use a Slop function from C or Python without writing a `main`. Build the
 ./slop lib examples/contracts/validated.slop --export selected --recheck build/filter.dylib
 ```
 
-On Linux x86-64 or ARM64, use these commands.
+On Linux with an x86-64, ARM64 or 64-bit RISC-V processor, use these commands.
 
 ```sh
 ./slop lib examples/contracts/validated.slop --export selected -o build/filter.so
@@ -78,14 +78,16 @@ print([selected(n) for n in (499, 500, 599, 600)])
 
 This prints `[0, 1, 1, 0]`. Repeat `--export NAME` to include additional public functions from the same file, and pass the same names when rechecking the library. `slop lib` requires both the source and binary proofs, and stops if the checker encounters an instruction it cannot handle.
 
-On Linux x86-64, Linux ARM64, and Apple Silicon Macs, Slop also verifies borrowed byte slices and loops. You can build the [byte search library](../examples/contracts/byte_search.slop) with a C11 header like this (on macOS, replace `bytes.so` with `bytes.dylib` throughout).
+On all of these platforms, Slop also verifies borrowed byte slices and loops. You can build the [byte search library](../examples/contracts/byte_search.slop) with a C11 header like this (on macOS, replace `bytes.so` with `bytes.dylib` throughout).
 
 ```sh
 ./slop lib examples/contracts/byte_search.slop --export peek --export locate --export lower_bound --export row_start --export first_line --no-z3 --header build/bytes.h -o build/bytes.so
 ./slop lib examples/contracts/byte_search.slop --export peek --export locate --export lower_bound --export row_start --export first_line --no-z3 --recheck build/bytes.so
 ```
 
-Use `--header FILE` together with `-o`. Slop writes the header only after both proofs pass, declaring each exported function and recording the library's SHA-256 digest. Rechecking needs only the source and the library. On Linux, you can set `CC=aarch64-linux-gnu-gcc` to build for ARM64 and recheck the result on x86-64.
+Use `--header FILE` together with `-o`. Slop writes the header only after both proofs pass, declaring each exported function and recording the library's SHA-256 digest. Rechecking needs only the source and the library. On Linux, you can set `CC=aarch64-linux-gnu-gcc` to build for ARM64 or `CC=riscv64-linux-gnu-gcc` to build for RISC-V, and recheck the result on x86-64.
+
+For RISC-V, `slop lib` asks the compiler for RV64GC, which nearly every 64-bit RISC-V Linux system can run. The checker reads its integer instructions and refuses extensions such as vectors. If you need another processor, name it in `CC`. For example, `CC="gcc -march=rv64g"` leaves out the 16-bit instructions.
 
 Next, try copying the first line from C. Run this example on the machine you built the library for.
 
@@ -115,7 +117,7 @@ The checker follows supported direct helper calls and proves that every slice ac
 
 The [retry policy](../examples/contracts/retries.slop) allows at most two retries and guarantees two for status 503. While the code chooses two retries for every status from 500 through 599, the contract leaves status 500 open.
 
-On Linux x86-64, build a library with the [saved proof](../examples/contracts/retries-native.proof). Then make a copy of the source that starts retrying at 501.
+On 64-bit Linux, build a library with the [saved proof](../examples/contracts/retries-native.proof). Then make a copy of the source that starts retrying at 501.
 
 ```sh
 ./slop lib examples/contracts/retries.slop --export retries --proof examples/contracts/retries-native.proof -o build/retries.so

@@ -106,7 +106,7 @@ fn main()->Unit !{io,state} ensures stdout=="x" = {
                     self.assertFalse((self.work/"invoked").exists())
                     self.assertEqual(self.output.read_bytes(), b"old executable")
 
-    @unittest.skipUnless(native_proof.supported(64), "native commands require Linux x86-64")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_real_native_commands_and_a_wrong_status(self):
         self.source.write_text(CLOSED)
         for cc in ("cc", "clang"):
@@ -157,7 +157,7 @@ fn main()->Unit !{io,state} ensures stdout=="x" = {
             self.assertEqual(issue["outcome"]["out"], b+n if select else 0)
             self.assertNotEqual(issue["outcome"]["out"], b if select else a)
 
-    @unittest.skipUnless(native_proof.supported(64), "native exports require Linux x86-64")
+    @unittest.skipUnless(native_proof.supported(64), "native code proof required")
     def test_linked_library_with_local_mutation(self):
         def recheck(source, proof):
             return library.build(source, [NAME], compiler=builds.COMPILER, recheck=self.output, proof=proof)

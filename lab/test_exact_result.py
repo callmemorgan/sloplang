@@ -182,7 +182,7 @@ class ExactBuilds(unittest.TestCase):
                 self.assertIn(x, (9, 10))
                 self.assertEqual(issue["outcome"], {"out": int(x==9), "source": int(x==10)})
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_linux_library_rechecks_with_changed_source_and_fresh_proof(self):
         if json.loads(self.call("check", RETRIES, "--no-z3", "--json").stdout)["usize_bits"] == 32:
             self.skipTest("64-bit library required")

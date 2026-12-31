@@ -110,7 +110,7 @@ class CommandBuilds(unittest.TestCase):
     def require_native(self):
         if (not native_proof.supported(64) or
                 json.loads(self.call("check", self.source, "--no-z3", "--json").stdout)["usize_bits"] != 64):
-            self.skipTest("64-bit compiler on Linux x86-64 required")
+            self.skipTest("native code proof required")
 
     def exercise(self, native):
         command, check = ("build", "check") if native else ("wasm", "wasm")

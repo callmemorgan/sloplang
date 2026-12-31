@@ -15,5 +15,5 @@ SECTIONS {
     . = ALIGN(CONSTANT(MAXPAGESIZE));
     .dynamic : { *(.dynamic) } :data :dynamic
     .got : { *(.got .got.plt) } :data
-    /DISCARD/ : { *(.note*) *(.comment*) *(.eh_frame*) }
+    /DISCARD/ : { *(.note*) *(.comment*) *(.eh_frame*) *(.riscv.attributes) }
 }

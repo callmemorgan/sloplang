@@ -63,13 +63,26 @@ class Text:
 
     def complete(self):
         if self.visited != self.words.keys():
-            codeproof.fail("code_format", "unreachable instructions in arm64 image")
+            codeproof.fail("code_format", "unreachable instructions")
 
 
 class Flow:
     """Expand calls at their actual return addresses. Only a fixed frame
     for the saved frame pointer and link register may touch the stack.
     """
+
+    @staticmethod
+    def returns(word):
+        return word == RET
+
+    @staticmethod
+    def traps(word):
+        return word == TRAP
+
+    @staticmethod
+    def moves_only(word):
+        """Whether next() already covers everything that this instruction does."""
+        return word in (RET, SAVE, FRAME, RESTORE) or word & 0x7c000000 == 0x14000000
 
     def __init__(self, text, name, loops):
         self.text, self.name = text, name

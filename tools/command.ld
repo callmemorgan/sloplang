@@ -8,5 +8,5 @@ PHDRS {
 SECTIONS {
     . = 0x400000 + SIZEOF_HEADERS;
     .text : { *(.text._start) *(.text .text.*) } :image
-    /DISCARD/ : { *(.note*) *(.comment*) *(.eh_frame*) }
+    /DISCARD/ : { *(.note*) *(.comment*) *(.eh_frame*) *(.riscv.attributes) }
 }

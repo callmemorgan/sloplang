@@ -338,7 +338,8 @@ verified-code:
 	    bootstrap.test_integer_runtime lab.test_prove_integers lab.test_signed_products \
 	    lab.test_command_result lab.test_exact_result lab.test_structured_results \
 	    lab.test_local_state lab.test_proven_arithmetic lab.test_variable_arithmetic \
-	    lab.test_code_division lab.test_machine_words lab.test_native_words lab.test_output_coverage
+	    lab.test_code_division lab.test_machine_words lab.test_native_words lab.test_output_coverage \
+	    lab.test_riscv64_words lab.test_riscv64_proof
 
 verified-wasm:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -534,7 +535,7 @@ apps: $(addprefix build/,$(APPS))
 check-ts: ready
 	@SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_sts tools.test_ts_reader tools.test_ts_positions tools.test_ts_compare tools.test_ts_translate tools.test_saved_state
 
-# Check a separately linked copy of the parser's arithmetic on Linux x86-64.
+# Check a separately linked copy of the parser's arithmetic on 64-bit Linux. On ARM64, this needs GCC.
 check-ts-positions: ready
 	@set -eu; work=$$(mktemp -d build/check-positions.XXXXXX); \
 	trap 'rm -rf "$$work"' EXIT; \

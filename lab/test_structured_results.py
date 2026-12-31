@@ -253,7 +253,7 @@ class DelayBuilds(unittest.TestCase):
         self.assertIn(issue["inputs"]["code"], (429, *range(500, 600)))
         self.assertEqual(issue["outcome"], {"out": 60, "source": 1})
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_native_saved_proof_with_imports_and_changed_helper(self):
         if json.loads(self.call("check", WAIT, "--no-z3", "--json").stdout)["usize_bits"] == 32:
             self.skipTest("64-bit library required")

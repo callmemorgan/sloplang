@@ -205,7 +205,7 @@ class ProductCertificates(unittest.TestCase):
         self.assertNotEqual(data["fallback"], 0)
         self.assertEqual(issue["outcome"], {"out": data["fallback"]})
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_native_offset_fallback_on_overflow(self):
         source = builds.EXAMPLES/"byte_window.slop"
         if json.loads(self.call("check", source, "--no-z3", "--json").stdout)["usize_bits"] == 64:
@@ -333,7 +333,7 @@ fn main()->usize !{} ensures out==0 = 0
                 n = error["inputs"]["n"]
                 self.assertNotEqual(error["outcome"]["out"], n*n if n<=255 else 0)
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_native_product_with_a_saved_or_fresh_proof(self):
         args = ("lib", AREA, "--export", "area")
         report = json.loads(self.call("check", AREA, "--no-z3", "--json").stdout)
@@ -438,7 +438,7 @@ fn main()->usize !{} ensures out==0 = 0
             report = json.loads(self.call(*args, "--recheck", self.output, "--json").stdout)
         self.assertEqual(proof["functions"], report["executable_proof"]["functions"])
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_native_unsigned_products_at_every_width(self):
         if json.loads(self.call("check", AREA, "--no-z3", "--json").stdout)["usize_bits"] == 32:
             self.error("lib", AREA, "--export", "area", "--no-z3", "-o", self.output, expected="code_profile")
@@ -466,7 +466,7 @@ fn main()->usize !{} ensures out==0 = 0
             report = json.loads(self.call(*args, "--recheck", self.output, "--json").stdout)
         self.assertEqual(report["executable_proof"]["functions"], proof["functions"])
 
-    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(linked.NATIVE, "native code proof required")
     def test_native_low_product_and_overflow_paths(self):
         report = json.loads(self.call("check", SCALE, "--no-z3", "--json").stdout)
         if report["usize_bits"] == 64:

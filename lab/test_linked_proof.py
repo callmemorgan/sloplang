@@ -67,7 +67,7 @@ class LinkedEvidence(unittest.TestCase):
         self.assertEqual(self.error(*args, expected="code_mismatch")["inputs"], {"code": 599})
         self.assertFalse((self.work/"invoked").exists())
 
-    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(NATIVE, "native code proof required")
     def test_native_library_can_prove_both_source_and_instructions_from_scratch(self):
         args = ("lib", native.STATUS, "--no-z3", "--export", "selected")
         proof = self.check(*args, "-o", self.output)
@@ -142,7 +142,7 @@ printf '\\n' >> 'proof file'
         self.assertEqual([f["name"] for f in linked["functions"]], ["_start", *fixtures.EXPORTS])
         self.assertEqual(linked["exit_status"], 73)
 
-    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(NATIVE, "native code proof required")
     def test_native_library_mismatch_without_loading_the_library(self):
         expected = self.check(*LIB, "-o", self.output)
         self.env["CC"] = self.script("forbidden", "touch invoked; exit 82")
@@ -160,7 +160,7 @@ printf '\\n' >> 'proof file'
                    "-o", self.output, expected="certificate_context")
         self.assertFalse((self.work/"invoked").exists())
 
-    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(NATIVE, "native code proof required")
     def test_all_parser_position_exports_replay_and_hold_for_the_linked_words(self):
         src = builds.ROOT/"apps/ts/positions.slop"
         names = ["raw_tag", "raw_start", "raw_end", "stored_tag", "list_base", "node_id",
@@ -189,7 +189,7 @@ printf '\\n' >> 'proof file'
                     self.assertEqual(words%5,0)
                     self.assertIn(error["function"], ("list_id","list_index"))
 
-    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(NATIVE, "native code proof required")
     def test_constant_division_for_every_integer_width(self):
         text, names = [], []
         # Both register-held multipliers and separately computed sign
@@ -216,7 +216,7 @@ printf '\\n' >> 'proof file'
     def test_signed_weeks_and_days_from_saved_proofs(self):
         modes = (["lib"] if NATIVE else []) + (["wasm"] if binary.ZIG else [])
         if not modes:
-            self.skipTest("needs Linux x86-64 or Zig")
+            self.skipTest("needs a native code proof or Zig")
         source = builds.EXAMPLES/"weeks.slop"
         for mode in modes:
             proof = source.with_name("weeks-native.proof" if mode=="lib" else "weeks-wasm.proof")
@@ -239,7 +239,7 @@ printf '\\n' >> 'proof file'
             self.assertEqual(issue["outcome"]["out"], int(days/7))
             self.assertNotEqual(issue["outcome"]["out"], int(days/6))
 
-    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    @unittest.skipUnless(NATIVE, "native code proof required")
     def test_integer_proofs_for_registers_shifts_and_constant_division(self):
         self.source.write_text(native.TYPED)
         names = native.EXPORTED
