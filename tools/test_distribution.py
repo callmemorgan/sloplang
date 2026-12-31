@@ -246,21 +246,20 @@ class Distribution(unittest.TestCase):
             dest = self.work/"release"
             release.distribute(ROOT, dest, ["slopc", "slop-verify"], 0)
         source, native = release.names(ROOT)
-        archives = [source, native]
-        if os.environ.get("SLOP_DIST_MUSL"):
-            archives.append(native+"-musl")
+        base, static = source.removesuffix("src"), os.environ.get("SLOP_DIST_MUSL")
+        # Either this machine's archives, or a static one for a machine that QEMU stands in for.
+        targets = {None: [native], "1": [native, native+"-musl"]}.get(static) or [f"{base}{static}-musl"]
+        archives = [source, *targets]
         self.assertEqual((dest/"SHA256SUMS").read_text(),
                          release.checksums(dest/(name+".tar.gz") for name in archives))
         for name in archives:
             with tarfile.open(dest/(name+".tar.gz")) as archive:
                 archive.extractall(self.work, filter="data")
-        self.exercise(self.work/native, full=full)
-        if os.environ.get("SLOP_DIST_MUSL"):
-            self.assertEqual(release.host(), "linux-x86_64")
-            musl = self.work/(native+"-musl")
-            for binary in (musl/release.LIB/"build").iterdir():
-                release.check_static(binary)
-            self.exercise(musl, full=True)
+        for name in targets:
+            if name.endswith("-musl"):
+                for binary in (self.work/name/release.LIB/"build").iterdir():
+                    release.check_static(binary, name.removeprefix(base).removesuffix("-musl"))
+            self.exercise(self.work/name, full=full)
         if full:
             prefix = self.work/"fresh install"
             subprocess.run(["make", "-s", "verify-seed", "install", f"PREFIX={prefix}", "DESTDIR=", "CFLAGS=-O1", "APPFLAGS=-O0",
@@ -288,7 +287,7 @@ class Distribution(unittest.TestCase):
         payload.write_bytes(PROGRAM.encode()*1000)  # Multiple DEFLATE blocks.
         copies = []
         for os_name, arch, target in (("Linux", "x86_64", "linux-x86_64"), ("Linux", "aarch64", "linux-arm64"),
-                                      ("Darwin", "arm64", "macos-arm64")):
+                                      ("Linux", "riscv64", "linux-riscv64"), ("Darwin", "arm64", "macos-arm64")):
             with patch.object(release.platform, "system", return_value=os_name), \
                     patch.object(release.platform, "machine", return_value=arch):
                 self.assertEqual(release.host(), target)
@@ -305,14 +304,40 @@ class Distribution(unittest.TestCase):
 
     def test_static_check_rejects_wrong_targets_and_dynamic_programs(self):
         binary = self.work/"tool"
-        binary.write_bytes(b"#!/bin/sh\n")
-        with self.assertRaisesRegex(ValueError, "x86-64 ELF"):
-            release.check_static(binary)
-        binary.write_bytes(b"\x7fELF\x02\x01"+bytes(10)+b"\x02\x00\x3e\x00")
-        for output in ("LOAD\nINTERP", "LOAD\nDYNAMIC", ""):
-            with patch.object(release.subprocess, "check_output", return_value=output):
-                with self.assertRaisesRegex(ValueError, "static executable"):
-                    release.check_static(binary)
+        for machine, number, other in (("linux-x86_64", b"\x3e", "linux-riscv64"), ("linux-riscv64", b"\xf3", "linux-x86_64")):
+            binary.write_bytes(b"#!/bin/sh\n")
+            with self.assertRaisesRegex(ValueError, "ELF executable for "+machine):
+                release.check_static(binary, machine)
+            binary.write_bytes(b"\x7fELF\x02\x01"+bytes(10)+b"\x02\x00"+number+b"\x00")
+            with self.assertRaisesRegex(ValueError, "ELF executable for "+other):
+                release.check_static(binary, other)
+            for output in ("LOAD\nINTERP", "LOAD\nDYNAMIC", ""):
+                with patch.object(release.subprocess, "check_output", return_value=output):
+                    with self.assertRaisesRegex(ValueError, "static executable"):
+                        release.check_static(binary, machine)
+            with patch.object(release.subprocess, "check_output", return_value="LOAD\n"):
+                release.check_static(binary, machine)
+
+    def test_static_builds_need_linux_zig_and_a_way_to_run_them(self):
+        def build(host, machine, zig="zig", run=lambda *args, **kwargs: None):
+            with patch.object(release, "host", return_value=host), patch.object(release.subprocess, "run", side_effect=run):
+                release.musl_install(self.work/"missing.tar.gz", self.work/"prefix", [], zig, machine)
+
+        def no_emulator(args, **_):
+            if args[0] == self.work/"probe":
+                raise OSError(8, "Exec format error")
+
+        for host, machine in (("linux-x86_64", "linux-arm64"), ("macos-arm64", "macos-arm64"), ("macos-arm64", "linux-riscv64")):
+            with self.assertRaisesRegex(ValueError, "build a static archive"):
+                build(host, machine)
+        with self.assertRaisesRegex(ValueError, "set ZIG"):
+            build("linux-x86_64", "linux-x86_64", zig=None)
+        with self.assertRaisesRegex(ValueError, "qemu-user-static"):
+            build("linux-x86_64", "linux-riscv64", run=no_emulator)
+        # This machine can run its own programs, and it gets as far as the source.
+        for host in release.STATIC:
+            with self.assertRaises(FileNotFoundError):
+                build(host, host, run=no_emulator)
 
     def test_api_diff_uses_release_history_or_initial_snapshot(self):
         repo = self.project
@@ -351,18 +376,19 @@ class Distribution(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unknown previous"):
                     release.api_diff(repo, report, invalid)
 
-    def test_merge_requires_three_matching_sources_and_exact_verified_assets(self):
+    def test_merge_requires_matching_sources_and_exact_verified_assets(self):
         base = "slop-"+release.release_tag(ROOT)[1:]+"-"
         inputs = self.work/"artifacts"
         source = base+"src.tar.gz"
         expected = {source, "api-diff.txt"}
-        for target in ("linux-x86_64", "linux-arm64", "macos-arm64"):
-            folder = inputs/("archives-"+target)
+        for runner, targets in (("linux-x86_64", ["linux-x86_64", "linux-x86_64-musl"]), ("linux-arm64", ["linux-arm64"]),
+                                ("linux-riscv64", ["linux-riscv64-musl"]), ("macos-arm64", ["macos-arm64"])):
+            folder = inputs/("archives-"+runner)
             folder.mkdir(parents=True)
             (folder/source).write_bytes(b"identical source")
-            for suffix in (["", "-musl"] if target == "linux-x86_64" else [""]):
-                name = base+target+suffix+".tar.gz"
-                (folder/name).write_text(target+suffix)
+            for target in targets:
+                name = base+target+".tar.gz"
+                (folder/name).write_text(target)
                 expected.add(name)
             (folder/"SHA256SUMS").write_text(release.checksums(folder.glob("*.tar.gz")))
 
@@ -372,7 +398,7 @@ class Distribution(unittest.TestCase):
         self.assertEqual({p.name for p in dest.iterdir()}, expected | {"SHA256SUMS"})
         lines = [sha256((dest/name).read_bytes()).hexdigest()+"  "+name for name in sorted(expected)]
         self.assertEqual((dest/"SHA256SUMS").read_text().splitlines(), lines)
-        for target in release.PLATFORMS:
+        for target in release.ARCHIVES:
             folder = inputs/("archives-"+target)
             original = (folder/source).read_bytes()
             manifest = (folder/"SHA256SUMS").read_text()
@@ -384,6 +410,10 @@ class Distribution(unittest.TestCase):
                 release.assemble(ROOT, inputs, self.work/("different-"+target))
             (folder/source).write_bytes(original)
             (folder/"SHA256SUMS").write_text(manifest)
-        (inputs/"archives-linux-x86_64"/(base+"linux-x86_64-musl.tar.gz")).unlink()
-        with self.assertRaisesRegex(ValueError, "unexpected archive set"):
-            release.assemble(ROOT, inputs, self.work/"missing")
+        for machine in ("linux-x86_64", "linux-riscv64"):
+            path = inputs/("archives-"+machine)/(base+machine+"-musl.tar.gz")
+            data = path.read_bytes()
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, "unexpected archive set from "+machine):
+                release.assemble(ROOT, inputs, self.work/("missing-"+machine))
+            path.write_bytes(data)

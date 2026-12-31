@@ -121,7 +121,11 @@ def bootstrap():
 # Only runner setup is local. Read the actual test steps, including the extra
 # tests-apps step, from the workflow. Native CI runs this parser without pip.
 PRIORITY = ("verified-examples", "verified-language", "tests-apps", "tests-tools", "verified-models")
-DIST = ("check-dist", "check-dist-musl")
+DIST = ("check-dist", "check-dist-musl", "check-dist-riscv64")
+# Tells Linux to start RISC-V programs with an emulator: the first bytes of such a file, which of their bits count
+# and the emulator.
+EMULATE = (r":slop-riscv64:M::\x7fELF\x02\x01\x01" + r"\x00"*9 + r"\x02\x00\xf3\x00:"
+           + r"\xff"*7 + r"\x00" + r"\xff"*8 + r"\xfe\xff\xff\xff:{}:FP")
 OFFLINE = 'sudo unshare --net sudo -u "$USER" '
 SETUP = ("python3 -m venv ", ".venv/bin/python -m pip install ", "sudo apt-get ",
          "sudo sysctl ", "sudo prlimit ", "make -s fetch-lean", "make -s build/slopc32 ",
@@ -313,6 +317,22 @@ def shell(name, temp, env):
         return ["sudo", "-n", "unshare", "--mount", "--propagation", "private", "/bin/sh", "-ec", bind,
                 "sh", "/usr/bin/gnuenv", *(f"{k}={env[k]}" for k in ("PATH", "TMPDIR", "XDG_CACHE_HOME")),
                 *command]
+    if name == "check-dist-riscv64" and platform.machine() != "riscv64":
+        # The build starts the RISC-V programs that it makes. A container shares its list of emulators with the host and
+        # with every other container, so never add one there. Since Linux 6.7, a user namespace can have a list of its own.
+        qemu = shutil.which("qemu-riscv64") or shutil.which("qemu-riscv64-static")
+        if not qemu:
+            raise ValueError("install qemu-user to test the RISC-V archive")
+        same = []
+        for kind in ("user", "group"):
+            first, _, count = Path(f"/proc/self/{kind[0]}id_map").read_text().split()[:3]
+            same.append(f"--map-{kind}s={first},{first},{count}")
+        table = ('mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc\n'
+                 'printf %s "$0" > /proc/sys/fs/binfmt_misc/register\n'
+                 'exec sudo -n -u "$SUDO_USER" -- "$@"')
+        return ["sudo", "-n", "unshare", "--user", *same, "--mount", "--propagation", "private", "/bin/sh", "-ec", table,
+                EMULATE.format(qemu), "/usr/bin/env", *(f"{k}={env[k]}" for k in ("PATH", "TMPDIR", "XDG_CACHE_HOME")),
+                *command]
     return command
 
 
@@ -432,7 +452,7 @@ def main(argv=None):
     which.add_argument("--all", action="store_true", help="run the entire Linux workflow (default)")
     which.add_argument("--only", metavar="GROUP,...", help="run just these jobs and their dependencies")
     parser.add_argument("--jobs", type=int, default=16, help="maximum simultaneous jobs (default 16)")
-    parser.add_argument("--dist", action="store_true", help="also run check-dist and check-dist-musl")
+    parser.add_argument("--dist", action="store_true", help="also run check-dist, check-dist-musl and check-dist-riscv64")
     parser.add_argument("--json", action="store_true", help="write a JSON summary to stdout")
     args = parser.parse_args(argv)
     if args.jobs < 1:

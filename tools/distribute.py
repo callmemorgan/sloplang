@@ -154,7 +154,13 @@ def archive(root, files, dest, name, epoch, *, source=False):
 
 
 TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc\.?[0-9]+)?")
-PLATFORMS = ("linux-x86_64", "linux-arm64", "macos-arm64")
+# What each runner of the release workflow builds and tests, besides the source archive.
+ARCHIVES = {
+    "linux-x86_64": ("linux-x86_64", "linux-x86_64-musl"), "linux-arm64": ("linux-arm64",),
+    "linux-riscv64": ("linux-riscv64-musl",), "macos-arm64": ("macos-arm64",),
+}
+# The machine number in an ELF header, and Zig's name for a static build.
+STATIC = {"linux-x86_64": (62, "x86_64-linux-musl"), "linux-riscv64": (243, "riscv64-linux-musl")}
 
 
 def release_tag(root):
@@ -177,24 +183,33 @@ def names(root):
     return base+"-src", base+"-"+host()
 
 
-def check_static(path):
+def check_static(path, machine):
     """Reject a wrong target, an ELF interpreter or a dynamic dependency."""
     with path.open("rb") as binary:
         header = binary.read(20)
-    # ELF64, little endian, ET_EXEC, EM_X86_64.
-    if not header.startswith(b"\x7fELF\x02\x01") or header[16:] != b"\x02\x00\x3e\x00":
-        raise ValueError(f"expected an x86-64 ELF executable: {path}")
+    # ELF64, little endian, ET_EXEC and the machine.
+    if not header.startswith(b"\x7fELF\x02\x01") or header[16:] != struct.pack("<HH", 2, STATIC[machine][0]):
+        raise ValueError(f"expected an ELF executable for {machine}: {path}")
     headers = subprocess.check_output(["readelf", "-lW", path], text=True, env=dict(os.environ, LC_ALL="C"))
     if "LOAD" not in headers or "INTERP" in headers or "DYNAMIC" in headers:
         raise ValueError(f"expected a static executable: {path}")
 
 
-def musl_install(source, prefix, programs, zig):
+def musl_install(source, prefix, programs, zig, machine):
     """Use a fresh build tree so no host executable can leak into the archive."""
-    if host() != "linux-x86_64":
-        raise ValueError("build the musl archive on x86-64 Linux")
+    if machine not in STATIC or not host().startswith("linux-"):
+        raise ValueError(f"build a static archive for {' or '.join(STATIC)} on Linux, not one for {machine}")
     if not zig:
         raise ValueError("install lab/wasm-requirements.txt in .venv or set ZIG")
+    compiler = [str(zig), "cc", "-target", STATIC[machine][1]]
+    if machine != host():
+        # The build runs every compiler that it makes, so Linux has to start these programs.
+        probe = prefix.parent/"probe"
+        subprocess.run([*compiler, "-static", "-xc", "-", "-o", probe], input=b"int main(void) { return 0; }\n", check=True)
+        try:
+            subprocess.run([probe], check=True)
+        except OSError:
+            raise ValueError(f"cannot run {machine} programs here. Install qemu-user-static first") from None
     with tarfile.open(source) as tar:
         tar.extractall(prefix.parent, filter="data")
     checkout = prefix.parent/source.name.removesuffix(".tar.gz")
@@ -202,32 +217,33 @@ def musl_install(source, prefix, programs, zig):
     for key in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "SLOPC"):
         env.pop(key, None)
     subprocess.run(["make", "-s", "all", "apps", "APPFLAGS=-O2",
-                    f"CC={shlex.quote(str(zig))} cc -target x86_64-linux-musl",
-                    "LDFLAGS=-static -s"], cwd=checkout, env=env, check=True)
+                    "CC="+shlex.join(compiler), "LDFLAGS=-static -s"], cwd=checkout, env=env, check=True)
     install(checkout, prefix, programs)
     for binary in (prefix/LIB/"build").iterdir():
-        check_static(binary)
+        check_static(binary, machine)
 
 
 def checksums(paths):
     return "".join(f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(paths, key=lambda p: p.name))
 
 
-def distribute(root, dest, programs, epoch, *, musl=False):
+def distribute(root, dest, programs, epoch, *, targets=None):
+    """Write the source archive and one for each target, by default only this machine."""
     if not 0 <= epoch <= 0xffffffff:
         raise ValueError("SOURCE_DATE_EPOCH must fit a gzip timestamp")
     source, native = names(root)
+    base = source.removesuffix("src")
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         work = Path(tmp)
         archives = [archive(root, inventory(root, source=True), work, source, epoch, source=True)]
-        targets = (native, native+"-musl") if musl else (native,)
-        for name in targets:
+        for name in [base+target for target in targets] if targets else [native]:
             prefix = work/name
             if name == native:
                 install(root, prefix, programs)
             else:
-                musl_install(archives[0], prefix, programs, os.environ.get("ZIG"))
+                machine = name.removeprefix(base).removesuffix("-musl")
+                musl_install(archives[0], prefix, programs, os.environ.get("ZIG"), machine)
             files = [p.relative_to(prefix) for p in prefix.rglob("*") if not p.is_dir()]
             archives.append(archive(prefix, files, work, name, epoch))
         sums = work/"SHA256SUMS"
@@ -259,19 +275,17 @@ def assemble(root, inputs, dest, previous=None):
     base = "slop-"+release_tag(root)[1:]+"-"
     source = base+"src.tar.gz"
     dest.mkdir(parents=True, exist_ok=False)
-    for target in PLATFORMS:
-        folder = inputs/("archives-"+target)
-        names = [source, base+target+".tar.gz"]
-        if target == "linux-x86_64":
-            names.append(base+target+"-musl.tar.gz")
+    for runner, targets in ARCHIVES.items():
+        folder = inputs/("archives-"+runner)
+        names = [source, *(base+target+".tar.gz" for target in targets)]
         if set(p.name for p in folder.iterdir()) != {*names, "SHA256SUMS"}:
-            raise ValueError(f"unexpected archive set from {target}")
+            raise ValueError(f"unexpected archive set from {runner}")
         if checksums(folder/n for n in names) != (folder/"SHA256SUMS").read_text():
-            raise ValueError(f"SHA256SUMS mismatch for {target}")
+            raise ValueError(f"SHA256SUMS mismatch for {runner}")
         for name in names:
             if name == source and (dest/name).exists():
                 if (dest/name).read_bytes() != (folder/name).read_bytes():
-                    raise ValueError(f"source archive differs on {target}")
+                    raise ValueError(f"source archive differs on {runner}")
             else:
                 shutil.copyfile(folder/name, dest/name)
     api_diff(root, dest/"api-diff.txt", previous)
@@ -280,7 +294,7 @@ def assemble(root, inputs, dest, previous=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "dist", "dist-musl", "tag", "assemble"))
+    parser.add_argument("action", choices=("install", "dist", "dist-musl", "dist-riscv64", "tag", "assemble"))
     parser.add_argument("--prefix")
     parser.add_argument("--destdir")
     parser.add_argument("--previous")
@@ -295,8 +309,9 @@ def main():
         elif args.action == "assemble":
             assemble(ROOT, ROOT/"build/archives", ROOT/"build/release", args.previous)
         else:
+            targets = {"dist": [host()], "dist-musl": [host(), host()+"-musl"], "dist-riscv64": ["linux-riscv64-musl"]}
             distribute(ROOT, ROOT/"build/dist", programs, int(os.environ.get("SOURCE_DATE_EPOCH", "0")),
-                       musl=args.action == "dist-musl")
+                       targets=targets[args.action])
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

@@ -27,9 +27,11 @@ Archive timestamps default to zero. Set `SOURCE_DATE_EPOCH` to use a fixed times
 
 On x86-64 Linux, install [Zig](#development-setup) and run `make check-dist-musl` to build and test both the regular archives and a static musl archive. All 13 native programs—including `slopc` and `slop-verify`—run without glibc. Keep in mind that the `slop` launcher still needs a shell, and some commands still need Python or a C compiler.
 
+For 64-bit RISC-V, run `make check-dist-riscv64` on any Linux machine with Zig. It builds and tests the source archive and a static musl archive. On another processor, install `qemu-user-static` too, because the build runs the programs it compiles.
+
 To rehearse a release, trigger the **Release** workflow manually. Leave `tag` blank to use `slop --version`, or enter a matching candidate like `v0.5.0-rc1` for Slop 0.5.0. You can also set `previous` to choose a different `v*` tag for `api-diff.txt` (if there is no earlier release, the report lists the current API). Manual runs upload a downloadable artifact without touching GitHub Releases.
 
-To create a draft release, push a signed annotated `v*` tag that GitHub can verify. The workflow runs the Linux and Apple Silicon checks, compares the source archive byte for byte across all three runners, and tests the extracted toolchains on Linux x86-64, Linux ARM64, and macOS ARM64. Review the five archives, `api-diff.txt`, and `SHA256SUMS` before clicking **Publish release**. Release candidates are marked as prereleases.
+To create a draft release, push a signed annotated `v*` tag that GitHub can verify. The workflow runs the Linux and Apple Silicon checks and compares the source archive byte for byte across all four runners. It also tests the extracted toolchains on Linux x86-64, Linux ARM64, and macOS ARM64, plus 64-bit RISC-V under QEMU. Review the six archives, `api-diff.txt`, and `SHA256SUMS` before clicking **Publish release**. Release candidates are marked as prereleases.
 
 ### Version numbers
 
@@ -55,7 +57,7 @@ export ZIG=$(realpath .venv/lib/python3*/site-packages/ziglang/zig)
 
 The Makefile uses `.venv/bin/python` when it exists. Set `SLOPC` to pick a specific compiler for checks like `make check-focus` and `make prove-scan`. A bare name like `slopc` searches `PATH`, while `./slopc` points to an executable in the current directory.
 
-Before pushing, use `python3 tools/ci_run.py` (or `make ci-local`) to run the Linux CI jobs in parallel. On a fresh Ubuntu environment, run `python3 tools/ci_run.py --bootstrap` once to install the dependencies, then `python3 tools/ci_run.py --all --dist` to include both archive checks. Pass `--only tests-tools,verified-replay` to rerun specific jobs, `--jobs 4` to limit parallelism, or `--json` for timings. The recipient check runs offline on the host and also tests ARM64 binaries under QEMU when the emulator and cross-compiler are available.
+Before pushing, use `python3 tools/ci_run.py` (or `make ci-local`) to run the Linux CI jobs in parallel. On a fresh Ubuntu environment, run `python3 tools/ci_run.py --bootstrap` once to install the dependencies, then `python3 tools/ci_run.py --all --dist` to include the archive checks. The RISC-V archive check needs Linux 6.7 or newer so it can run the archive's programs under QEMU without registering an emulator for the whole machine. Pass `--only tests-tools,verified-replay` to rerun specific jobs, `--jobs 4` to limit parallelism, or `--json` for timings. The recipient check runs offline on the host and also tests ARM64 binaries under QEMU when the emulator and cross-compiler are available.
 
 Pick the check that matches what you changed:
 

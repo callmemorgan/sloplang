@@ -56,7 +56,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(names()[:5], list(ci.PRIORITY))
         self.assertEqual(names("tests-tools,verified-replay,tests-tools"), ["tests-tools", "verified-replay"])
         self.assertEqual(names("recipient"), ["library", "recipient"])
-        self.assertEqual(names("native", True), ["native", "check-dist", "check-dist-musl"])
+        self.assertEqual(names("native", True), ["native", "check-dist", "check-dist-musl", "check-dist-riscv64"])
         for only in ("", "unknown", "native,"):
             with self.assertRaisesRegex(ValueError, "unknown job"):
                 names(only)
@@ -96,6 +96,28 @@ class ExecutionTests(unittest.TestCase):
             signal.signal(signal.SIGINT, old)
         self.assertEqual(status, 0)
         self.assertEqual((self.work / "tests.log").read_text(), "False\n")
+
+    def test_emulator_for_the_riscv_archive_stays_out_of_the_shared_list(self):
+        env = dict(PATH="/bin", TMPDIR="/tmp", XDG_CACHE_HOME="/tmp")
+        maps = {"/proc/self/uid_map": "0 100000 65536\n", "/proc/self/gid_map": "0 0 4294967295\n"}
+        with (patch.object(ci.platform, "machine", return_value="x86_64"),
+              patch.object(ci.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}" if name == "qemu-riscv64" else None),
+              patch.object(Path, "read_text", autospec=True, side_effect=lambda path: maps[str(path)])):
+            command = ci.shell("check-dist-riscv64", Path("/tmp"), env)
+        # Only a new user namespace gets a list of its own. All users stay the same in it.
+        script = command.index("-ec")+1
+        self.assertEqual(command[:script-2], ["sudo", "-n", "unshare", "--user", "--map-users=0,0,65536",
+                                              "--map-groups=0,0,4294967295", "--mount", "--propagation", "private"])
+        mounted, registered, back = command[script].splitlines()
+        self.assertTrue(mounted.startswith("mount -t binfmt_misc "))
+        self.assertIn("/binfmt_misc/register", registered)
+        self.assertIn('sudo -n -u "$SUDO_USER"', back)
+        self.assertRegex(command[script+1], r":/usr/bin/qemu-riscv64:FP$")
+        with patch.object(ci.platform, "machine", return_value="riscv64"):
+            self.assertNotIn("unshare", ci.shell("check-dist-riscv64", Path("/tmp"), env))
+        with (patch.object(ci.platform, "machine", return_value="x86_64"), patch.object(ci.shutil, "which", return_value=None),
+              self.assertRaisesRegex(ValueError, "qemu-user")):
+            ci.shell("check-dist-riscv64", Path("/tmp"), env)
 
     def test_only_and_json_report_real_worker_failure(self):
         jobs = {

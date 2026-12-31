@@ -171,15 +171,20 @@ class ReleaseTests(unittest.TestCase):
     def test_native_runners_test_before_upload(self):
         job = JOBS["archives"]
         self.assertEqual(re.findall(r"- runner: (\S+)\s+target: (\S+)", job), [
-            ("ubuntu-24.04", "linux-x86_64"), ("ubuntu-24.04-arm", "linux-arm64"), ("macos-15", "macos-arm64")])
+            ("ubuntu-24.04", "linux-x86_64"), ("ubuntu-24.04-arm", "linux-arm64"), ("ubuntu-24.04", "linux-riscv64"),
+            ("macos-15", "macos-arm64")])
         for text in ("runs-on: ${{ matrix.runner }}", "needs: metadata", "SLOP_RELEASE_TAG: ${{ needs.metadata.outputs.tag }}",
-                     "if: matrix.target == 'linux-x86_64'", "lab/wasm-requirements.txt", "make -s check-dist-musl\n",
-                     "if: matrix.target != 'linux-x86_64'", "make -s check-dist\n"):
+                     "if: matrix.runner == 'ubuntu-24.04'", "lab/wasm-requirements.txt",
+                     "if: matrix.target == 'linux-x86_64'\n        run: make -s check-dist-musl\n",
+                     "if: matrix.target == 'linux-riscv64'", "qemu-user-static\n          make -s check-dist-riscv64\n",
+                     "if: matrix.runner != 'ubuntu-24.04'\n        run: make -s check-dist\n"):
             self.assertLess(job.index(text), job.index("uses: actions/upload-artifact@"))
         self.assertIn("name: archives-${{ matrix.target }}", job)
         self.assertIn("if-no-files-found: error", job)
         self.assertIn("check-dist-musl: dist-musl", MAKEFILE)
         self.assertIn("SLOP_DIST_MUSL=1", MAKEFILE)
+        self.assertIn("check-dist-riscv64: dist-riscv64", MAKEFILE)
+        self.assertIn("SLOP_DIST_MUSL=linux-riscv64", MAKEFILE)
 
     def test_all_checks_and_source_comparison_gate_the_draft(self):
         job = JOBS["assemble"]

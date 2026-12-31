@@ -664,7 +664,7 @@ else
 endif
 
 PREFIX ?= /usr/local
-.PHONY: install dist dist-musl check-dist check-dist-musl
+.PHONY: install dist dist-musl dist-riscv64 check-dist check-dist-musl check-dist-riscv64
 # Release binaries must not require the build machine's CPU features.
 install dist dist-musl: APPFLAGS = -O2
 ifeq ($(shell uname -s 2>/dev/null),Darwin)
@@ -675,7 +675,8 @@ install dist dist-musl: selfhost build/slop-verify build/slop-test build/slop-ou
 install:
 	$(PYTHON) -I -S tools/distribute.py install --prefix "$(PREFIX)" --destdir "$(DESTDIR)" $(APPS)
 
-dist dist-musl:
+# The static RISC-V archive comes from a build tree of its own, in which QEMU runs every program on another machine.
+dist dist-musl dist-riscv64:
 	$(PYTHON) -I -S tools/distribute.py $@ $(APPS)
 
 check-dist: dist
@@ -683,6 +684,9 @@ check-dist: dist
 
 check-dist-musl: dist-musl
 	SLOP_DIST="$(CURDIR)/build/dist" SLOP_DIST_MUSL=1 $(PYTHON) -m unittest tools.test_distribution
+
+check-dist-riscv64: dist-riscv64 ready
+	SLOP_DIST="$(CURDIR)/build/dist" SLOP_DIST_MUSL=linux-riscv64 $(PYTHON) -m unittest tools.test_distribution
 
 clean:
 	rm -rf build

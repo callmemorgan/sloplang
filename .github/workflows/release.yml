@@ -74,6 +74,8 @@ jobs:
             target: linux-x86_64
           - runner: ubuntu-24.04-arm
             target: linux-arm64
+          - runner: ubuntu-24.04
+            target: linux-riscv64
           - runner: macos-15
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
@@ -84,14 +86,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build and test the source, native and static musl archives
-        if: matrix.target == 'linux-x86_64'
+      - name: Install Zig for the static archives
+        if: matrix.runner == 'ubuntu-24.04'
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --only-binary=:all: -r lab/wasm-requirements.txt
-          make -s check-dist-musl
+      - name: Build and test the source, native and static musl archives
+        if: matrix.target == 'linux-x86_64'
+        run: make -s check-dist-musl
+      # QEMU runs each RISC-V program, both during the build and in the tests.
+      - name: Build and test the source and static RISC-V archives
+        if: matrix.target == 'linux-riscv64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+          make -s check-dist-riscv64
       - name: Build and test the source and native archives
-        if: matrix.target != 'linux-x86_64'
+        if: matrix.runner != 'ubuntu-24.04'
         run: make -s check-dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -114,7 +125,7 @@ jobs:
         with:
           pattern: archives-*
           path: build/archives
-      - name: Compare all three source digests and bytes, generate the API diff and verify SHA256SUMS
+      - name: Compare every source digest and its bytes, generate the API diff and verify SHA256SUMS
         id: verify
         env:
           SLOP_RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
