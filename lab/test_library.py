@@ -1,5 +1,6 @@
 """Libraries built from checked Slop modules, and changes that must block publication."""
 
+from ctypes import CDLL
 import gc
 from hashlib import sha256
 import json
@@ -443,6 +444,17 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
                         bad = [r.copy() for r in rows]
                         bad[i][j] += 1 << 20
                         self.denied(linked(b"", bad), spec)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "ELF required")
+    def test_symbol_hash_drops_whatever_leaves_32_bits(self):
+        # Adding the last letter of this name carries out of the top. Few names do that.
+        names = ["hazardous_telephone", "left", "right"]
+        self.source.write_text("".join(f"pub fn {name}(a:u32)->u32 ensures out==a = a\n" for name in names))
+        self.assertEqual(elf_library.symbol_bucket(b"slop_export_hazardous_telephone", 1 << 28), 0x645)
+        self.build(self.source, names)
+        found = CDLL(os.fspath(self.output))
+        for name in names:
+            self.assertEqual(found["slop_export_"+name](7), 7)
 
     def test_changed_binary_or_source_never_replaces_a_good_library(self):
         self.source.write_text(FILTER)

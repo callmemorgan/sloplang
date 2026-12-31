@@ -26,7 +26,7 @@ def symbol_bucket(name, buckets):
     # the loader, including collisions and the terminating zero.
     n = 0
     for byte in name:
-        n = (n << 4) + byte
+        n = (n << 4) + byte & 0xffffffff
         high = n & 0xf0000000
         n = (n ^ (high >> 24)) & ~high
     return n % buckets
