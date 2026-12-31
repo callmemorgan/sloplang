@@ -1,11 +1,15 @@
 """Check selected binary64 examples through both ordinary Slop compilers."""
 
 import math
+import os
 import random
+import shlex
+import shutil
 import struct
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from bootstrap.program_test import PYTHON_COMPILER, Programs, STRICT, build_c
 from bootstrap.test_compiler import SCANNER
@@ -22,6 +26,20 @@ fn words_of(x:f64)->Unit !{io} = {
 FROM_BITS = """
 fn input()->f64 !{args} = real_bits(parse_num(arg(0)),parse_num(arg(1)))
 """
+# The exact product of these two is 1-2**-60, which rounds to one.
+FACTORS = repr(1 + 2**-30), repr(1 - 2**-30)
+SEPARATE = SHOW + """
+fn main()->Unit !{io,alloc,args} = {
+  let x = parse_real(arg(0))
+  let y = parse_real(arg(1))
+  show(real(1)-x*y)
+  show(-real(1)+x*y)
+  let a = %s
+  let b = %s
+  show(1.0-a*b)
+}
+""" % FACTORS
+ZIG = shutil.which(os.environ.get("ZIG", "zig"))
 
 
 def words(value):
@@ -78,6 +96,10 @@ fn main()->Unit !{io,alloc} = {
 """)
         self.assertEqual(self.invoke(), b"7.25\n-2.125\n1.75\n1.25\n0.125\n-3\n3\n-0\n"
                                         b"6\n2\n3\n4294967295\n3\n1\n")
+
+    def test_a_multiply_and_an_add_round_separately(self):
+        self.build(SEPARATE)
+        self.assertEqual(self.invoke(*FACTORS), b"0\n0\n0\n")
 
     def test_comparisons_special_values_and_signed_zero(self):
         self.build(SHOW + """
@@ -387,7 +409,14 @@ fn main()->usize !{} = if compute(2) then 0 else 1
 
 
 class NativeRealTests(RealChecks, unittest.TestCase):
-    pass
+    @unittest.skipUnless(ZIG and shutil.which("qemu-riscv64"), "needs Zig and QEMU for RISC-V")
+    def test_a_processor_that_can_multiply_and_add_in_one_step(self):
+        # Clang uses such an instruction unless told not to.
+        compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
+        with patch.dict(os.environ, CC=compiler, ZIG_LOCAL_CACHE_DIR=str(self.work)):
+            build_c(self.exe, self.generated(SEPARATE), *STRICT, timeout=120)
+        run = subprocess.run(["qemu-riscv64", self.exe, *FACTORS], capture_output=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"0\n0\n0\n", b""))
 
 
 class PythonRealTests(RealChecks, unittest.TestCase):

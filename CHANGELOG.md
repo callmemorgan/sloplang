@@ -4,6 +4,8 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 ## Unreleased on `main`
 
+- **Round every multiply and add separately.** With Clang or Zig, `z-x*y` could round once instead of twice, so the same program could print a different number on another computer. This happened on processors that can multiply and add in one step, such as RISC-V and ARM64. It also happened wherever the compiler already knew the numbers, including in WebAssembly. Slop now always tells Clang to round twice, as it already did on Apple Silicon.
+
 [Compare `v0.5.2` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.5.2...main)
 
 ## v0.5.2

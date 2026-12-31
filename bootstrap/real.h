@@ -7,9 +7,10 @@
 #pragma GCC target("sse2,fpmath=sse")
 #endif
 
-// A multiply and an add round separately. Apple Clang can otherwise
-// contract them on ARM64 in some builds but not in instrumented ones.
-#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+// A multiply and an add round separately. Clang would otherwise round x*y+z
+// once when it knows the numbers or the processor can. GCC only does that
+// without -std=c11.
+#ifdef __clang__
 #pragma clang fp contract(off)
 #endif
 
