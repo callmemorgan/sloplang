@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from lab import bundle, certificates, test_byte_contracts as binary, test_verified as builds
 from lab import test_wasm_loops as loops, test_wasm_memory as memory, test_wasm_proof as fixtures
-from lab import verified, wasm_binary, wasm_proof
+from lab import codeproof, verified, wasm_binary, wasm_code_cert, wasm_proof
 from tools import verify, wasm
 
 
@@ -121,18 +121,30 @@ def request(root, files, subject="selected"):
                                 bundle.TARGET, subject=subject)
 
 
-def produce(files=FILES, code=CODE, exports=("selected",)):
+def produce(files=FILES, code=CODE, exports=("selected",), *, proofs=False):
     """Join hand-written instructions with an honest local proof of the sources."""
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder).resolve()
         program = verified.build_unit(request(root, files, exports[0]), library=True, no_z3=True)[2]
         modules = bundle.collect(program, root, builds.ROOT / "std")
-    return bundle.attach(code, bundle.encode(exports, modules, certificates.packed(program.evidence.document)))
+    more = {}
+    if proofs:
+        more["code_certificate"] = wasm.code_certificate(code, codeproof.library_profile(program, exports, wasm=True), {})
+    return bundle.attach(code, bundle.encode(exports, modules, certificates.packed(program.evidence.document), **more))
 
 
 @cache
 def honest():
-    return produce()
+    """What ./slop wasm --certified makes of the same sources and instructions."""
+    return produce(proofs=True)
+
+
+@cache
+def profile():
+    """The checked contract of that library."""
+    with tempfile.TemporaryDirectory() as folder:
+        program = verified.build_unit(request(Path(folder).resolve(), FILES), library=True, no_z3=True)[2]
+    return codeproof.library_profile(program, ("selected",), wasm=True)
 
 
 def edit(raw, change, *, rehash=False):
@@ -691,6 +703,7 @@ class Alterations(BundleCase):
                  for i in range(*part.span(1))]
         accepted, pages = [], set()
         digits = [at for at in steps if raw[at:at+1].isdigit()]
+        inside = range(raw.index(b'"code_certificate":'), raw.index(b',"entry":'))
         for at in (*range(len(code)), *range(len(code), len(raw), 29), *digits[::7]):
             changed = bytearray(raw)
             changed[at] ^= 1
@@ -699,6 +712,12 @@ class Alterations(BundleCase):
                     report = self.check(bytes(changed))
                 except verified.Failure:
                     continue
+                if at in inside:
+                    # ./slop verify makes its own proofs about the code. The checker of these is just as strict.
+                    try:
+                        wasm_code_cert.verify_code_cert(code, profile(), bundle.library(bytes(changed))[1].code_certificate)
+                    except wasm_code_cert.Invalid:
+                        continue
                 self.assertIn(at, free if at < len(code) else steps)
                 self.assertEqual(claims(report), claims(original))
                 accepted.append((at, bytes(changed)))
@@ -738,14 +757,16 @@ class Alterations(BundleCase):
         self.check(bundle.attach(fixtures.library_module(fixtures.SELECT + one + test), document))
 
     def test_exports_cannot_be_renamed_added_or_left_out(self):
-        code, document = bundle.split(honest())
+        # Nothing here says anything about the code, or its outline would already fail.
+        plain = produce()
+        code, document = bundle.split(plain)
         renamed = bundle.attach(code.replace(b"selected", b"selectee"), document)
         self.refused(renamed, "code_format")
         self.refused(edit(renamed, lambda doc: doc.update(exports=["selectee"])), "unknown_function")
         names = b"\x06memory\x02\x00\x08selected\x00\x00"
         second = bundle.attach(code.replace(fixtures.section(7, b"\x02" + names), fixtures.section(
             7, b"\x03" + names + b"\x02hi\x00\x00")), document)
-        self.assertEqual(len(second), len(honest()) + 5)
+        self.assertEqual(len(second), len(plain) + 5)
         self.refused(second, "code_format")
         self.refused(edit(second, lambda doc: doc["exports"].append("hi")), "code_export")
         both = {**FILES, "validated.slop": FILTER + "pub fn other(n:u32)->u32 ensures out==n = n\n"}
@@ -755,7 +776,7 @@ class Alterations(BundleCase):
                             (["main"], "code_export"), (["--emit-c"], "code_export"), ([], "bundle_format"),
                             (["selected"] * 2, "bundle_format"), ([["selected"]], "bundle_format"),
                             ([f"f{i}" for i in range(65)], "bundle_format"), (["s" * 201], "bundle_format")):
-            self.refused(edit(honest(), lambda doc: doc.update(exports=names)), code)
+            self.refused(edit(plain, lambda doc: doc.update(exports=names)), code)
 
     def test_an_edited_source_needs_a_new_proof(self):
         promise, weaker = "ensures out == (500 <= code < 600)", "ensures code<500 ==> !out"
@@ -835,6 +856,31 @@ class Alterations(BundleCase):
         for change in (lambda proof: proof.update(extra=1), lambda proof: proof["questions"][0].update(extra=1),
                        lambda proof: proof["questions"].pop(), lambda proof: proof["questions"].append({})):
             self.refused(edit(honest(), lambda doc: change(doc["certificate"])), "certificate_invalid")
+
+    def test_proofs_about_the_code_are_optional_but_have_one_shape(self):
+        # Without them, a library is what an older Slop made, and it still passes.
+        older = edit(honest(), lambda doc: doc.pop("code_certificate"))
+        self.assertEqual(older, produce())
+        self.assertEqual(claims(self.check(older)), claims(self.check(honest())))
+        self.assertIsNone(bundle.library(older)[1].code_certificate)
+        proofs = bundle.library(honest())[1].code_certificate
+        self.assertEqual(proofs["format"], "slop-wasm-code-1")
+        row, = proofs["functions"]
+        for value in (None, [], {}, "slop-wasm-code-1", 1, True, {"format": proofs["format"]}, dict(proofs, note="trust me"),
+                      dict(proofs, format="slop-wasm-code-2"), dict(proofs, format=1), dict(proofs, functions={}),
+                      dict(proofs, functions=[]), dict(proofs, functions=[row, row]), dict(proofs, functions=[None]),
+                      dict(proofs, functions=[dict(row, name="other")]), dict(proofs, functions=[dict(row, name=None)]),
+                      dict(proofs, functions=[dict(row, note="trust me")]), dict(proofs, functions=[dict(row, proofs={})]),
+                      dict(proofs, functions=[dict(row, loops=None)]), dict(proofs, functions=[dict(row, body_sha256=1)]),
+                      dict(proofs, functions=[dict(row, body_sha256=row["body_sha256"].upper())]),
+                      dict(proofs, functions=[dict(row, body_sha256=row["body_sha256"][1:])]),
+                      dict(proofs, functions=[{k: v for k, v in row.items() if k != "loops"}])):
+            with self.subTest(value=str(value)[:80]):
+                self.refused(edit(honest(), lambda doc: doc.update(code_certificate=value)), "bundle_format")
+        for version in ("slop-bundle-2", "slop-wasm-code-1"):
+            self.refused(edit(honest(), lambda doc: doc.update(format=version)), "bundle_version")
+        # The name of a field is part of its one spelling too.
+        self.refused(edit(honest(), lambda doc: doc.update(code_certificates=doc.pop("code_certificate"))), "bundle_format")
 
     def test_no_other_section_or_length_is_accepted(self):
         code, document = bundle.split(honest())
@@ -1486,8 +1532,8 @@ cp {shlex.quote(str(self.linked))} "$2"
         roomier = CODE.replace(fixtures.section(5, b"\1\0\1"), fixtures.section(5, b"\1\0\2"))
         self.assertNotEqual(roomier, CODE)
 
-        def relinked(command, report, path, spec):
-            confirm(command, report, path, spec)
+        def relinked(command, report, path, spec, **options):
+            confirm(command, report, path, spec, **options)
             path.write_bytes(roomier)
 
         def replaced(path):

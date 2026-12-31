@@ -370,6 +370,8 @@ def loop_start(proof, code, exits, live, slots, frames):
     loop = wasm_loops.enter(proof, live, slots, changed, needed, follow, code.pos, outer=outer, nested=bool(nested))
     if new and loop.measure is None:
         proof.loops.remove(code.pos)  # Nothing branches back to it.
+    if proof.recorder is not None and not proof.trial:
+        proof.recorder.append((code.pos, loop))
     return loop
 
 
@@ -765,8 +767,8 @@ def require_a_caller(spec, name, pages):
     codeproof.fail("code_mismatch", f"{name} stops on every input that meets its requires clauses. {limit}", function=name)
 
 
-def check(spec, name, data, exits, pages, errors):
-    """Check every input to one function."""
+def check(spec, name, data, exits, pages, errors, recorder=None):
+    """Check every input to one function. A recorder gets the proof with the loops of the pass that succeeded."""
     # Read it once without proofs, so a malformed body fails at once.
     body(wasm_loops.Trial(codeproof.Obligation(spec, name, pages)), data, exits)
     proof = codeproof.Obligation(spec, name, pages)
@@ -776,6 +778,8 @@ def check(spec, name, data, exits, pages, errors):
         proof.settle()
     failed = None
     while True:
+        if recorder is not None:
+            proof.recorder = []
         try:
             report = body(proof, data, exits)
             break
@@ -801,10 +805,12 @@ def check(spec, name, data, exits, pages, errors):
             again.result_check, again.expected, again.thorough = proof.result_check, proof.expected, True
             proof = again
     require_a_caller(spec, name, pages)
+    if recorder is not None:
+        recorder[name] = proof
     return report, proof.integer_refutations
 
 
-def validate(data, spec):
+def validate(data, spec, recorder=None):
     errors, too_deep = codeproof.undecided(spec.program)
     names = spec.exports if spec.library else ("_start", *spec.exports)
     signatures = {name: spec.signature(name) for name in names}
@@ -813,7 +819,7 @@ def validate(data, spec):
         checked = []
         count = 0
         for name, code in module.bodies.items():
-            report, refutations = check(spec, name, code, module.exits, module.pages, errors+too_deep)
+            report, refutations = check(spec, name, code, module.exits, module.pages, errors+too_deep, recorder)
             checked.append(report)
             count += refutations
     except Invalid as exc:

@@ -360,7 +360,8 @@ verified-buffers:
 
 verified-library:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_library lab.test_bundle lab.test_verify_limits lab.test_native_proof lab.test_arm64_proof
+	    lab.test_library lab.test_bundle lab.test_verify_limits lab.test_native_proof lab.test_arm64_proof \
+	    lab.test_wasm_code_cert
 
 verified-replay:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import re
 
-from . import certificates, codeproof, wasm_binary
+from . import certificates, codeproof, wasm_binary, wasm_code_cert
 from .focus_proof import Failure
 
 
@@ -107,6 +107,7 @@ class Bundle:
     code_sha256: str | None = None
     packages: dict | None = None
     package_files: tuple = ()
+    code_certificate: dict | None = None  # what lets a small checker follow the code without a search
 
     @property
     def format(self):
@@ -240,6 +241,17 @@ def check_exports(names):
         codeproof.check_export_name(name)
 
 
+def code_proofs(row, names):
+    """The optional proofs about the linked code. This reads only their outline, and never says that they are right."""
+    if "code_certificate" not in row:
+        return None
+    try:
+        wasm_code_cert.checked_shape(row["code_certificate"], names)
+    except wasm_code_cert.Invalid as exc:
+        raise Failure("bundle_format", f"cannot read the code certificate. {exc}") from exc
+    return row["code_certificate"]
+
+
 def decode(data):
     """Read the one accepted spelling of a document, so that every byte has a meaning."""
     def unique(pairs):
@@ -269,6 +281,8 @@ def decode(data):
     if "packages" in doc:
         fields.update(("packages", "package_files"))
         packages = doc["packages"]
+    if "code_certificate" in doc:
+        fields.add("code_certificate")
     if doc["format"] == COMPOSITION:
         fields.add("component")
         component = binary(doc.get("component"))
@@ -283,6 +297,7 @@ def decode(data):
         refuse(f"expected a source certificate for {TARGET}")
     names, rows = doc["exports"], doc["modules"]
     check_exports(names)
+    proofs = code_proofs(doc, names)
     if type(rows) is not list or not 0 < len(rows) <= MAX_MODULES:
         refuse("expected a bounded list of modules")
     modules = []
@@ -322,7 +337,7 @@ def decode(data):
     if modules[0].role != "project" or doc["entry"] != modules[0].path:
         refuse("the entry has to be the first project module")
     return Bundle(tuple(names), tuple(modules), certificates.packed(doc["certificate"]) + b"\n",
-                  component, components, doc.get("code_sha256"), packages, package_files)
+                  component, components, doc.get("code_sha256"), packages, package_files, proofs)
 
 
 def module_row(module):
@@ -335,7 +350,7 @@ def module_row(module):
 
 
 def document(exports, modules, certificate, *, component=None, components=None, code_sha256=None,
-             packages=None, package_files=None):
+             packages=None, package_files=None, code_certificate=None):
     if packages is None:
         packages = getattr(modules, "packages", None)
     if package_files is None:
@@ -353,6 +368,8 @@ def document(exports, modules, certificate, *, component=None, components=None, 
         result.update(format=GRAPH, components=components, code_sha256=code_sha256)
     elif component is not None:
         result.update(format=COMPOSITION, component=b64encode(component).decode())
+    if code_certificate is not None:
+        result["code_certificate"] = code_certificate
     return result
 
 
@@ -407,6 +424,8 @@ class Library:
             row.update(packages=dict(self.carried.packages), package_files=[
                 {"package": f.package, "path": f.path, "source": f.source.decode()}
                 for f in self.carried.package_files])
+        if self.carried.code_certificate is not None:
+            row["code_certificate"] = self.carried.code_certificate
         return row
 
 
@@ -454,6 +473,7 @@ def restore(key, row, sources, direct, below, table, leaves):
     if len(code) > wasm_binary.MAX_SIZE:
         refuse("module exceeds the code proof size limit", "code_format")
 
+    proofs = row.get("code_certificate")
     packages = row.get("packages")
     package_files = ()
     if packages is not None:
@@ -469,17 +489,18 @@ def restore(key, row, sources, direct, below, table, leaves):
     components = {k: table[k] for k in below} if len(below) > 1 else None
     digest = sha256(code).hexdigest() if components else None
     doc = document(row["exports"], modules, row["certificate"], component=leaf, components=components,
-                   code_sha256=digest, packages=packages, package_files=package_files)
+                   code_sha256=digest, packages=packages, package_files=package_files, code_certificate=proofs)
     encoded = certificates.packed(doc)
     if len(encoded) > MAX_SIZE:
         refuse("the evidence exceeds the size limit", "bundle_limit")
     data = attach(code, encoded)
     if sha256(data).hexdigest() != key:
         refuse("a carried component differs from its recorded digest", "component_digest")
+    code_proofs(row, row["exports"])
     if not direct:
         leaves[key] = data
     child = Bundle(tuple(row["exports"]), modules, certificates.packed(row["certificate"]) + b"\n",
-                   leaf, components, digest, packages, package_files)
+                   leaf, components, digest, packages, package_files, proofs)
     return Library(code, child, len(data), direct)
 
 
@@ -510,7 +531,7 @@ def graph(raw):
                 refuse("a required certified component is missing", "component_digest")
             row = table[key]
             if (type(row) is not dict or not {"code", "modules", "exports", "certificate"} <= set(row)
-                    <= {"code", "modules", "exports", "certificate", "packages", "package_files"}):
+                    <= {"code", "modules", "exports", "certificate", "packages", "package_files", "code_certificate"}):
                 refuse("expected the code, modules, exports and certificate of a component")
             visiting.add(key)
             direct = links(row["certificate"])

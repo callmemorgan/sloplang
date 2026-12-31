@@ -259,7 +259,7 @@ class NativeBundleTests(unittest.TestCase):
             with self.assertRaises(verified.Failure):
                 bundle.decode(bad)
             self.inspect(bundle.attach(code, bad), False)
-        for key in json.loads(evidence):
+        for key in set(json.loads(evidence)) - {"code_certificate"}:
             self.inspect(change(self.scalar, lambda d: d.pop(key)), False)
         for update in ({"format": "unknown"}, {"target": "native"}, {"entry": "status"}, {"extra": 0},
                        {"certificate": []}, {"modules": []}, {"code_certificate": None},

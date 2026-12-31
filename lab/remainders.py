@@ -41,11 +41,12 @@ def simple(fact):
     return all(part.op in SIMPLE for part in visit(replay_terms, fact))
 
 
-def related(facts, claim, prove):
+def related(facts, claim, prove, recorder=None):
     """The same facts and claim with equal remainders written the same way, and what else is known about them.
 
     prove(facts, claim) says whether the kernel accepts a proof. Returns None
-    if there is no such remainder, or one that this cannot handle.
+    if there is no such remainder, or one that this cannot handle. A recorder
+    gets each fact with its cases and each part with what it became.
     """
     if any(binds(replay_terms, term) for term in (*facts, claim)):
         return None  # A name could mean something else in there.
@@ -82,6 +83,8 @@ def related(facts, claim, prove):
             learned[key] = all(prove([*products, *([] if case is None else [case])], claim) for case in cases)
             if learned[key] and note:
                 notes.append(claim)
+            if learned[key] and recorder is not None:
+                recorder.append(("learn", products.copy(), claim, cases))
         return learned[key]
 
     def remainder(dividend, divisor):
@@ -91,7 +94,10 @@ def related(facts, claim, prove):
         if choice is not None:
             test, *arms = choice.args
             yes, no = (remainder(rebuilt(dividend, {id(choice): arm}), divisor) for arm in arms)
-            return yes if yes is no else If(test, yes, no)
+            result = yes if yes is no else If(test, yes, no)
+            if recorder is not None:
+                recorder.append(("choice", dividend % divisor, choice, result))
+            return result
         new = dividend % divisor
         total = polynomial(dividend, values)
         if total is None:
@@ -124,8 +130,15 @@ def related(facts, claim, prove):
         return [term < low, *(term == n for n in range(low, high+1)), term > high]
 
     now = {}
+
+    def change(part):
+        new = remainder(*part.args) if divides(part) else part
+        if recorder is not None:
+            recorder.append(("change", part, new))
+        return new
+
     for term in terms:
-        rebuilt(term, now, lambda part: remainder(*part.args) if divides(part) else part)
+        rebuilt(term, now, change)
     if len(classes) > MOST:
         return None
     for (name, _), (at, divisor, column) in places.items():
@@ -141,6 +154,8 @@ def related(facts, claim, prove):
             if learn(Implies(guard, says(own)), cases, note=own.eq(column)) and not own.eq(column):
                 if prove([Implies(guard, says(own)), same], Implies(guard, says(column))):
                     notes.append(Implies(guard, says(column)))
+                    if recorder is not None:
+                        recorder.append(("learn", [Implies(guard, says(own)), same], Implies(guard, says(column)), (None,)))
 
         place(0 <= at, lambda column: column <= at, between(row, 0, 0))
         place(And(0 <= at, at < divisor), lambda column: column == at, between(row, 0, 0))

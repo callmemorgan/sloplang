@@ -147,7 +147,7 @@ def reads(term):
     return any(part.op == "read" for part in visit(replay_terms, term))
 
 
-def linear(proof, facts):
+def linear(proof, facts, recorder=None):
     """These facts without products, and with what each product says about its factors.
 
     A search tries to combine every pair of bounds as soon as there is one
@@ -173,13 +173,16 @@ def linear(proof, facts):
                         continue
                     proof.factors[key].append(factor <= whole)
         plain.extend(proof.factors[key])
+        if recorder is not None:
+            recorder.extend(("learn", near, factor, (None,)) for factor in proof.factors[key])
     return plain
 
 
-def alike(proof, facts, claim, divisor=None):
+def alike(proof, facts, claim, divisor=None, recorder=None):
     """Prove a claim whose two sides share many parts, though each side computes them in its own way.
 
     Returns True, False if some state meets the facts but breaks the claim, or None.
+    A recorder gets every step in order, for a proof that needs no search.
     """
     while True:
         if claim.op == "=>":
@@ -193,7 +196,10 @@ def alike(proof, facts, claim, divisor=None):
         else:
             break
     given = loop_samples.Test(replay_terms, facts)
-    *facts, claim = merging.flat([*conjuncts(facts), claim])
+    before = [*conjuncts(facts), claim]
+    *facts, claim = merging.flat(before, recorder)
+    if recorder is not None:
+        recorder.append(("flat", before, [*facts, claim]))
 
     def proves(facts, claim):
         question = tuple(replay_terms.encode([*facts, replay_terms.Not(claim)]))
@@ -204,14 +210,18 @@ def alike(proof, facts, claim, divisor=None):
     if divisor is None and (divisor := remainders.unsettled(claim)) is not None and not remainders.positive(facts, divisor, proves):
         # Remainders are only easy to compare by a positive number.
         for side in (divisor > 0, divisor <= 0):
-            if (answer := alike(proof, [*facts, side], claim, divisor)) is not True:
+            if recorder is not None:
+                recorder.append(("side", side))
+            if (answer := alike(proof, [*facts, side], claim, divisor, recorder)) is not True:
                 return answer
         return True
-    found = remainders.related(facts, claim, proves)
+    found = remainders.related(facts, claim, proves, recorder)
     if found is not None:
+        if recorder is not None:
+            recorder.append(("related", [*facts, claim], [*found[0], found[1]]))
         facts, claim = found
     if not multiplies(claim):
-        facts = linear(proof, facts)
+        facts = linear(proof, facts, recorder)
 
     facts = list({tuple(replay_terms.encode_value(fact)): fact for fact in facts}.values())
     # What a cell holds says nothing about where another one is.
@@ -238,7 +248,9 @@ def alike(proof, facts, claim, divisor=None):
         state = loop_samples.State(words, cells, ())
         return state if given.holds(state) else None
 
-    simpler = merging.merged(proof.pool, facts, claim, prove)
+    simpler = merging.merged(proof.pool, facts, claim, prove, recorder)
+    if recorder is not None:
+        recorder.append(("merged", facts, claim, claim if simpler is None else simpler))
     answer = prove(claim if simpler is None else simpler, facts, 2*PART)
     return answer if answer in (True, None) else False
 

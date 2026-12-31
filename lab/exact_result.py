@@ -7,7 +7,7 @@ source checker's symbolic value for these exact arguments.
 
 from dataclasses import replace
 
-from . import division_kernel, integer_kernel as kernel, integer_search, replay_terms, slice_terms
+from . import division_kernel, integer_kernel as kernel, replay_terms, slice_terms
 from .address_ranges import instance, outermost
 from .contracts import Check, Marker, Option, Outcome, Slice, Union
 from .data_types import Product
@@ -21,8 +21,8 @@ def typed(program, ops, element, data):
     return ops.ForAll(i, ops.And(low <= data[i], data[i] <= high))
 
 
-def unique(proof, fn):
-    """Refute the existence of two permitted outcomes for the same inputs.
+def permitted(proof, fn):
+    """Two outcomes that the contract allows for the same inputs, with what is known about them.
 
     An outcome is the result and the final contents of each writable slice.
     """
@@ -63,7 +63,21 @@ def unique(proof, fn):
         results.append(raw)
         check = Check(program, fn)
         facts.extend(check.predicate(c, {**inputs, **after, "out": out}, inputs) for c in fn.post)
-    left, right = sides
+
+    def same():
+        # Only the solver minds when a term is built, so build these last.
+        i = ops.Int("element")
+        for name in elements:
+            x, y = (side[name].data[i] for side in finals)
+            yield ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < inputs[name].length), x == y))
+
+    return known, sides, results, same()
+
+
+def unique(proof, fn):
+    """Refute the existence of two permitted outcomes for the same inputs."""
+    ops, elements = proof.spec.program.ops, any(mode == "exclusive_slice" for *_, mode in fn.params)
+    known, (left, right), results, finals = permitted(proof, fn)
     both = [*known, *left, *right]
     # Ask about one part of the outcome at a time.
     if results:
@@ -78,17 +92,12 @@ def unique(proof, fn):
                 if not (refutes(ops, facts, focused=bool(elements)) or
                         here and refutes(ops, [*facts, *here], focused=bool(elements))):
                     return False
-    i = ops.Int("element")
-    for name in elements:
-        x, y = (side[name].data[i] for side in finals)
-        same = ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < inputs[name].length), x == y))
-        if not refutes(ops, [*both, ops.Not(same)], focused=True):
-            return False
-    return True
+    return all(refutes(ops, [*both, ops.Not(same)], focused=True) for same in finals)
 
 
 def refutes(ops, facts, *, focused=False):
     """Use only an independently checked contradiction."""
+    from . import integer_search
     try:
         if ops is replay_terms:
             nodes = replay_terms.encode(facts)
@@ -240,16 +249,20 @@ class Expansion:
             self.visit(call.results, changes, bind)
         return self.visit(body.changes, body.changes, close)
 
-    def result(self, fn, inputs, *, parts=(), domain=()):
-        """Prove that the result does not depend on arbitrary slots."""
+    def filled(self, fn, inputs, parts=()):
+        """The result, and the same one with a fixed value in every arbitrary slot."""
         raw = self.evaluate(fn, inputs)["out"]
         if not self.auxiliaries:
-            return raw, False
+            return raw, raw
         # A None, Err or untaken arm can leave a symbolic payload in a
         # conditional expression. Ask if *any* values for such slots can
         # differ from one fixed filling, for the very same input words.
         words = [(word, word) for word, _ in parts]
-        fixed = self.ops.substitute(raw, *words, *self.auxiliaries)
+        return raw, self.ops.substitute(raw, *words, *self.auxiliaries)
+
+    def result(self, fn, inputs, *, parts=(), domain=()):
+        """Prove that the result does not depend on arbitrary slots."""
+        raw, fixed = self.filled(fn, inputs, parts)
         changed = not raw.eq(fixed)
         if changed and not refutes(self.ops, [*domain, raw != fixed]):
             raise kernel.Unsupported("could not eliminate an arbitrary value")

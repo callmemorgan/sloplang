@@ -22,12 +22,13 @@ WRONG = 60    # Guesses that a new state may contradict.
 LEAVES = "int", "bool", "Int", "Bool"
 
 
-def merged(pool, facts, claim, prove):
+def merged(pool, facts, claim, prove, recorder=None):
     """The claim with equal parts made the same, or None.
 
     prove(fact) returns True if it follows from the facts, a state that breaks
     it but meets them, or None. Such a state joins the samples, where it tells
-    many other parts apart as well.
+    many other parts apart as well. A recorder gets each part with what it
+    became, first without and then with the help of a proof.
     """
     states = meeting(pool, facts)
     order = parts(claim)
@@ -60,6 +61,8 @@ def merged(pool, facts, claim, prove):
         key = new.ty, new.op, *(id(arg) if isinstance(arg, Term) else arg for arg in new.args)
         if key in known or id(new) in values:
             now[id(term)] = known.get(key, new)
+            if recorder is not None:
+                recorder.append(("part", term, new, now[id(term)]))
             continue
         now[id(term)] = known[key] = new
         row = note(new)
@@ -81,11 +84,16 @@ def merged(pool, facts, claim, prove):
             alike.clear()
             for part in made:
                 values[id(part)].append(worth(part, values, answer, len(states)-1))
-            if values[id(new)][-1] == values[id(same)][-1]:
+            useless = values[id(new)][-1] == values[id(same)][-1]
+            # A recorded search goes on to find every part that it can, so it also needs the earlier ones back.
+            if not useless or recorder is not None:
+                for part in made[:-1]:
+                    stand(part)
+            if useless:
                 break  # The state left out something that matters here.
-            for part in made[:-1]:
-                stand(part)
         stand(now[id(term)])
+        if recorder is not None:
+            recorder.append(("part", term, new, now[id(term)]))
     return now[id(claim)]
 
 
@@ -155,7 +163,7 @@ def rebuilt(term, now):
     return type(term)(term.ty, term.op, *args)
 
 
-def flat(terms):
+def flat(terms, recorder=None):
     """Turn a choice inside a choice into one with a longer test, if both can give the same number.
 
     `if a then 0 else (if b then 1 else 0)` becomes `if not a and b then 1 else 0`.
@@ -192,6 +200,8 @@ def flat(terms):
             if id(term) not in now:
                 new = rebuilt(term, now)
                 now[id(term)] = simpler(new) if new.op == "if" and new.ty == "Int" else new
+                if recorder is not None:
+                    recorder.append(("part", term, new, now[id(term)]))
     return [now[id(term)] for term in terms]
 
 

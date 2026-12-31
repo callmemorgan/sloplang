@@ -109,7 +109,7 @@ def compile_module(zig, code, candidate, standalone_code):
         subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True, env=env)
 
 
-def confirm(command, report, path, spec, *, saved=False):
+def confirm(command, report, path, spec, *, saved=False, recorder=None):
     if not path.is_file() or path.is_symlink():
         raise verified.Failure("code_format", "expected a regular WebAssembly file")
     # Only a finished library can carry evidence. A linker never adds any.
@@ -125,7 +125,7 @@ def confirm(command, report, path, spec, *, saved=False):
         if evidence is not None:
             report["evidence"] = {"bytes": len(evidence), "checked": False}
         verified.confirm(command, report["revision"])
-        report["executable_proof"] = wasm_proof.validate(code, spec)
+        report["executable_proof"] = wasm_proof.validate(code, spec, **({} if recorder is None else {"recorder": recorder}))
         if path.is_symlink() or path.read_bytes() != raw:
             raise verified.Failure("stale_context", "WebAssembly file changed during validation")
     elif not raw.startswith(b"\0asm\x01\0\0\0"):
@@ -135,12 +135,15 @@ def confirm(command, report, path, spec, *, saved=False):
 
 
 def recorded(command):
-    """Prove a library with Z3 and keep every answer as a certificate that replays without it."""
+    """Prove a library with Z3 and keep every answer as a certificate that replays without it.
+
+    The last result is the same program after that replay.
+    """
     evidence = certificates.Evidence()
     code, report, program = verified.prove_unit(command, library=True, evidence=evidence)
-    data, _ = verified.replay_generated(command, report, evidence, library=True)
+    data, (_, _, replayed) = verified.replay_generated(command, report, evidence, library=True)
     report["certificate"].update(sha256=sha256(data).hexdigest(), bytes=len(data))
-    return code, report, program, data
+    return code, report, program, data, replayed
 
 
 def unproved(command):
@@ -155,14 +158,47 @@ def unproved(command):
         raise verified.Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
 
 
-def seal(report, candidate, document, compiler):
+def code_certificate(code, spec, seen):
+    """Write down why the linked code keeps its contracts, so that checking it takes no search.
+
+    seen holds what the check of this very code recorded. That has to be a replay, since Z3 only answers yes or no.
+    """
+    from lab import wasm_code_cert, wasm_proof
+
+    if not seen:
+        wasm_proof.validate(code, spec, seen)
+    return wasm_code_cert.produce(code, spec, seen)
+
+
+def evidence_for(code, spec, seen, *parts, **options):
+    """The evidence with proofs about the code, or without them and the reason. A reader then has to search instead."""
+    from lab import bundle, wasm_code_cert
+
+    try:
+        return bundle.encode(*parts, code_certificate=code_certificate(code, spec, seen), **options), None
+    except wasm_code_cert.Invalid as exc:
+        reason = str(exc)
+    except verified.Failure as exc:
+        if exc.fields["code"] != "bundle_limit":
+            raise
+        reason = str(exc)
+    return bundle.encode(*parts, **options), reason
+
+
+def seal(report, candidate, document, compiler, spec, missing=None):
     """Add the evidence, then check the exact file to publish the way a stranger will."""
-    from lab import bundle
+    from lab import bundle, wasm_code_cert
     from tools import limits, verify
 
     code = candidate.read_bytes()
     data = bundle.attach(code, document)
     candidate.write_bytes(data)
+    proofs = bundle.library(data)[1].code_certificate
+    if proofs is not None:
+        try:
+            wasm_code_cert.verify_code_cert(code, spec, proofs)
+        except wasm_code_cert.Invalid as exc:
+            raise verified.Failure("code_certificate", f"the finished library carries a bad code certificate. {exc}") from exc
     # The author's own check has no limits. Measure it to say what a reader needs.
     meter = limits.Meter()
     try:
@@ -176,7 +212,11 @@ def seal(report, candidate, document, compiler):
         raise verified.Failure("stale_context", "WebAssembly file changed during validation")
     report["executable_sha256"] = checked["executable_sha256"]
     report["bundle"] = {"format": checked["format"], "bytes": len(document), "modules": checked["modules"],
-                        "warnings": [*checked["warnings"], *meter.warnings()]}
+                        "warnings": [*checked["warnings"], *meter.warnings()],
+                        "code_certificate": proofs is not None}
+    if proofs is None:
+        report["bundle"]["warnings"].append("The file carries no proofs about its linked code, so every check has to "
+                                            f"search for them. {missing}")
     if "components" in checked:
         report["bundle"]["components"] = checked["components"]
 
@@ -225,7 +265,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
-    spec = None
+    spec = replayed = None
     inputs, options = {}, {}
 
     if verify:
@@ -245,7 +285,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             code, report, program, certificate = contract_components.prove(
                 command, direct, root or source.absolute().parent, std_root, no_z3=no_z3)
         elif certified and proof is None and not no_z3:
-            code, report, program, certificate = recorded(command)
+            code, report, program, certificate, replayed = recorded(command)
         else:
             code, report, program = checked_source(command, library=library is not None, proof=proof, no_z3=no_z3)
             certificate = certificates.packed(program.evidence.document) if certified else None
@@ -268,6 +308,8 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             from lab import bundle
             modules = bundle.collect(program, root or source.absolute().parent, std_root)
             bundle.check_names(modules)
+            # Z3 has no proofs to write down. The replayed program asks the same questions and does.
+            plain = codeproof.library_profile(replayed, (library, *exports), wasm=True) if replayed else spec
         verified.check_destination(report, output)
     elif library is not None:
         from lab import codeproof
@@ -294,11 +336,12 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         candidate = Path(tmp) / "program.wasm"
         compile_module(zig or find_zig(), code, candidate, spec is not None)
         if verify:
-            confirm(command, report, candidate, spec)
+            seen = {}
+            confirm(command, report, candidate, spec, **({"recorder": seen} if certified and plain is spec else {}))
             if certified:
-                document = bundle.encode((library, *exports), modules, certificate,
-                                         code_sha256=report["executable_sha256"], **options)
-                seal(report, candidate, document, compiler)
+                document, missing = evidence_for(candidate.read_bytes(), plain, seen, (library, *exports), modules, certificate,
+                                                 code_sha256=report["executable_sha256"], **options)
+                seal(report, candidate, document, compiler, plain, missing)
                 verified.confirm(command, report["revision"])
                 for path, digest in inputs.items():
                     if sha256(read_component(path, output)).hexdigest() != digest:

@@ -284,6 +284,7 @@ class Obligation:
     and the call may stop. Everything else holds for that caller too.
     """
     trial = False
+    recorder = None  # A list that gets each loop of the main pass, for a proof that needs no search.
     loop = None  # Only a trial follows a single loop.
     unrolled = False  # Whether the compiler wrote out an inner loop.
 
