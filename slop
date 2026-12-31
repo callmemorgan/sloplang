@@ -593,7 +593,7 @@ case $asked in
         if [ "${2-}" = --all ]; then print_help; else overview; fi
         exit 0 ;;
     guide) case ${2-} in -h|--help) command_help ;; esac; [ "$#" -eq 1 ] || usage; exec cat -- "$root/design/short-guide.md" ;;
-    --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.5.2'; exit 0 ;;
+    --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.5.3'; exit 0 ;;
     focus)
         shift
         case ${1-} in -h|--help) command_help ;; '') fail 'Write the name of a function or type. For every option, run slop focus --help.' ;; esac
