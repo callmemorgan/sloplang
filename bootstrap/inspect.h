@@ -149,7 +149,16 @@ static inline int slop_inspect_target(int pin, Bytes *target) {
 
 static inline int slop_inspect(Bytes path, Words status, Input input, Bytes *target) {
     size_t kind = SLOP_INSPECT_ERROR;
-#if (defined(__linux__) && defined(O_PATH)) || defined(SLOP_DARWIN_LINKS)
+#ifdef _WIN32
+    (void)target;
+    int error = ENOTSUP; // Reading a raw reparse-point target is unsupported.
+    if (input) {
+        input->fd = slop_open_read(path, 0);
+        error = input->fd < 0 ? errno : 0;
+        if (error == ENOENT) kind = SLOP_MISSING;
+        if (error == ENOTDIR || error == EISDIR || error == ELOOP) kind = SLOP_WRONG_KIND;
+    }
+#elif (defined(__linux__) && defined(O_PATH)) || defined(SLOP_DARWIN_LINKS)
     int pin = slop_inspect_path(path, &kind, input != NULL);
     int error = pin < 0 ? errno : 0;
     if (pin >= 0) {

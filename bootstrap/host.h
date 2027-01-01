@@ -54,6 +54,36 @@ static inline Bytes sl_input_bytes(void) {
     Bytes data = read_stdin(SIZE_MAX);
     return slop_keep_input((uint8_t *)data.data, data.len, false);
 }
+#ifdef _WIN32
+static inline bool sl_is_directory(Bytes path) {
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE pin;
+    if (slop_win_pin(path, false, &pin, &info)) return false;
+    CloseHandle(pin);
+    return (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+// The compiler already resolved the name against its allowed root. Check
+// the canonical spelling on the readable handle and never reopen by name.
+static inline ty_SourceRead sl_checked_read(Bytes path, bool overlay) {
+    ty_SourceRead result = {.f_data = SL_BYTES("")};
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE pin;
+    int error = slop_win_pin(path, true, &pin, &info);
+    if (error) {
+        result.f_fault = error == ENOENT ? 1 : error == EISDIR || error == ELOOP ? 2 : 3;
+        return result;
+    }
+    if (!equal(slop_win_final_path(pin), path)) result.f_fault = 4;
+    else if (!overlay) {
+        FileMapping read = slop_win_snapshot(pin, &info);
+        if (read.error) result.f_fault = 5;
+        else result.f_data = read.data;
+    }
+    if (!CloseHandle(pin) && !result.f_fault) result.f_fault = 5;
+    return result;
+}
+#else
 static inline bool sl_is_directory(Bytes path) {
     char *name = slop_path_name(path);
     struct stat info;
@@ -102,6 +132,7 @@ done:
     free(name);
     return result;
 }
+#endif
 
 // Parse in the startup C locale. A hexadecimal literal preserves binary64.
 static inline Bytes sl_hex_real(Bytes src) {

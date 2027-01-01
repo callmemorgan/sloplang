@@ -6,6 +6,9 @@
 #include <limits.h>
 #include <stddef.h>
 #include <time.h>
+#ifdef _WIN32
+#include "win32.h"
+#endif
 
 #include "collections.h"
 #include "real.h"
@@ -18,12 +21,16 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#ifndef _WIN32
 #include <poll.h>
 #include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef _WIN32
 #include "descriptors.h"
 #include "unpack.h"
+#endif
 #include "path_tree.h"
 #include "chunks.h"
 #endif
@@ -39,7 +46,7 @@ static int slop_argc;
 static char **slop_argv;
 static struct timespec slop_start;
 
-static inline void slop_process_init(int argc, char **argv) {
+static inline void slop_init_args(int argc, char **argv) {
     slop_argc = argc ? argc - 1 : 0;
     slop_argv = argc ? argv + 1 : argv;
 #if !defined(SLOP_WASM_TARGET) || defined(SLOP_USE_CLOCK)
@@ -49,9 +56,19 @@ static inline void slop_process_init(int argc, char **argv) {
     (void)setvbuf(stdout, output, _IOFBF, sizeof output);
 }
 
+static inline void slop_process_init(int argc, char **argv) {
+#ifdef _WIN32
+    slop_win32_init(&argc, &argv, true);
+#endif
+    slop_init_args(argc, argv);
+}
+
 static inline void slop_program_init(int argc, char **argv) {
     slop_failure_prefix = "Slop runtime error: ";
-    slop_process_init(argc, argv);
+#ifdef _WIN32
+    slop_win32_init(&argc, &argv, false);
+#endif
+    slop_init_args(argc, argv);
 }
 
 static inline size_t sl_argc(void) { return (size_t)slop_argc; }
@@ -64,9 +81,14 @@ static inline Bytes sl_arg(size_t i) {
 #ifndef SLOP_WASM_TARGET
 static inline bool sl_stdin_is_pipe(void) {
     slop_parent_only();
+#ifdef _WIN32
+    DWORD kind = GetFileType(GetStdHandle(STD_INPUT_HANDLE));
+    return kind == FILE_TYPE_PIPE || kind == FILE_TYPE_DISK;
+#else
     struct stat st;
     return fstat(STDIN_FILENO, &st) == 0 &&
            (S_ISREG(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode));
+#endif
 }
 
 static inline bool sl_stdout_is_tty(void) { return isatty(STDOUT_FILENO) != 0; }
@@ -79,6 +101,9 @@ static inline ssize_t slop_read_stdin_wait(void *data, size_t size) {
         ssize_t count = read(STDIN_FILENO, data, size);
         if (count >= 0) return count;
         if (errno == EINTR) continue;
+#ifdef _WIN32
+        return -1;
+#else
         if (errno != EAGAIN
 #if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
             && errno != EWOULDBLOCK
@@ -89,9 +114,11 @@ static inline ssize_t slop_read_stdin_wait(void *data, size_t size) {
         do { ready = poll(&input, 1, -1); }
         while (ready < 0 && errno == EINTR);
         if (ready < 0) return -1;
+#endif
     }
 }
 
+#ifndef _WIN32
 // The environment is separate from argv. Return a snapshot, since later
 // calls to getenv may invalidate the system's borrowed pointer.
 static inline Bytes sl_env_value(Bytes name) {
@@ -106,6 +133,7 @@ static inline Bytes sl_env_value(Bytes name) {
     if (!value) return (Bytes){(const uint8_t *)"", 0};
     return slop_copy_bytes((const uint8_t *)value, strlen(value));
 }
+#endif
 #endif
 
 static inline void sl_flush_stdout(void) {
@@ -182,7 +210,7 @@ static inline size_t sl_count_byte(Bytes s, uint8_t key) {
     return total;
 }
 
-#ifndef SLOP_WASM_TARGET
+#if !defined(SLOP_WASM_TARGET) && !defined(_WIN32)
 static inline Bytes sl_working_dir(void) {
     char *cwd = getcwd(NULL, 0);
     require(cwd != NULL, "cannot determine working directory");
@@ -204,16 +232,24 @@ static inline size_t sl_monotonic_ms(void) {
 
 static inline Bytes sl_error_text(size_t code) {
     require(code <= INT_MAX, "unknown error number");
+#ifdef _WIN32
+    if (code == ENOTSUP) {
+        static const uint8_t message[] = "operation not supported on Windows";
+        return (Bytes){message, sizeof message - 1};
+    }
+#endif
     const char *text = strerror((int)code);
     require(text != NULL, "missing error description");
     return slop_copy_bytes((const uint8_t *)text, strlen(text));
 }
 
 #ifndef SLOP_WASM_TARGET
+#ifndef _WIN32
 static void slop_release_input(uint8_t *data, size_t mapping) {
     if (mapping) munmap(data, mapping);
     else free(data);
 }
+#endif
 
 static inline Bytes slop_keep_input(uint8_t *data, size_t len, bool mapped) {
     size_t mapping = mapped ? len : 0;
@@ -225,6 +261,9 @@ static inline Bytes slop_keep_input(uint8_t *data, size_t len, bool mapped) {
     return (Bytes){data, len};
 }
 
+#ifdef _WIN32
+#include "win32_io.h"
+#else
 static inline int slop_open_read(Bytes name, int flags) {
     require(!memchr(name.data, 0, name.len), "NUL in path");
     char *path = malloc(add(name.len, 1));
@@ -245,6 +284,7 @@ static inline int slop_open_read(Bytes name, int flags) {
     errno = saved;
     return fd;
 }
+#endif
 
 // Stage the entire input before replacing the buffer. Even a failed close
 // leaves the caller's bytes, aliases and immutable snapshots intact.
@@ -295,7 +335,11 @@ static inline size_t sl_read_into(Buffer target, Bytes name) {
 static inline Bytes sl_read_prefix(Bytes name, size_t limit) {
     Bytes none = {(const uint8_t *)"", 0};
     if (memchr(name.data, 0, name.len)) return none;
+#ifdef _WIN32
+    int fd = slop_open_read(name, 0);
+#else
     int fd = slop_open_read(name, O_NONBLOCK);
+#endif
     if (fd < 0) return none;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || !limit) {
@@ -306,7 +350,8 @@ static inline Bytes sl_read_prefix(Bytes name, size_t limit) {
     uint8_t *bytes = slop_alloc_bytes(limit);
     size_t len = 0;
     while (len < limit) {
-        ssize_t n = read(fd, bytes + len, limit - len);
+        size_t want = limit - len;
+        ssize_t n = read(fd, bytes + len, want > INT_MAX ? INT_MAX : want);
         if (n > 0) len += (size_t)n;
         else if (!n) break;
         else if (errno != EINTR) { len = 0; break; }
@@ -334,6 +379,9 @@ static inline Bytes slop_read_file(Bytes name, bool map) {
     size_t cap = 4096, len = 0;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
         require((uintmax_t)st.st_size < PTRDIFF_MAX, "input too large");
+#ifdef _WIN32
+        (void)map; // A view can always use the shared buffered read path.
+#else
         if (map) {
             size_t size = (size_t)st.st_size;
             void *p = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -342,6 +390,7 @@ static inline Bytes slop_read_file(Bytes name, bool map) {
                 return slop_keep_input(p, size, true);
             }
         }
+#endif
         cap = (size_t)st.st_size + 1;
     }
     uint8_t *bytes = malloc(cap);
@@ -355,7 +404,8 @@ static inline Bytes slop_read_file(Bytes name, bool map) {
             require(next != NULL, "out of memory");
             bytes = next;
         }
-        ssize_t n = read(fd, bytes + len, cap - len);
+        size_t want = cap - len;
+        ssize_t n = read(fd, bytes + len, want > INT_MAX ? INT_MAX : want);
         if (n > 0) len += (size_t)n;
         else if (!n) break;
         else if (errno != EINTR) {
@@ -375,10 +425,18 @@ static inline Bytes sl_read_file(Bytes path) { return slop_read_file(path, false
 // Opt-in file view. Its backing file must remain unchanged for the command.
 static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true); }
 #endif
+#ifndef _WIN32
 #include "file_info.h"
+#endif
 #include "stream.h"
 #ifndef SLOP_WASM_TARGET
 #include "durable.h"
+#ifdef _WIN32
+#ifdef SLOP_SAVED_STATE
+#error "Slop saved states require 64-bit Linux"
+#endif
+#include "win32_unavailable.h"
+#else
 #include "file_sink.h"
 #include "process.h"
 #include "workers.h"
@@ -386,6 +444,7 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #include "copies.h"
 #ifdef SLOP_SAVED_STATE
 #include "saved_state.h"
+#endif
 #endif
 #endif
 #endif

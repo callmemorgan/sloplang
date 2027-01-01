@@ -1,7 +1,9 @@
 // Local, disposable compiler cache. This host layer only handles files,
 // identity, corruption checks and atomic publication. Slop decides which
 // functions are reusable. A private cache still requires a trusted owner.
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <sys/stat.h>
 #if defined(__linux__) || defined(__APPLE__)
 #include <dirent.h>
@@ -22,7 +24,7 @@ typedef struct {
 // Use the system BLAKE2s implementation if available. The digest and
 // file format are identical with only the checked-in Slop implementation.
 static Bytes slop_cache_digest(Bytes data) {
-#ifndef SLOP_PORTABLE_CACHE
+#if !defined(SLOP_PORTABLE_CACHE) && !defined(_WIN32)
     struct ossl_lib_ctx_st;
     typedef int (*Digest)(struct ossl_lib_ctx_st *, const char *, const char *,
                           const void *, size_t, unsigned char *, size_t *);
@@ -52,6 +54,14 @@ static Bytes slop_cache_digest(Bytes data) {
     return sl_focus_digest(data);
 }
 
+#ifdef _WIN32
+// Until the cache can check ownership and permissions on Windows, bypass
+// it without opening or creating the requested directory.
+static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
+    disk->reason = SL_BYTES("unavailable");
+    unit->f_disk_enabled = false;
+}
+#else
 static bool slop_private(const struct stat *info) {
     return info->st_uid == geteuid() && !(info->st_mode & 0077);
 }
@@ -122,6 +132,7 @@ static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
     disk->reason = SL_BYTES("loaded");
     unit->f_disk_prior = payload;
 }
+#endif
 
 #if defined(__linux__) || defined(__APPLE__)
 static bool slop_cache_put(int fd, Bytes data) {

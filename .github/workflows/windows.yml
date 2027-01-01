@@ -1,0 +1,42 @@
+name: Windows x86-64 smoke test
+
+on:
+  workflow_call:
+  schedule:
+    - cron: '43 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  windows-2025:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Zig compiler
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m venv .venv
+          ./.venv/Scripts/python.exe -m pip install --only-binary=:all: -r lab/wasm-requirements.txt
+      - name: Bootstrap and test the native tools, examples and saved proofs
+        run: ./tools/test_windows.ps1 | Tee-Object -FilePath tests.log
+      - name: Fail if a test was skipped
+        run: |
+          $log = Get-Content -LiteralPath tests.log -Raw
+          if (!$log -or $log -match '(?m)^Skipped|skipped=' -or
+              $log -notmatch 'All 40 examples built' -or $log -notmatch 'Win64 verified 52 proofs' -or
+              $log -notmatch 'file identity checks passed') {
+            throw 'Incomplete Windows test run'
+          }

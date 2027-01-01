@@ -17,12 +17,17 @@ static inline void slop_require_stack(bool ok, const char *message) {
 #ifndef SLOP_RECURSION_LIMIT
 #define SLOP_RECURSION_LIMIT 128
 #endif
-#elif (defined(__APPLE__) || (defined(__linux__) && defined(_GNU_SOURCE))) && (defined(__GNUC__) || defined(__clang__))
+#elif (defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && defined(_GNU_SOURCE))) && \
+      (defined(__GNUC__) || defined(__clang__))
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <pthread.h>
 #if defined(__linux__) && !defined(__GLIBC__)
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 #endif
 
 // A frame may be in use before its check runs. Native builds limit each
@@ -43,7 +48,13 @@ __attribute__((noinline, cold)) static void slop_stack_check(uintptr_t here, con
     if (slop_stack_limit == UINTPTR_MAX) {
         uintptr_t low;
         size_t size;
-#ifdef __APPLE__
+#ifdef _WIN32
+        ULONG_PTR bottom, top;
+        GetCurrentThreadStackLimits(&bottom, &top);
+        require(top > bottom, message);
+        low = bottom;
+        size = top - bottom;
+#elif defined(__APPLE__)
         uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
         size = pthread_get_stacksize_np(pthread_self());
         require(size && top >= size, message);

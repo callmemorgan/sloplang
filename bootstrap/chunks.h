@@ -34,10 +34,18 @@ typedef struct {
 static _Thread_local SlopChunkPool *slop_chunk_pool;
 static _Thread_local size_t slop_chunk_start;
 
+#ifdef _WIN32
+static VOID CALLBACK slop_chunk_timeout(PVOID context, BOOLEAN fired) {
+    (void)context;
+    (void)fired;
+    _Exit(2);
+}
+#else
 static void slop_chunk_timeout(int sig) {
     (void)sig;
     _Exit(2);
 }
+#endif
 
 // Start one deadline on the first failure, never on a successful write.
 // Even if earlier visitors fail too, none can restart the timer. A parent
@@ -47,17 +55,34 @@ static void slop_chunk_failed(void) {
     size_t start = slop_chunk_start, prior = atomic_load(&pool->first_failure);
     while (start < prior && !atomic_compare_exchange_weak(&pool->first_failure, &prior, start)) {}
     if (prior != SIZE_MAX) return;
+#ifdef _WIN32
+    // The first failure is terminal, even when a writer holds the lock.
+    HANDLE timer;
+    if (!CreateTimerQueueTimer(&timer, NULL, slop_chunk_timeout, NULL, 2000, 0,
+                               WT_EXECUTEONLYONCE)) _Exit(2);
+#else
     sigset_t alarm_signal;
     sigemptyset(&alarm_signal);
     sigaddset(&alarm_signal, SIGALRM);
     if (signal(SIGALRM, slop_chunk_timeout) == SIG_ERR ||
         pthread_sigmask(SIG_UNBLOCK, &alarm_signal, NULL)) _Exit(2);
     alarm(2);
+#endif
+}
+
+static _Noreturn void slop_chunk_park(void) {
+    for (;;) {
+#ifdef _WIN32
+        Sleep(INFINITE);
+#else
+        pause();
+#endif
+    }
 }
 
 static void slop_chunk_report(void) {
     if (atomic_exchange(&slop_chunk_pool->reporting, true))
-        for (;;) pause(); // Another worker is already ending the process.
+        slop_chunk_park(); // Another worker is already ending the process.
 }
 
 // Publication already owns the lock. In particular, a sum overflow happens
@@ -100,7 +125,7 @@ static void slop_chunk_stop(bool reported) {
     // No turn within a second. Only the earliest known failure may speak.
     // Its own bytes cannot leap over the gap in the published prefix.
     if (atomic_load(&pool->first_failure) != start)
-        for (;;) pause();
+        slop_chunk_park();
     slop_chunk_failure = slop_chunk_drain;
     slop_chunk_report();
 }
@@ -154,8 +179,13 @@ static inline size_t slop_sum_chunks(Bytes data, uint8_t delim, size_t jobs,
     size_t first = slop_chunk_end(data, delim, 0);
     if (first == data.len) jobs = 1;
     if (!jobs) {
+#ifdef _WIN32
+        jobs = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        if (!jobs) jobs = 1;
+#else
         long cpus = sysconf(_SC_NPROCESSORS_ONLN);
         jobs = cpus > 0 ? (size_t)cpus : 1;
+#endif
         if (jobs > 8) jobs = 8;
     }
     // Match the traversal worker limit in pt_walk_rules.

@@ -13,7 +13,7 @@ from .induction import preorder
 NAME = "files"
 OPERATIONS = (*effect_logic.OPERATIONS["fs"], *effect_logic.OPERATIONS["inspect"])
 PREDICATES = {"published", "unpublished", "read_bytes"}
-HELPERS = "56dbbfa736f05756ecdaa1edb6d49d419abeff2a5ca92a28b05f7bac8e918901"
+HELPERS = "83347686d3dc44f2271e6aa15689a8fd306000cdedb53f6d1f987ae11e26ec5f"
 
 
 def source_digest():

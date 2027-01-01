@@ -50,6 +50,7 @@ typedef struct SlPathTree {
 } *PathTree;
 
 typedef bool (*PtAccept)(const void *, Bytes, size_t);
+typedef size_t (*PtVisit)(const void *, Bytes, Bytes);
 
 static inline PtItem *pt_get(PathTree t, size_t index) {
     require(index < t->count, "tree index out of range");
@@ -181,7 +182,6 @@ typedef struct PtTask {
     PtItem **batch;
     size_t count;
 } PtTask;
-typedef size_t (*PtVisit)(const void *, Bytes, Bytes);
 typedef struct {
     PathTree tree;
     PtItem *root;
@@ -1045,6 +1045,28 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
     t->next = pt_snapshots;
     return pt_snapshots = t;
 }
+#else
+static inline size_t pt_identity(uintmax_t key) { return (size_t)key; }
+
+// The compiler emits the whole imported module, even for programs that
+// never walk a tree. Do not mistake an unsupported walk for an empty one.
+static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, size_t max_size,
+                                     const void *context, PtVisit visit, size_t *sum, Bytes separator,
+                                     PtAccept accept, PtAccept enough, size_t policy, const Bytes *rules) {
+    (void)path; (void)flags; (void)workers; (void)max_size;
+    (void)context; (void)visit; (void)sum; (void)separator;
+    (void)accept; (void)enough; (void)policy; (void)rules;
+    require(false, "directory traversal requires POSIX");
+    return NULL;
+}
+
+#ifdef SLOP_OUTPUT_GROUPS
+static inline Bytes sl_0N_file_walk_status(Words info) {
+    (void)info;
+    slop_fail_check("directory traversal requires POSIX");
+}
+#endif
+#endif
 
 static inline PathTree pt_walk(Bytes path, size_t flags, size_t workers, size_t max_size,
                                const void *context, PtVisit visit, size_t *sum, Bytes separator,
@@ -1119,28 +1141,6 @@ static inline size_t slop_sum_files_limited(Bytes root, size_t flags, size_t job
     size_t sum;
     pt_walk(root, flags | PT_READ | PT_STAT, jobs, max_size, context, visit, &sum, (Bytes){0}, NULL);
     return sum;
-}
-#endif
-#else
-static inline size_t pt_identity(uintmax_t key) { return (size_t)key; }
-static inline PathTree sl_scan_tree(Bytes path, size_t flags, size_t workers) {
-    (void)path; (void)flags; (void)workers;
-    require(false, "directory traversal requires POSIX");
-    return NULL;
-}
-static inline PathTree sl_scan_tree_limited(Bytes path, size_t flags, size_t workers, size_t max_size) {
-    (void)max_size;
-    return sl_scan_tree(path, flags, workers);
-}
-static inline PathTree sl_scan_tree_rules(Bytes root, size_t flags, size_t jobs, size_t max_size,
-                                          size_t policy, Bytes rules) {
-    (void)policy; (void)rules;
-    return sl_scan_tree_limited(root, flags, jobs, max_size);
-}
-static inline PathTree slop_scan_tree_if(Bytes root, size_t flags, size_t jobs,
-                                         const void *context, PtAccept accept) {
-    (void)context; (void)accept;
-    return sl_scan_tree(root, flags, jobs);
 }
 #endif
 

@@ -13,7 +13,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "33ea11ab353a7d93cb4b1b561d80ce0545acf7da0c8a17b2f35f48262d4c61bb"
+HELPERS = "9eeceb9291799868b777a51ee83bd6bf8a465884f285c3776aa445e060d0f611"
 OPTIONS = {"rlimit": 200_000, "random_seed": 0}
 
 
