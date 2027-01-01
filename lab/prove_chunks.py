@@ -15,13 +15,13 @@ WORKERS = 32
 ROOT = Path(__file__).resolve().parents[1]
 # slop_require_bytes branches to slop_fail_bytes only on failure. Both
 # diagnostic paths still wait once before reporting and never resume.
-MODEL = "e3143cb34a6308df3bddd510647b07cebc88025b634565a67fcadf9b92c35a23"
+MODEL = "d8e5d6ebd51e67b09daf1b0d23baf01c9200c026ec676dfdeea37efcf8cee3dc"
 
 
 def source_digest():
     fingerprint = sha256()
     for path in ("compiler/parallel.slop", "compiler/effects.slop", "bootstrap/chunks.h",
-                 "bootstrap/byte_search.h"):
+                 "bootstrap/byte_search.h", "bootstrap/rvv.h"):
         fingerprint.update((ROOT / path).read_bytes().replace(b"\r\n", b"\n"))
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
     # The diagnostic, the no-return stop and the checked addition are part

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import random
+import re
 import resource
 import shlex
 import shutil
@@ -16,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from bootstrap.program_test import STRICT, build_c
+from bootstrap.sources import HERE
 
 
 ZIG = shutil.which(os.environ.get("ZIG", "zig"))
@@ -414,6 +416,16 @@ static void single(Bytes s, size_t from, uint8_t a, uint8_t b) {
     same("find_control", s, from, one, sl_find_control(s, from, a, b), plain_control(s, from, a, b));
     same("find_non_ascii", s, from, one, sl_find_non_ascii(s, from), plain_ascii(s, from));
 }
+// Only one byte isn't ASCII. The check covers s[lo..hi) and may look at three more.
+static void windows(Bytes s, size_t at) {
+#ifdef SLOP_PCRE_NATIVE
+    for (size_t hi = at > 2 ? at - 2 : 0; hi <= at + 4 && hi <= s.len; ++hi)
+        for (size_t lo = 0; lo <= hi; lo += lo < 2 ? 1 : 29)
+            same("slop_pcre_utf8", s, lo, (Bytes){NULL, hi}, slop_pcre_utf8(s, lo, hi), at < lo || at >= hi);
+#else
+    (void)s, (void)at;
+#endif
+}
 static void needles(Bytes s, size_t from, Bytes x) {
     same("find_bytes", s, from, x, sl_find_bytes(s, from, x), plain_bytes(s, from, x, false));
     same("find_ascii_fold", s, from, x, sl_find_ascii_fold(s, from, x), plain_bytes(s, from, x, true));
@@ -475,12 +487,15 @@ static void bounds(void) {
                 Bytes s = {places[k], n};
                 size_t from = at;
                 for (size_t size = 1; size <= 6; ++size) sets(s, from, (Bytes){quiet, size});
+                single(s, from, 'q', 'r');
                 single(s, from, 'q', 'z');
                 single(s, from, 'z', 'z');
+                windows(s, n);
                 for (size_t size = 1; size <= 40; size += size < 4 ? 1 : 6) needles(s, from, (Bytes){quiet, size});
                 if (from == n) continue;
                 size_t hit = from + pick((uint32_t)(n - from));
                 places[k][hit] = 200;
+                windows(s, hit);
                 uint8_t set[] = {200, 'q', 'r', 's', 't', 'u'};
                 for (size_t size = 1; size <= 6; ++size) sets(s, from, (Bytes){set, size});
                 single(s, from, 200, 'q');
@@ -520,7 +535,7 @@ int main(int argc, char **argv) {
     if (mprotect(map, page, PROT_NONE) || mprotect(edge, page, PROT_NONE)) abort();
     const char *part = argc > 1 ? argv[1] : "";
 #ifdef SLOP_RVV
-    bool vectors = true;
+    bool vectors = slop_has_rvv();
 #else
     bool vectors = false;
 #endif
@@ -954,28 +969,150 @@ class LaneTests(unittest.TestCase):
                     self.assertEqual(run_lanes(exe, *side).returncode, -signal.SIGSEGV)
 
 
+# The vector version matters to QEMU 8, which otherwise warns about it.
+WITHOUT, VECTORS = "rv64,v=false", "rv64,v=true,vext_spec=v1.0,vlen="
+
+
+def vector_functions(assembly):
+    """The functions in which a compiler put vector instructions, and whether any of them asks Linux something."""
+    found, name = set(), None
+    for line in assembly.splitlines():
+        if kind := re.match(r"\s*\.type\s+([\w.$]+),\s*@function", line):
+            name = kind[1].split(".")[0]
+        elif re.match(r"\s+v[a-z]", line):
+            found.add(name)
+    return found, bool(re.search(r"^\s+ecall\b", assembly, re.M))
+
+
 @unittest.skipUnless(ZIG and shutil.which("qemu-riscv64"), "needs Zig and QEMU for RISC-V")
 class RegisterSizeTests(unittest.TestCase):
-    """A RISC-V program only finds out how many bits a vector register has when it runs."""
+    """A RISC-V program only finds out how many bits a vector register has when it runs, or whether there are any."""
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
+        self.enterContext(patch.dict(os.environ, CC=compiler, ZIG_LOCAL_CACHE_DIR=str(self.work)))
+
+    def headers(self, name, file, old, new):
+        """A copy of the headers with one change."""
+        folder = self.work / name
+        shutil.copytree(HERE, folder, ignore=lambda _, names: [n for n in names if not n.endswith(".h")])
+        text = (folder / file).read_text()
+        self.assertEqual(text.count(old), 1, (file, old))
+        (folder / file).write_text(text.replace(old, new))
+        # The compiler looks here before any folder after -I.
+        return ["-iquote", folder]
 
     def test_every_search_at_every_size(self):
         # Bits past the requested length can hold anything. Also set them all, as some processors do.
         extra = ("", ",rvv_ta_all_1s=true,rvv_ma_all_1s=true")
-        vectors = [f"rv64,v=true,vext_spec=v1.0,vlen={bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
-        compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
-        for name, cpus, answer in (("baseline_rv64+v", vectors, b"same with vectors\n"),
-                                   ("baseline_rv64", ["rv64,v=false"], b"same\n")):
-            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CC=compiler, ZIG_LOCAL_CACHE_DIR=tmp):
-                exe = Path(tmp) / "lanes"
-                build_c(exe, LANES, "-mcpu=" + name, *STRICT, timeout=120)
-                jobs = [(cpu, part) for cpu in cpus for part in PARTS]
-                with ThreadPoolExecutor() as pool:
-                    runs = pool.map(lambda job: run_lanes("qemu-riscv64", "-cpu", job[0], exe, job[1]), jobs)
-                    for (cpu, part), run in zip(jobs, runs):
-                        with self.subTest(build=name, cpu=cpu, part=part):
-                            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, answer, b""))
-                for side in ["touch"], ["touch", "before"]:
-                    self.assertEqual(run_lanes("qemu-riscv64", "-cpu", cpus[0], exe, *side).returncode, -signal.SIGSEGV)
+        vectors = [f"{VECTORS}{bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
+        # The second is how release archives are built. The same file has to work on both kinds of processor.
+        for name, cpus in ("baseline_rv64+v", vectors), ("baseline_rv64", [WITHOUT, *vectors]):
+            exe = self.work / name
+            build_c(exe, LANES, "-mcpu=" + name, *STRICT, timeout=120)
+            needs = subprocess.check_output(["readelf", "-A", exe], text=True, env=dict(os.environ, LC_ALL="C"))
+            arch = re.search(r'Tag_RISCV_arch: "(\w+)"', needs)[1].split("_")
+            self.assertEqual(any(re.match(r"v\d|zv", part) for part in arch), name.endswith("+v"), arch)
+            jobs = [(cpu, part) for cpu in cpus for part in PARTS]
+            with ThreadPoolExecutor() as pool:
+                runs = pool.map(lambda job: run_lanes("qemu-riscv64", "-cpu", job[0], exe, job[1]), jobs)
+                for (cpu, part), run in zip(jobs, runs):
+                    with self.subTest(build=name, cpu=cpu, part=part):
+                        answer = b"same\n" if cpu == WITHOUT else b"same with vectors\n"
+                        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, answer, b""))
+            for side in ["touch"], ["touch", "before"]:
+                self.assertEqual(run_lanes("qemu-riscv64", "-cpu", cpus[0], exe, *side).returncode, -signal.SIGSEGV)
+
+    def test_a_bug_in_any_vector_loop_shows_only_with_vectors(self):
+        # Otherwise a program that never leaves its scalar loops would pass everything above.
+        plants = [("pcre.h", "slop_has_rvv() && sl_is_ascii(window)", "slop_has_rvv() && !sl_is_ascii(window)")]
+        for file in "byte_search.h", "system.h", "marks.h":
+            for body in re.findall(r"^SLOP_RVV .*?^}", (HERE / file).read_text(), re.M | re.S):
+                # Return a wrong answer at the end, or read one byte too many.
+                wrong = re.sub(r"return (?=[^;]*;\n}$)", "return ~", body)
+                longer, count = re.subn(r"(__riscv_vsetvl_e8m4\([^)]*)\)|left < 64 \? left :",
+                                        lambda m: m[1] + " + 1)" if m[1] else "left < 64 ? left + 1 :", body)
+                self.assertNotEqual(wrong, body)
+                self.assertEqual(count, 1, body)
+                plants += [(file, body, wrong), (file, body, longer)]
+        self.assertEqual(len(plants), 1 + 2 * 9)
+
+        def check(job):
+            at, plant = job
+            exe = self.work / f"planted{at}"
+            build_c(exe, LANES, *self.headers(f"headers{at}", *plant), *STRICT, timeout=120)
+            return [run_lanes("qemu-riscv64", "-cpu", cpu, exe, "bounds") for cpu in (WITHOUT, VECTORS + "128", VECTORS + "1024")]
+
+        with ThreadPoolExecutor() as pool:
+            for plant, (scalar, *vector) in zip(plants, pool.map(check, enumerate(plants))):
+                with self.subTest(file=plant[0], code=plant[2]):
+                    self.assertEqual((scalar.returncode, scalar.stdout, scalar.stderr), (0, b"same\n", b""))
+                    for run in vector:
+                        self.assertIn(run.returncode, (1, -signal.SIGSEGV), run.stdout)
+
+    def test_any_doubt_means_no_vectors(self):
+        # Put other answers in the place of Linux's. Every one that isn't a clear yes has to keep the program scalar.
+        text = (HERE / "rvv.h").read_text()
+        ask = re.search(r"^static inline long slop_rvv_ask\(.*?^}", text, re.M | re.S)[0]
+        fake = """static long fake_result, fake_key, fake_value, fake_control, fake_calls;
+static inline long slop_rvv_ask(long number, long first, long second) {
+    ++fake_calls;
+    if (number == 167) return first == 70 && !second ? fake_control : -22;
+    if (number != 258 || second != 1 || *(int64_t *)first != 4) return -38;
+    ((int64_t *)first)[0] = fake_key;
+    ((int64_t *)first)[1] = fake_value;
+    return fake_result;
+}"""
+        source = rb"""
+#include "runtime.h"
+#include "rvv.h"
+int main(int argc, char **argv) {
+    if (argc != 5) return 3;
+    fake_result = atol(argv[1]), fake_key = atol(argv[2]), fake_value = atol(argv[3]), fake_control = atol(argv[4]);
+    bool first = slop_has_rvv();
+    long calls = fake_calls;
+    // The program asks only once.
+    return slop_has_rvv() != first || fake_calls != calls ? 4 : first;
+}
+"""
+        exe = self.work / "answers"
+        build_c(exe, source, *self.headers("answers.headers", "rvv.h", ask, fake), *STRICT, timeout=120)
+        # Linux's result, the key and value it leaves behind, and whether this process may use vectors.
+        # The last can be 2 for yes, 1 for no or an error. Its higher bits are about other programs.
+        for answers, wanted in (((0, 4, 4, 2), 1), ((0, 4, -1, 2), 1), ((0, 4, 4, 2 | 4), 1), ((0, 4, 4, -22), 1),
+                                ((0, 4, 4, 1), 0), ((0, 4, 4, 1 | 8 | 16), 0), ((0, 4, ~4, 2), 0), ((0, 4, 0, 2), 0),
+                                ((0, -1, 4, 2), 0), ((-38, 4, 4, 2), 0), ((-22, 4, 4, 2), 0), ((1, 4, 4, 2), 0)):
+            with self.subTest(answers=answers):
+                run = run_lanes("qemu-riscv64", "-cpu", WITHOUT, exe, *map(str, answers))
+                self.assertEqual((run.returncode, run.stderr), (wanted, b""))
+
+    def test_only_the_vector_loops_hold_vector_instructions(self):
+        compilers = [[ZIG, "cc", "-target", "riscv64-linux-musl", "-mcpu=baseline_rv64"]]
+        if gcc := shutil.which("riscv64-linux-gnu-gcc"):
+            compilers.append([gcc, "-march=rv64gc"])
+        # Checked machine code has to stay free of vectors and questions to Linux.
+        checked = ("SLOP_VERIFIED_COMMAND", "SLOP_VERIFIED_LIBRARY")
+        loops = set(re.findall(r"^SLOP_RVV \w+ (\w+)\(", "".join(
+            (HERE / file).read_text() for file in ("byte_search.h", "system.h", "marks.h")), re.M))
+        for compiler in compilers:
+            def assembly(source, *flags):
+                # Zig takes a dash for the name of a file.
+                out = self.work / "code.s"
+                subprocess.run([*compiler, "-std=c11", "-I", HERE, *flags, "-S", "-x", "c", "-", "-o", out],
+                               input=source, check=True, timeout=120)
+                return out.read_text()
+
+            # GCC 13 can't build these loops for some processors only.
+            able = b"yes" in subprocess.run([*compiler, "-E", "-x", "c", "-"], capture_output=True, check=True, input=(
+                b"#if __clang_major__ >= 19 || !defined(__clang__) && __GNUC__ >= 14\nyes\n#endif\n")).stdout
+            for level in "-O0", "-O2", "-O3":
+                with self.subTest(compiler=compiler[0], level=level):
+                    self.assertEqual(vector_functions(assembly(LANES, level)), (loops if able else set(), able))
+            for macro in checked:
+                with self.subTest(compiler=compiler[0], macro=macro):
+                    source = b"#include \"runtime.h\"\n#include \"rvv.h\"\n#ifdef SLOP_RVV\n#error vectors\n#endif\nint main(void) { return 0; }\n"
+                    self.assertEqual(vector_functions(assembly(source, "-D" + macro)), (set(), False))
 
 
 if __name__ == "__main__":

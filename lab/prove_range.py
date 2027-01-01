@@ -13,7 +13,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "1cd839f2c5cf5210a0c9b792e253a863012cc76fb927467d7f93e4161c21200a"
+HELPERS = "33ea11ab353a7d93cb4b1b561d80ce0545acf7da0c8a17b2f35f48262d4c61bb"
 OPTIONS = {"rlimit": 200_000, "random_seed": 0}
 
 
@@ -26,8 +26,11 @@ def check_runtime():
 
     search = (ROOT / "bootstrap/byte_search.h").read_bytes().replace(b"\r\n", b"\n")
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    # Include the AVX2 and RISC-V guards, slop_load32 and slop_search_end.
-    code = search[:search.index(b"static inline size_t sl_find_byte(")]
+    # Include the AVX2 guard, slop_load32, slop_search_end, and all of what
+    # decides whether the RISC-V loop runs.
+    code = (ROOT / "bootstrap/rvv.h").read_bytes().replace(b"\r\n", b"\n")
+    code += search[:search.index(b"#ifdef SLOP_RVV")]
+    code += body(search, b"SLOP_RVV size_t slop_rvv_skip_range(")
     code += body(search, b"static inline size_t sl_skip_range(")
     code += body(runtime, b"static inline void require(")
     layout, = (line for line in runtime.splitlines() if line.endswith(b"} Bytes;"))
@@ -176,6 +179,15 @@ def check_indices(bits):
     p.prove("vector first miss", z3.And(block, 0 <= offset, offset < length, prefix(i, stop), z3.Not(inside(stop))),
             z3.And(stop < n, result(stop)))
     p.prove("vector end", z3.And(here, z3.Not(i < n)), result(i))
+    # A program can ask Linux whether to take the vector loop or the scalar one.
+    # Each stops at a result. There is only one, so the answer makes no difference.
+    other = z3.Int("other")
+
+    def stops(pos, before):
+        skipped = z3.Implies(z3.And(start <= before, before < pos), inside(before))
+        return z3.And(start <= pos, pos <= n, skipped, z3.Or(pos == n, z3.Not(inside(pos))))
+
+    p.prove("both loops stop at the same place", z3.And(stops(i, other), stops(other, i)), i == other)
     return {"usize_max": maximum, "goals": p.goals}
 
 
@@ -189,7 +201,8 @@ def verify():
         "ensures": "safe loads and progress to the first byte outside [low,high] or len",
         "assumes": ["the hand translation and Z3", "8-bit bytes, bit-preserving char casts, 32-bit unsigned",
                     "memcpy preserves 32 bytes in lane order and intrinsics have the modeled semantics",
-                    "for a nonzero request, RISC-V vsetvl grants from 1 byte up to the request"],
+                    "for a nonzero request, RISC-V vsetvl grants from 1 byte up to the request",
+                    "Linux reports vectors only where a process can use them"],
         "unproved": ["callers, preprocessing, C compiler and emitted machine code"],
     }
 

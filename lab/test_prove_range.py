@@ -24,7 +24,8 @@ class RangeProof(unittest.TestCase):
         for bits, check in report["checks"].items():
             self.assertEqual(check["usize_max"], 2**int(bits) - 1)
             for goal in ("32-byte load", "scalar progress", "full block progress", "first miss offset",
-                         "vector load", "vector progress", "vector first miss", "vector end"):
+                         "vector load", "vector progress", "vector first miss", "vector end",
+                         "both loops stop at the same place"):
                 self.assertIn(goal, check["goals"])
 
     def test_predicate_and_mask_counterexamples(self):
@@ -82,7 +83,10 @@ class RangeProof(unittest.TestCase):
              b"__riscv_vmsgt_vx_i8m4_b2(x, (uint8_t)(high - low), n)"),
             ("byte_search.h", b"n = __riscv_vsetvl_e8m4(s.len - i);\n        vuint8m4_t x = __riscv_vsub",
              b"n = __riscv_vsetvl_e8m4(s.len);\n        vuint8m4_t x = __riscv_vsub"),
-            ("byte_search.h", b"__riscv_v_min_vlen >= 128", b"__riscv_v_min_vlen >= 64"),
+            ("byte_search.h", b"if (slop_has_rvv()) return slop_rvv_skip_range(s, i,", b"if (slop_has_rvv()) return slop_rvv_skip_range(s, 0,"),
+            ("rvv.h", b"__riscv_v_min_vlen >= 128", b"__riscv_v_min_vlen >= 64"),
+            ("rvv.h", b"answer == 2", b"answer == 1"),
+            ("rvv.h", b"!= OFF", b"== OFF"),
             ("byte_search.h", b"(s.data[i] - low) <=", b"(s.data[i] - low) <"),
             ("byte_search.h", b"memcpy(&bytes, p,", b"memcpy(&bytes, p + 1,"),
             ("byte_search.h", b"require(from == s.len", b"require(from < s.len"),

@@ -4,7 +4,7 @@
 
 | Start here | What to try |
 | --- | --- |
-| [Next release: v0.5.4 · 0.5.4-M1 to 0.5.4-M2](#next-release-v054) | In progress: faster 64-bit RISC-V text search using vector registers of any size, plus runtime vector dispatch for static RISC-V release builds. |
+| [Next release: v0.5.4 · 0.5.4-M1 to 0.5.4-M2](#next-release-v054) | Delivered on `main`: faster 64-bit RISC-V text search using vector registers of any size, plus automatic runtime vector dispatch in static RISC-V release builds. |
 | [Shipped in v0.5.3 · 0.5.3-M1 to 0.5.3-M3](#shipped-in-v053) | Delivered in `v0.5.3`: native builds, checked machine code, and static release archives for 64-bit RISC-V Linux. |
 | [Shipped in v0.5.0 · 0.5-M1 to 0.5-M10](#shipped-in-v050) | Delivered in `v0.5.0`: full native-kernel checking, an independent Slop scalar question encoder, language uniformity and `std.sort`, transitive `slop.packages` and `slop pkg`, certified Wasm packages and binary-only component reuse, wider `--partial` proofs, compositional `V40` effects, Linux x86-64/ARM64 ELF slice libraries with `--header`, richer LSP/MCP workflows, and multi-seed `-O2`/ASan differential fuzzing. |
 | [Shipped in v0.4.0 · 0.4-M1 to 0.4-M10](#shipped-in-v040) | Delivered in `v0.4.0`: CLI and macOS QoL, runtime speedups, default native-kernel checking, effect proofs, Wasm and ARM64 parity, owned map values, local packages, blind trials, and automated releases. |
@@ -23,7 +23,7 @@ This release speeds up text search, counting, and scanning on 64-bit RISC-V hard
 | Milestone | Status | What it adds |
 | --- | --- | --- |
 | 0.5.4-M1 · Vector byte searches on RISC-V | Delivered on `main` | Nine byte searches and counts (`find_byte`, `find_bytes`, `find_any`, `skip_any`, `skip_range`, `find_control`, `find_non_ascii`, `find_ascii_fold`, and `count_byte`) and the PCRE2 ASCII pre-check now use RISC-V vectors of any register size. [`mark_byte` and `mark_any`](../bootstrap/marks.h) also load each window once without copying short tails, and the [`skip_range` proof](../lab/prove_range.py) covers any vector length the processor grants. |
-| 0.5.4-M2 · Runtime RISC-V vector dispatch | Planned | Check for RISC-V vector support at runtime through Linux `riscv_hwprobe`, so the static `linux-riscv64-musl` release archive automatically uses vector byte search and marks on hardware that supports it while staying safe on RV64GC processors without vectors. |
+| 0.5.4-M2 · Runtime RISC-V vector dispatch | Delivered on `main` | Portable RV64GC builds—including the static `linux-riscv64-musl` release archive—check with Linux once through `riscv_hwprobe` and `prctl` to see whether they can use vectors. When allowed, they use RVV 1.0 for byte searches, counts, marks, and the PCRE2 ASCII pre-check, while staying safe on RV64GC hardware without vectors. The [`skip_range` proof](../lab/prove_range.py) also confirms that the vector and scalar loops stop at the same offset. |
 
 ## Shipped in v0.5.3
 

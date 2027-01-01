@@ -89,7 +89,12 @@ int main(int argc, char **argv) {
         uint64_t bit = UINT64_C(1) << k;
         if (sl_trailing_zeros(bit) != k || sl_trailing_zeros(~(bit - 1)) != k) abort();
     }
-    puts("same");
+#ifdef SLOP_RVV
+    bool vectors = slop_has_rvv();
+#else
+    bool vectors = false;
+#endif
+    puts(vectors ? "same with vectors" : "same");
     return 0;
 }
 """
@@ -104,7 +109,7 @@ class MarkTests(unittest.TestCase):
                 exe = Path(tmp) / "marks"
                 build_c(exe, HARNESS, "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *flags, timeout=120)
-                self.assertEqual(subprocess.run([exe], stdout=subprocess.PIPE, timeout=120).stdout, b"same\n")
+                self.assertEqual(subprocess.run([exe], stdout=subprocess.PIPE, timeout=120).stdout.split()[0], b"same")
                 for late in ["mark_byte"], ["mark_any", "past the end"]:
                     stopped = subprocess.run([exe, *late], capture_output=True, timeout=60)
                     self.assertEqual((stopped.returncode, stopped.stdout), (2, b""), late)
@@ -139,24 +144,24 @@ class MarkTests(unittest.TestCase):
 
 @unittest.skipUnless(ZIG and shutil.which("qemu-riscv64"), "needs Zig and QEMU for RISC-V")
 class VectorTests(unittest.TestCase):
-    """A RISC-V program only finds out how many bits a vector register has when it runs."""
+    """A RISC-V program only finds out how many bits a vector register has when it runs, or whether there are any."""
 
     def test_registers_of_every_size(self):
         compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
         # Bits past the requested length can hold anything. Also set them all, as some processors do.
         extra = ("", ",rvv_ta_all_1s=true,rvv_ma_all_1s=true")
-        sizes = [f"rv64,v=true,vlen={bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
+        sizes = [f"rv64,v=true,vext_spec=v1.0,vlen={bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
         without = "rv64,v=false"
-        for name, processor, good in (("vectors", "baseline_rv64+v", sizes), ("portable", "baseline_rv64", [without])):
+        # A build for every processor asks Linux. One that requires vectors stops at the first of them.
+        for processor, scalar in ("baseline_rv64+v", (-signal.SIGILL, b"")), ("baseline_rv64", (0, b"same\n")):
             with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CC=compiler, ZIG_LOCAL_CACHE_DIR=tmp):
-                exe, cpus = Path(tmp) / "marks", sorted({*good, without})
+                exe, cpus = Path(tmp) / "marks", [without, *sizes]
                 build_c(exe, HARNESS, "-mcpu=" + processor, "-Wall", "-Wextra", "-Wno-unused-function", "-Werror", timeout=120)
                 with ThreadPoolExecutor() as pool:
                     runs = pool.map(lambda cpu: subprocess.run(["qemu-riscv64", "-cpu", cpu, exe], capture_output=True, timeout=120), cpus)
-                for cpu, run in zip(cpus, runs):
-                    with self.subTest(build=name, cpu=cpu):
-                        # Without vectors, the first of their instructions stops the program.
-                        self.assertEqual((run.returncode, run.stdout), (0, b"same\n") if cpu in good else (-signal.SIGILL, b""))
+                    for cpu, run in zip(cpus, runs):
+                        with self.subTest(build=processor, cpu=cpu):
+                            self.assertEqual((run.returncode, run.stdout), scalar if cpu == without else (0, b"same with vectors\n"))
 
 
 if __name__ == "__main__":
