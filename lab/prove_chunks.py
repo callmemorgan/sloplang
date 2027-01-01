@@ -15,7 +15,7 @@ WORKERS = 32
 ROOT = Path(__file__).resolve().parents[1]
 # slop_require_bytes branches to slop_fail_bytes only on failure. Both
 # diagnostic paths still wait once before reporting and never resume.
-MODEL = "08a66ddfb32589497a7e30a19aac9e83e48611e0ea8ca44285359404b39eb3f5"
+MODEL = "5a9139c982edfe2ac96f08daccd97e58e8be942326e96dc6827f47916ed541d7"
 
 
 def source_digest():

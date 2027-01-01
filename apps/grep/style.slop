@@ -87,11 +87,13 @@ fn display_path(path separator:Bytes)->Unit !{io} = {
 }
 
 // Write every byte that means something in a URL or a terminal as %XX.
-fn link_path(path:Bytes)->Unit !{io} = {
+fn link_path(path:Bytes,windows:Bool)->Unit !{io} = {
   let digits = "0123456789ABCDEF"
   for i in 0..path.len {
     let b = path[i]
-    if (b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) || contains("/._~-",b) then write_byte(b)
+    if windows && b==92 then write_byte(47)
+    else if windows && b==58 then write_byte(b)
+    else if (b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) || contains("/._~-",b) then write_byte(b)
     else {
       write_byte(37)
       write_byte(digits[widen(b)/16])
@@ -106,11 +108,14 @@ pub fn path_text(path separator base:Bytes,color:Bool)->Unit !{io} = {
   let link = color && base!="" && path!="<stdin>"
   if link {
     ansi("]8;;file://")
-    if !starts_with(path,0,"/") {
-      link_path(base)
+    // On Windows, the base starts with a drive, and so can the path.
+    let windows = !starts_with(base,0,"/")
+    if windows { write_byte(47) }
+    if !starts_with(path,0,"/") && !(windows && path.len>1 && path[1]==58) {
+      link_path(base,windows)
       if base!="/" { write_byte(47) }
     }
-    link_path(if starts_with(path,0,"./") then path[2..path.len] else path)
+    link_path(if starts_with(path,0,"./") then path[2..path.len] else path,windows)
     ansi("\\")
   }
   if color {

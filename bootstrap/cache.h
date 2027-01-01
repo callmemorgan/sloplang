@@ -16,7 +16,11 @@
 #define SLOP_CACHE_HEADER 136u
 
 typedef struct {
+#ifdef _WIN32
+    HANDLE dir;
+#else
     int dir;
+#endif
     char name[64];
     Bytes image, reason;
 } SlopDisk;
@@ -54,13 +58,38 @@ static Bytes slop_cache_digest(Bytes data) {
     return sl_focus_digest(data);
 }
 
-#ifdef _WIN32
-// Until the cache can check ownership and permissions on Windows, bypass
-// it without opening or creating the requested directory.
-static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
-    disk->reason = SL_BYTES("unavailable");
-    unit->f_disk_enabled = false;
+// Identify this compiler and the slot for this source. The hash only chooses
+// the slot. Full paths, inputs, mode and declaration bytes are checked again
+// by Slop before any reuse.
+static bool slop_cache_slot(SlopDisk *disk, Compiler *unit) {
+    FileMapping exe = sl_try_mapping(sl_compiler_image());
+    if (exe.error || !exe.data.len) return false;
+    disk->image = slop_cache_digest(exe.data);
+    Bytes key = unit->f_config.f_compiler ? SL_BYTES("compiler") : sl_real_path(unit->f_config.f_file);
+    if (!key.len) return false;
+    snprintf(disk->name, sizeof disk->name, "slopc-%zx.cache", slop_key_hash(key));
+    return true;
 }
+
+static void slop_cache_accept(SlopDisk *disk, Compiler *unit, const uint8_t *data, size_t len) {
+    // Version 1 interleaved dependency bytes with the import graph.
+    if (!memcmp(data, "SlopC01\n", 8)) {
+        disk->reason = SL_BYTES("format_changed");
+        return;
+    }
+    if (memcmp(data, SLOP_CACHE_MAGIC, 8)) return;
+    if (memcmp(data+8, disk->image.data, 64)) {
+        disk->reason = SL_BYTES("compiler_changed");
+        return;
+    }
+    Bytes payload = {data + SLOP_CACHE_HEADER, len - SLOP_CACHE_HEADER};
+    if (memcmp(data+72, slop_cache_digest(payload).data, 64)) return;
+    disk->reason = SL_BYTES("loaded");
+    unit->f_disk_prior = payload;
+}
+
+#ifdef _WIN32
+#include "win32_cache.h"
 #else
 static bool slop_private(const struct stat *info) {
     return info->st_uid == geteuid() && !(info->st_mode & 0077);
@@ -85,14 +114,7 @@ static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
     disk->dir = dir;
     struct stat st;
     if (fstat(dir, &st) || !slop_private(&st)) return;
-    FileMapping exe = sl_try_mapping(sl_compiler_image());
-    if (exe.error || !exe.data.len) return;
-    disk->image = slop_cache_digest(exe.data);
-    // This hash only chooses the slot. Full paths, inputs, mode and
-    // declaration bytes are checked again by Slop before any reuse.
-    Bytes key = unit->f_config.f_compiler ? SL_BYTES("compiler") : sl_real_path(unit->f_config.f_file);
-    if (!key.len) return;
-    snprintf(disk->name, sizeof disk->name, "slopc-%zx.cache", slop_key_hash(key));
+    if (!slop_cache_slot(disk, unit)) return;
     int fd = openat(dir, disk->name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
@@ -116,21 +138,7 @@ static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
         pos += (size_t)got;
     }
     close(fd);
-    if (pos != len) return;
-    // Version 1 interleaved dependency bytes with the import graph.
-    if (!memcmp(data, "SlopC01\n", 8)) {
-        disk->reason = SL_BYTES("format_changed");
-        return;
-    }
-    if (memcmp(data, SLOP_CACHE_MAGIC, 8)) return;
-    if (memcmp(data+8, disk->image.data, 64)) {
-        disk->reason = SL_BYTES("compiler_changed");
-        return;
-    }
-    Bytes payload = {data + SLOP_CACHE_HEADER, len - SLOP_CACHE_HEADER};
-    if (memcmp(data+72, slop_cache_digest(payload).data, 64)) return;
-    disk->reason = SL_BYTES("loaded");
-    unit->f_disk_prior = payload;
+    if (pos == len) slop_cache_accept(disk, unit, data, len);
 }
 #endif
 
@@ -202,7 +210,7 @@ static bool slop_cache_publish(SlopDisk *disk, Bytes payload) {
     if (guard >= 0) close(guard);
     return ok;
 }
-#else
+#elif !defined(_WIN32)
 static bool slop_cache_publish(SlopDisk *disk, Bytes payload) {
     (void)disk;
     (void)payload;
@@ -213,6 +221,10 @@ static bool slop_cache_publish(SlopDisk *disk, Bytes payload) {
 static void slop_cache_close(SlopDisk *disk, Compiler *unit, bool accepted) {
     bool written = accepted && unit->f_disk_enabled && !unit->f_disk_hit &&
                    slop_cache_publish(disk, unit->f_disk_output);
+#ifdef _WIN32
+    if (disk->dir) CloseHandle(disk->dir);
+#else
     if (disk->dir >= 0) close(disk->dir);
+#endif
     if (accepted && unit->f_config.f_cache_stats) sl_disk_status(unit, disk->reason, written);
 }

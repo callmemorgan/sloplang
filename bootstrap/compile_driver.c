@@ -43,7 +43,11 @@ int main(int argc, char **argv) {
             current_unit.f_source = (Bytes){data, n};
         }
 #ifdef SLOP_DISK_CACHE
+#ifdef _WIN32
+        SlopDisk disk = {0};
+#else
         SlopDisk disk = {.dir = -1};
+#endif
         if (options.f_cache_dir.len) slop_cache_read(&disk, &current_unit);
 #endif
         bool accepted = check_request();

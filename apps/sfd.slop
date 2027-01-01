@@ -3,6 +3,7 @@
 use std.ignore.{IgnoreOption,enable_ignore}
 use std.tree.{TreeOptions,TreeOption,tree_options,enable,snapshot,inspect_root,trim_slashes,
               EntryKind,entry_kind,tree_is,mode_kind,is_kind,SpecialFile,is_special}
+use apps.common.paths.{absolute,portable}
 use apps.finder.color.{use_color,highlight}
 use apps.finder.index.{Index,read_index,indexed_count,indexed_path,indexed_kind}
 use apps.finder.time.{Window,time_window,in_window}
@@ -101,7 +102,7 @@ type Prefix = {offset:usize,display:Bytes,skip:usize,full:Bytes}
 // Strip a single leading ./ in absolute paths. Do not simplify interior
 // components, as a symlink followed by .. can lead to a different directory.
 fn absolute_prefix(base raw:Bytes)->Bytes = {
-  if starts_with(raw,0,"/") { return slash(raw) }
+  if absolute(raw) { return slash(raw) }
   let here=if base=="" then slash(working_dir()) else slash(real_path(base))
   let pos=if starts_with(raw,0,"./") then 2 else 0
   if raw=="." then here else join_bytes(here,slash(raw[pos..raw.len]))
@@ -406,9 +407,9 @@ fn walk(o:Options,window:Window,syntax:usize,fold:Bool,query:Query)->usize = {
   let mut total=0
   let roots=if argcnt>1 then argcnt-1 else 1
   for j in 0..roots {
-    let operand=if argcnt>1 then trim_slashes(arg(word_get(args,j+1))) else "."
+    let operand=if argcnt>1 then trim_slashes(portable(arg(word_get(args,j+1)))) else "."
     let raw=if base!="" && operand=="" then "." else operand
-    let path=if base=="" || starts_with(raw,0,"/") then raw else join_bytes(slash(base),raw)
+    let path=if base=="" || absolute(raw) then raw else join_bytes(slash(base),raw)
     let budget=if limit==0 then 0 else limit-total
     if map_has(flags,"tracked") then {
       scratch {

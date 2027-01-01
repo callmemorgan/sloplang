@@ -170,7 +170,7 @@ static const char pt_exclude[] = ".git/info/exclude";
 static PtRule *pt_rules(PtWorker *w, PtRule *rules, int fd, size_t base,
                         const char *directory, const char *prefix, const char *file, unsigned priority) {
     // Ignore rule files must be ordinary files, never symlinks or FIFOs.
-    struct stat st;
+    PtStatus st;
     int error = 0;
     Bytes text = {0};
     if (fstatat(fd, file, &st, AT_SYMLINK_NOFOLLOW) != 0) error = errno;
@@ -185,7 +185,7 @@ static PtRule *pt_rules(PtWorker *w, PtRule *rules, int fd, size_t base,
 // "/etc" does not match it.
 static size_t pt_explicit_base(PtWorker *w, const PtItem *root) {
     const char *start = root->path;
-    if (*start == '/') {
+    if (pt_absolute(start)) {
         char *cwd = getcwd(NULL, 0);
         if (cwd) {
             size_t n = strlen(cwd);
@@ -418,7 +418,7 @@ static inline int pt_ignored(PtWorker *w, const PtItem *p, bool dir, const PtFil
 
 // A repository marker can be a link, but a rule file cannot.
 static bool pt_control(int fd, const char *name, bool directory) {
-    struct stat st;
+    PtStatus st;
     if (fstatat(fd, name, &st, directory ? 0 : AT_SYMLINK_NOFOLLOW) != 0) return false;
     return S_ISREG(st.st_mode) || (directory && S_ISDIR(st.st_mode));
 }
@@ -508,7 +508,7 @@ static void pt_ancestors(PtWorker *w, PtTask *job) {
     size_t n = add(strlen(resolved), 1);
     char *path = memcpy(pt_alloc(w, n), resolved, n);
     free(resolved);
-    for (char *slash = path; slash && slash[1]; slash = strchr(slash + 1, '/')) {
+    for (char *slash = strchr(path, '/'); slash && slash[1]; slash = strchr(slash + 1, '/')) {
         *slash = 0;
         int fd = open(*path ? path : "/", PT_LOOKUP | O_NOFOLLOW);
         *slash = '/';

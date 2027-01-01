@@ -1,6 +1,7 @@
 // Read the index directly, without walking the checkout or launching Git.
 // Validate all records and extension lengths before emitting a single name.
 use std.tree.{EntryKind,decode_kind,kind_code,mode_kind,is_kind}
+use apps.common.paths.{absolute,portable}
 
 pub type Index = {data:Bytes,rows:Words}
 type Repository = {index:Bytes,prefix:Bytes}
@@ -52,7 +53,8 @@ fn git_dir(marker root:Bytes,meta:Words)->Result[Bytes,Bytes] = {
   if !starts_with(data,0,"gitdir: ") || n<=8 { return Err("invalid .git file") }
   let path=data[8..n]
   if find_control(path,0,0,0)<path.len { return Err("invalid Git directory") }
-  Ok(if starts_with(path,0,"/") then path else child(root,path))
+  let target=portable(path)
+  Ok(if absolute(target) then target else child(root,target))
 }
 
 fn repository(path:Bytes)->Result[Repository,Bytes] = {
@@ -76,6 +78,7 @@ fn repository(path:Bytes)->Result[Repository,Bytes] = {
     if code!=2 { return Err(error_text(code)) } // ENOENT
     if n==1 { break }
     let sep=rfind_byte(dir,n,47)
+    if sep==dir.len { break } // A drive on Windows.
     n=if sep==0 then 1 else sep
   }
   Err("not a Git repository")

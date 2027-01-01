@@ -1,0 +1,326 @@
+// Check process, file and pattern services from a real program. It runs itself
+// as the child. tools/test_windows.ps1 runs it on Windows, and the same rules
+// hold elsewhere, so bootstrap/test_windows_runtime.py runs it there too.
+use std.process.{Status,Report,Event,Pool,capture,capture_for,capture_in,batch,enqueue,enqueue_in,
+                 run_batch,open_pool,submit,wait_event,poll_event,cancel_job,close_pool}
+use std.fs.{create_new,write_chunk,finish_new,cancel_new,copy_new}
+use std.dirs.{make_dir}
+
+fn me()->Bytes = real_path("/proc/self/exe")
+
+fn want(ok:Bool,what:Bytes)->usize = {
+  if ok { return 0 }
+  print_bytes("FAILED ")
+  print_line(what)
+  1
+}
+
+fn describe(status:Status)->Bytes = match status {
+  Exited(n) => join_bytes("exit ",number_text(n)),
+  Signalled(n) => join_bytes("signal ",number_text(n)),
+  LaunchError(n) => join_bytes("launch ",error_text(n)),
+  CaptureError(n) => join_bytes("capture ",error_text(n)),
+  TimedOut => "timeout",
+  OutputLimit => "limit"
+}
+
+fn expect(r:Report,status out err:Bytes,what:Bytes)->usize = {
+  if describe(r.status)==status && r.stdout==out && r.stderr==err { return 0 }
+  print_bytes("FAILED ")
+  print_bytes(what)
+  print_bytes(": ")
+  print_bytes(describe(r.status))
+  print_bytes(", ")
+  print_num(r.stdout.len)
+  print_bytes(" and ")
+  print_num(r.stderr.len)
+  print_line(" bytes")
+  print_line(r.stdout[0..if r.stdout.len<400 then r.stdout.len else 400])
+  print_line(r.stderr[0..if r.stderr.len<400 then r.stderr.len else 400])
+  1
+}
+
+fn words_of(a b c:Bytes)->Vec[Bytes] = {
+  let mut args=Vec[Bytes]()
+  args.push(me())
+  args.push(a)
+  if b!="" { args.push(b) }
+  if c!="" { args.push(c) }
+  move(args)
+}
+
+fn run(a b c input:Bytes)->Report = run_for(a,b,c,input,0)
+
+fn run_for(a b c input:Bytes,ms:usize)->Report = {
+  let args=words_of(a,b,c)
+  capture_for(args,input,ms)
+}
+
+fn run_in(dir a b c input:Bytes,ms:usize)->Report = {
+  let args=words_of(a,b,c)
+  capture_in(dir,args,input,ms)
+}
+
+fn code_of(r:Result[Unit,usize])->usize = match r { Ok()=>0, Err(code)=>code }
+
+fn start(pool:Pool,id:usize,a b c input:Bytes,ms:usize)->usize = {
+  let args=words_of(a,b,c)
+  code_of(submit(pool,id,args,input,ms))
+}
+
+fn fill(n:usize,byte:u8)->Bytes = {
+  let dst=buffer()
+  for i in 0..n { buf_push(dst,byte) }
+  buf_take_bytes(dst)
+}
+
+fn spin(ms:usize)->Unit = {
+  let start=monotonic_ms()
+  let mut fuel=usize_max()
+  while monotonic_ms()-start<ms decreases fuel { fuel=fuel-1 }
+}
+
+// The child half. Each mode is one behaviour that a parent can observe.
+fn child(mode:Bytes)->usize = {
+  if mode=="argv" {
+    for i in 1..argc() {
+      print_bytes(arg(i))
+      write_byte(0)
+    }
+    return 0
+  }
+  if mode=="exit" { return parse_num(arg(1)) }
+  if mode=="flood" {
+    let out=fill(4096,111)
+    let err=fill(4096,101)
+    for i in 0..parse_num(arg(1)) {
+      print_bytes(out)
+      err_bytes(err)
+    }
+    return 0
+  }
+  if mode=="echo" {
+    let mut fuel=usize_max()
+    while true decreases fuel {
+      let data=stdin_chunk(65536)
+      if data.len==0 { return 0 }
+      print_bytes(data)
+      fuel=fuel-1
+    }
+  }
+  if mode=="where" {
+    print_line(working_dir())
+    print_line(env_value("PWD"))
+    return 0
+  }
+  if mode=="late" {
+    spin(parse_num(arg(1)))
+    print_bytes(arg(2))
+    return 0
+  }
+  if mode=="hang" {
+    print_line("started")
+    flush_stdout()
+    spin(600000)
+    return 0
+  }
+  // Run a given command, which may leave a process behind.
+  if mode=="capture" {
+    let mut args=Vec[Bytes]()
+    for i in 1..argc() { args.push(arg(i)) }
+    let r=capture(args,"")
+    print_line(describe(r.status))
+    return 0
+  }
+  // Start a child of its own, which then hangs with the same name.
+  if mode=="tree" {
+    print_line("parent")
+    flush_stdout()
+    let r=run("hang","","","")
+    return 0
+  }
+  // Exit with a job still running and the pool still open.
+  if mode=="abandon" {
+    match open_pool(2) {
+      Err(code) => { return 2 },
+      Ok(pool) => {
+        if start(pool,1,"tree","","","",0)!=0 { return 2 }
+        spin(1500)
+        print_line("abandoned")
+        flush_stdout()
+        if argc()>1 { spin(600000) }
+      }
+    }
+    return 0
+  }
+  99
+}
+
+fn commands(dir:Bytes)->usize = {
+  let mut bad=0
+  let mut args=words_of("argv","","")
+  let sent=buffer()
+  let mut odd=Vec[Bytes]()
+  odd.push("")
+  odd.push(" ")
+  odd.push("a b")
+  odd.push("\"")
+  odd.push("\\")
+  odd.push("\\\\\"")
+  odd.push("a\\")
+  odd.push("a b\\")
+  odd.push("a b\\\\")
+  odd.push("c\\\"d e")
+  odd.push("\t")
+  odd.push("--x=\"y z\"\\")
+  odd.push("Δ 証明 😀")
+  odd.push("%PATH%")
+  odd.push("^&|<>()!")
+  odd.push("*")
+  odd.push("?.c")
+  odd.push("'")
+  odd.push("\n")
+  odd.push("@file")
+  odd.push("/?")
+  for i in 0..odd.len {
+    args.push(odd[i])
+    buf_append(sent,odd[i])
+    buf_push(sent,0)
+  }
+  bad=bad+expect(capture(args,""),"exit 0",buf_take_bytes(sent),"","arguments")
+  bad=bad+expect(run("exit","0","",""),"exit 0","","","exit 0")
+  bad=bad+expect(run("exit","255","",""),"exit 255","","","exit 255")
+  bad=bad+expect(run("echo","","",""),"exit 0","","","empty input")
+  let input=fill(1000000,13)
+  bad=bad+expect(run("echo","","",input),"exit 0",input,"","binary input")
+  let large=run("flood","256","","")
+  bad=bad+want(describe(large.status)=="exit 0" && large.stdout==fill(1048576,111) && large.stderr==fill(1048576,101),"1 MiB on both streams")
+  bad=bad+want(describe(run("flood","257","","").status)=="limit","output limit")
+  // The whole tree has to stop, or the grandchild would hold the pipes open.
+  let late=run_for("tree","","","",1000)
+  bad=bad+want(describe(late.status)=="timeout" && starts_with(late.stdout,0,"parent") && late.elapsed>=1000 && late.elapsed<20000,"timeout of a tree")
+
+  let here=real_path(dir)
+  let place=join_bytes(here,"/é dir")
+  bad=bad+want(match make_dir(place) { Ok()=>true, Err(e)=>false },"make directory")
+  let both=join_bytes(place,join_bytes("\n",join_bytes(place,"\n")))
+  bad=bad+expect(run_in(place,"where","","","",0),"exit 0",both,"","child directory")
+  let mut none=Vec[Bytes]()
+  none.push(join_bytes(here,"/none"))
+  bad=bad+expect(capture(none,""),join_bytes("launch ",error_text(2)),"","","missing program")
+  let mut folder=Vec[Bytes]()
+  folder.push(place)
+  bad=bad+expect(capture(folder,""),join_bytes("launch ",error_text(13)),"","","directory as a program")
+  let mut relative=Vec[Bytes]()
+  relative.push("program")
+  bad=bad+want(starts_with(describe(capture_in(place,relative,"",0).status),0,"launch "),"relative program in another directory")
+
+  let mut jobs=batch()
+  for i in 0..40 {
+    let text=number_text(i)
+    if i%2==0 then {
+      let slow=words_of("late",number_text((40-i)*5),text)
+      enqueue(mut jobs,slow,"")
+    } else {
+      let fast=words_of("late","0",text)
+      enqueue_in(mut jobs,place,fast,"")
+    }
+  }
+  let replies=run_batch(jobs,60000)
+  bad=bad+want(replies.len==40,"batch size")
+  for i in 0..replies.len { bad=bad+expect(replies[i],"exit 0",number_text(i),"","batch order") }
+  bad
+}
+
+fn finished(pool:Pool,status out:Bytes,id:usize,what:Bytes)->usize = match wait_event(pool,0) {
+  Err(code) => want(false,what),
+  Ok(event) => match event {
+    Completed(job) => if job.id==id then expect(job.report,status,out,"",what) else want(false,what),
+    Idle => want(false,join_bytes(what," was idle")),
+    InputData(data) => want(false,what),
+    EndOfInput => want(false,what)
+  }
+}
+
+fn pools()->usize = {
+  let mut bad=0
+  match open_pool(2) {
+    Err(code) => { return want(false,"open pool") },
+    Ok(pool) => {
+      bad=bad+want(match open_pool(2) { Ok(p)=>false, Err(code)=>true },"second pool")
+      bad=bad+want(describe(run("exit","0","","").status)!="exit 0","capture beside a pool")
+      bad=bad+want(start(pool,7,"late","700","slow","",0)==0,"submit 7")
+      bad=bad+want(start(pool,7,"exit","0","","",0)==17,"duplicate job")
+      bad=bad+want(start(pool,8,"late","0","fast","",0)==0,"submit 8")
+      bad=bad+want(start(pool,9,"exit","0","","",0)==11,"full pool")
+      bad=bad+finished(pool,"exit 0","fast",8,"fast job first")
+      bad=bad+finished(pool,"exit 0","slow",7,"slow job second")
+      bad=bad+want(start(pool,1,"tree","","","",0)==0,"submit tree")
+      spin(1000)
+      bad=bad+want(match poll_event(pool) { Ok(e)=>match e { Idle=>true, Completed(j)=>false, InputData(d)=>false, EndOfInput=>false }, Err(c)=>false },"idle poll")
+      bad=bad+want(code_of(cancel_job(pool,2))==2,"cancel a missing job")
+      bad=bad+want(code_of(cancel_job(pool,1))==0,"cancel")
+      bad=bad+finished(pool,"signal 9","parent\n",1,"cancelled tree")
+      bad=bad+want(start(pool,3,"tree","","","",500)==0,"submit for timeout")
+      bad=bad+finished(pool,"timeout","parent\n",3,"timeout in a pool")
+      // Input arrives while a job still runs, and its end is reported once.
+      bad=bad+want(start(pool,4,"late","1500","done","",0)==0,"submit beside input")
+      bad=bad+want(match wait_event(pool,64) { Ok(e)=>match e { InputData(d)=>d=="hello", Idle=>false, Completed(j)=>false, EndOfInput=>false }, Err(c)=>false },"input beside a job")
+      bad=bad+want(match wait_event(pool,64) { Ok(e)=>match e { EndOfInput=>true, Idle=>false, Completed(j)=>false, InputData(d)=>false }, Err(c)=>false },"end of input")
+      bad=bad+finished(pool,"exit 0","done",4,"job after input")
+      bad=bad+want(start(pool,5,"tree","","","",0)==0,"submit before close")
+      bad=bad+want(code_of(close_pool(pool))==0,"close")
+      bad=bad+want(code_of(close_pool(pool))!=0,"close twice")
+    }
+  }
+  bad
+}
+
+fn saved(path:Bytes)->Bytes = mapping_bytes(try_mapping(path))
+
+fn files(dir:Bytes)->usize = {
+  let mut bad=0
+  let name=join_bytes(dir,"/файл.bin")
+  let data=join_bytes(fill(1,0),join_bytes(fill(1,26),"\r\n end"))
+  match create_new(name) {
+    Err(e) => { bad=bad+want(false,join_bytes("create: ",error_text(e.code))) },
+    Ok(file) => {
+      bad=bad+want(match write_chunk(file,data) { Ok()=>true, Err(e)=>false },"write")
+      bad=bad+want(stat_path(name,words(3))==2,"staged name is not visible")
+      bad=bad+want(match finish_new(file) { Ok()=>true, Err(e)=>false },"publish")
+    }
+  }
+  bad=bad+want(saved(name)==data,"published bytes")
+  match create_new(name) {
+    Err(e) => (),
+    Ok(file) => {
+      let wrote=write_chunk(file,"other")
+      bad=bad+want(match finish_new(file) { Ok()=>false, Err(e)=>true },"publication replaced a file")
+    }
+  }
+  bad=bad+want(saved(name)==data,"bytes after a refused publication")
+  let other=join_bytes(dir,"/cancelled")
+  match create_new(other) {
+    Err(e) => { bad=bad+want(false,"create second") },
+    Ok(file) => {
+      let wrote=write_chunk(file,"other")
+      bad=bad+want(match cancel_new(file) { Ok()=>true, Err(e)=>false },"cancel")
+    }
+  }
+  bad=bad+want(stat_path(other,words(3))==2,"cancelled file")
+  let copy=join_bytes(dir,"/copy")
+  let copied=match copy_new(name,copy) { Ok()=>true, Err(e)=>false }
+  bad=bad+want(copied && saved(copy)==data,"copy")
+  bad=bad+want(match copy_new(name,copy) { Ok()=>false, Err(e)=>true },"copy over a file")
+  bad=bad+want(match make_dir(copy) { Ok()=>false, Err(e)=>e.code==17 },"directory over a file")
+  bad=bad+want(match make_dir(join_bytes(dir,"/no/sub")) { Ok()=>false, Err(e)=>e.code==2 },"directory without a parent")
+  bad
+}
+
+fn main()->usize = {
+  let mode=if argc()>0 then arg(0) else ""
+  let bad=if mode=="commands" then commands(arg(1)) else if mode=="pool" then pools() else if mode=="files" then files(arg(1)) else 0
+  if mode!="commands" && mode!="pool" && mode!="files" { return child(mode) }
+  if bad==0 { print_line("ok") }
+  if bad==0 then 0 else 1
+}

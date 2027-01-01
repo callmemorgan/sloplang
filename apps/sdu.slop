@@ -1,5 +1,6 @@
 use std.tree.{TreeOption,tree_options,enable,snapshot,snapshot_once,inspect_root,trim_slashes,
               EntryKind,is_kind}
+use apps.common.paths.{portable}
 use apps.usage.listing.{path_of,live_kind}
 use apps.usage.names.{label}
 use apps.usage.options.{Options,arguments,settings,enabled,import_path}
@@ -101,7 +102,7 @@ fn run(c:Options)->Result[usize,Bytes] = {
   if enabled(c,"x") { enable(mut defaults,OneFileSystem) }
   for k in 0..live {
     let index=word_get(c.paths,k)
-    let raw=if index==argc() then "." else arg(index)
+    let raw=if index==argc() then "." else portable(arg(index))
     let path=trim_slashes(raw)
     let directory=path.len<raw.len
     let start=monotonic_ms()

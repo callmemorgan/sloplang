@@ -6,7 +6,9 @@
 // compilation. Ordinary regex programs do not need PCRE2 installed.
 #if !defined(__wasi__) && !defined(SLOP_WASM_TARGET) && !defined(SLOP_NO_PCRE2)
 #define SLOP_PCRE_NATIVE
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <pthread.h>
 
 typedef struct pcre2_real_code_8 SlopPcreCode;
@@ -81,12 +83,16 @@ static inline bool slop_pcre_open(void) {
     static bool probed;
     if (probed) return slop_pcre.lib != NULL;
     probed = true;
+#ifdef _WIN32
+    slop_pcre.lib = slop_win_library((const char *const[]){"pcre2-8.dll", "libpcre2-8.dll", "libpcre2-8-0.dll", NULL});
+#else
 #if defined(__APPLE__)
     const char *name = "libpcre2-8.0.dylib";
 #else
     const char *name = "libpcre2-8.so.0";
 #endif
     slop_pcre.lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
 #if defined(__APPLE__) && defined(__aarch64__)
     if (!slop_pcre.lib)
         slop_pcre.lib = dlopen("/opt/homebrew/opt/pcre2/lib/libpcre2-8.0.dylib", RTLD_NOW | RTLD_LOCAL);

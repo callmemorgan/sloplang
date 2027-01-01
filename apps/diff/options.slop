@@ -1,4 +1,5 @@
 use apps.common.decimal.{number}
+use apps.common.paths.{portable}
 
 pub type Format = Unified | Brief | Summary | JsonDiff
 pub type Options = {left:Bytes,right:Bytes,from_name:Bytes,to_name:Bytes,labels:usize,mode:Format,
@@ -81,8 +82,8 @@ pub fn parse()->Result[Options,Bytes] = {
     }
   }
   if word_len(paths)!=2 { return Err("expected two files") }
-  let a=arg(word_get(paths,0))
-  let b=arg(word_get(paths,1))
+  let a=portable(arg(word_get(paths,0)))
+  let b=portable(arg(word_get(paths,1)))
   if a=="-" && b=="-" { return Err("only one input may be stdin") }
   if !slop && (root!="" || library!="") { return Err("import roots need --slop or --checked") }
   if slop && (mode==Brief || mode==Summary || patch || same || text) {

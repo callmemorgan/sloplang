@@ -1,5 +1,6 @@
 // Recursive byte search. File walking and pattern primitives are shared
 // with other Slop programs. Search policy and output are selected here.
+use apps.common.paths.{portable}
 use apps.grep.options.{Args,Walk,Rules,Ignored,new_args,on,parse_args,walk_plan,allowed,name_rules,name_allowed,ignore_rules,file_error}
 use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
@@ -334,7 +335,7 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
   let mut failed = false
   let mut shown = false
   for i in 0..(if implicit then 1 else count) {
-    let path = if implicit then (if piped then "-" else ".") else arg(word_get(args.paths,first+i))
+    let path = if implicit then (if piped then "-" else ".") else portable(arg(word_get(args.paths,first+i)))
     let name = if path=="-" then "<stdin>" else path
     let job = plan(q,args,count>1)
     shown = shown || stdout_bytes()>0

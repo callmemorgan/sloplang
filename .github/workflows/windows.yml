@@ -18,7 +18,31 @@ defaults:
     shell: pwsh
 
 jobs:
+  # The Windows job checks a library that another system built with its proof.
+  library:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build a library that carries its proof
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r lab/wasm-requirements.txt
+          make -s ready CFLAGS=-O1
+          ./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --export lower_bound --export first_line --no-z3 --certified --zig .venv/lib/python3*/site-packages/ziglang/zig -o build/bytes.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-byte-search
+          path: build/bytes.wasm
+          if-no-files-found: error
+
   windows-2025:
+    needs: library
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -30,13 +54,18 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python -m venv .venv
           ./.venv/Scripts/python.exe -m pip install --only-binary=:all: -r lab/wasm-requirements.txt
-      - name: Bootstrap and test the native tools, examples and saved proofs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-byte-search
+          path: build
+      - name: Bootstrap and test the native tools, apps, examples and saved proofs
         run: ./tools/test_windows.ps1 | Tee-Object -FilePath tests.log
       - name: Fail if a test was skipped
         run: |
           $log = Get-Content -LiteralPath tests.log -Raw
           if (!$log -or $log -match '(?m)^Skipped|skipped=' -or
               $log -notmatch 'All 40 examples built' -or $log -notmatch 'Win64 verified 52 proofs' -or
-              $log -notmatch 'file identity checks passed') {
+              $log -notmatch 'Junctions were reported and not followed' -or $log -notmatch 'All 8 apps' -or
+              $log -notmatch 'The certified library passed' -or $log -notmatch 'file identity checks passed') {
             throw 'Incomplete Windows test run'
           }

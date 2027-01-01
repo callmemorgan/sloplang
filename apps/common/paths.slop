@@ -1,0 +1,20 @@
+// The few rules for names of files that differ on Windows. There, every
+// working directory starts with a drive, as in C:/src.
+
+pub fn on_windows()->Bool = {
+  let here=working_dir()
+  here.len>1 && here[1]==58
+}
+
+// Windows takes both separators. Output and later rules only use "/".
+// Elsewhere, a backslash is an ordinary byte of a name.
+pub fn portable(path:Bytes)->Bytes = {
+  if !contains(path,92) || !on_windows() { return path }
+  let dst=buffer()
+  for i in 0..path.len { buf_push(dst,if path[i]==92 then narrow(47) else path[i]) }
+  buf_take_bytes(dst)
+}
+
+// This expects a portable name.
+pub fn absolute(path:Bytes)->Bool =
+  starts_with(path,0,"/") || (path.len>1 && path[1]==58 && on_windows())

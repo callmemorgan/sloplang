@@ -1,6 +1,7 @@
 // Ask Focus for one snapshot of each entry source. The bytes on stdin
 // also drive the textual diff. No source under comparison is executed.
 use std.process.{Status,capture_for}
+use apps.common.paths.{portable}
 use apps.diff.options.{Options}
 use apps.common.decimal.{number}
 use apps.json.data.{Json,json,next_json,field,name_of,value,kind,inner,children_end}
@@ -11,7 +12,7 @@ pub type Symbols = {source:Bytes,doc:Json,slots:WordMap,effects:WordMap}
 pub type Symbol = {kind:Bytes,start:usize,header:usize,end:usize,visible:Bool,callers:Bytes,effects:Bytes}
 
 fn engine()->Result[Bytes,Bytes] = {
-  let path=env_value("SLOPC")
+  let path=portable(env_value("SLOPC"))
   if path!="" {
     if !contains(path,47) { return Err("set SLOPC to a compiler path or use ./slop diff") }
     return Ok(path)

@@ -63,6 +63,7 @@ class LibraryBoundaries(unittest.TestCase):
         for name, (params, result) in NATIVE_ONLY.items():
             owner = ("history" if name == "history_stamp" else "workers" if name.startswith("crew_")
                      else "inspect" if name.startswith("inspect_") else
+                     "dirs" if name.startswith("directory_") else
                      "fs" if name.startswith("file_") else "process")
             if result == "0Vusize":
                 result = "Vec[usize]"

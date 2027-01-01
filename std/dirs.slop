@@ -1,0 +1,8 @@
+use std.io.{FileError}
+
+// Create one directory that only this user can use. Its parent must exist.
+// Any existing name is an error, so the new directory starts out empty.
+pub fn make_dir(path:Bytes)->Result[Unit,FileError] !{io,fs,alloc} = {
+  let code=directory_create(path)
+  if code==0 then Ok() else Err(FileError(path,code))
+}

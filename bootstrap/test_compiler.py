@@ -596,6 +596,7 @@ int main(int argc, char **argv) {
                                              "history" if name == "history_stamp" else
                                              "workers" if name.startswith("crew_") else
                                              "inspect" if name.startswith("inspect_") else
+                                             "dirs" if name.startswith("directory_") else
                                              "fs" if name.startswith("file_") else "process")
                         else:
                             self.assertEqual(call != "provide", source == self.source and name in (BUILTINS | CORE))

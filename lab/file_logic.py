@@ -13,13 +13,14 @@ from .induction import preorder
 NAME = "files"
 OPERATIONS = (*effect_logic.OPERATIONS["fs"], *effect_logic.OPERATIONS["inspect"])
 PREDICATES = {"published", "unpublished", "read_bytes"}
-HELPERS = "83347686d3dc44f2271e6aa15689a8fd306000cdedb53f6d1f987ae11e26ec5f"
+HELPERS = "a1e991d14a1c2d250582f79e6af01ec4cf6054b585de8245491f1127e8e34f76"
 
 
 def source_digest():
     root = Path(__file__).resolve().parents[1] / "bootstrap"
     digest = sha256()
-    for name in ("file_sink", "staging", "file_info", "descriptors", "stream", "inspect", "collections"):
+    for name in ("file_sink", "staging", "file_info", "descriptors", "stream", "inspect", "collections",
+                 "win32_staging"):
         digest.update((root / (name+".h")).read_bytes().replace(b"\r\n", b"\n"))
     return digest.hexdigest()
 

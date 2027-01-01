@@ -21,9 +21,10 @@ function Assert-Bytes([string] $Label, [byte[]] $Actual, [byte[]] $Expected) {
     }
 }
 
-function Start-SlopProgram([string] $Program, [string[]] $Arguments) {
+function Start-SlopProgram([string] $Program, [string[]] $Arguments, [string] $Directory = $Root, [hashtable] $Environment = @{}) {
     $info = [Diagnostics.ProcessStartInfo]::new($Program)
-    $info.WorkingDirectory = $Root
+    $info.WorkingDirectory = $Directory
+    foreach ($name in $Environment.Keys) { $info.Environment[$name] = $Environment[$name] }
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $info.RedirectStandardOutput = $info.RedirectStandardError = $true
     $info.StandardInputEncoding = $info.StandardErrorEncoding = $Utf8
@@ -34,8 +35,9 @@ function Start-SlopProgram([string] $Program, [string[]] $Arguments) {
 # Keep compiler output, embedded NULs and file contents out of text pipelines.
 function Invoke-SlopProgram {
     param([string] $Program, [string[]] $Arguments = @(), [byte[]] $Data = @(),
-          [int] $Status = 0, [string] $Stderr = '', [switch] $Prefix)
-    $child = Start-SlopProgram $Program $Arguments
+          [int] $Status = 0, [string] $Stderr = '', [switch] $Prefix,
+          [string] $Directory = $Root, [hashtable] $Environment = @{})
+    $child = Start-SlopProgram $Program $Arguments $Directory $Environment
     $output = [IO.MemoryStream]::new()
     try {
         $read = $child.StandardOutput.BaseStream.CopyToAsync($output)
@@ -65,7 +67,7 @@ function Build-WindowsC {
     # -I would hide MinGW's <process.h> behind bootstrap/process.h.
     & $Zig cc -target $Target -std=c11 -iquote "$Root/bootstrap" -pthread -D_FILE_OFFSET_BITS=64 `
         -fno-optimize-sibling-calls -Wframe-larger-than=262144 -DSLOP_CHECK_FRAMES -g0 -O1 `
-        @Flags $Source -lbcrypt -lshell32 -lntdll -o $Destination
+        @Flags $Source -lbcrypt -lshell32 -lntdll -ladvapi32 -o $Destination
     if ($LASTEXITCODE) { throw "Zig failed to build $Destination" }
 }
 
@@ -118,4 +120,8 @@ Write-Output 'The seed reproduced both files, and stages 2 and 3 emitted identic
 Build-SlopProgram 'tools/native_kernel/main.slop' "$Build/slop-verify.exe" -Flags '-DSLOP_RECURSION_LIMIT=16384'
 foreach ($name in 'outline', 'fmt', 'test') {
     Build-SlopProgram "tools/$name.slop" "$Build/slop-$name.exe"
+}
+# Linux checks the contracts in the apps. That takes Z3.
+foreach ($name in 'sgrep', 'sfd', 'sdu', 'sjq', 'sawk', 'scsv', 'sdiff', 'sparallel') {
+    Build-SlopProgram "apps/$name.slop" "$Build/$name.exe" -NoVerify
 }

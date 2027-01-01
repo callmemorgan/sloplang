@@ -30,8 +30,8 @@
 #ifndef _WIN32
 #include "descriptors.h"
 #include "unpack.h"
-#endif
 #include "path_tree.h"
+#endif
 #include "chunks.h"
 #endif
 
@@ -263,6 +263,8 @@ static inline Bytes slop_keep_input(uint8_t *data, size_t len, bool mapped) {
 
 #ifdef _WIN32
 #include "win32_io.h"
+#include "unpack.h"
+#include "path_tree.h"
 #else
 static inline int slop_open_read(Bytes name, int flags) {
     require(!memchr(name.data, 0, name.len), "NUL in path");
@@ -432,6 +434,8 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #ifndef SLOP_WASM_TARGET
 #include "durable.h"
 #ifdef _WIN32
+#include "win32_staging.h"
+#include "win32_process.h"
 #ifdef SLOP_SAVED_STATE
 #error "Slop saved states require 64-bit Linux"
 #endif
@@ -446,5 +450,6 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #include "saved_state.h"
 #endif
 #endif
+#include "directory.h"
 #endif
 #endif

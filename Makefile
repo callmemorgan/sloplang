@@ -493,7 +493,8 @@ tests-runtime:
 	    bootstrap.test_scan_if bootstrap.test_scan_limited bootstrap.test_probe_files \
 	    bootstrap.test_unpack_workers bootstrap.test_search_runtime bootstrap.test_marks bootstrap.test_regex bootstrap.test_map \
 	    bootstrap.test_numbered_keys bootstrap.test_word_heap bootstrap.test_sharing bootstrap.test_history bootstrap.test_real \
-	    bootstrap.test_real_format bootstrap.test_integers bootstrap.test_integer_modes bootstrap.test_bitwise
+	    bootstrap.test_real_format bootstrap.test_integers bootstrap.test_integer_modes bootstrap.test_bitwise \
+	    bootstrap.test_win32_regex bootstrap.test_windows_runtime
 
 tests-tools: build/slop-fmt
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

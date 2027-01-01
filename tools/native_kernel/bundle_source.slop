@@ -1,5 +1,6 @@
 // Replay each source proof before checking its linked instructions. Each library gets a fresh tree,
 // and a caller may use only the exports of already checked dependencies.
+use std.dirs.{make_dir}
 use std.fs.{cancel_new,create_new,finish_new,write_chunk}
 use std.process.{Status,capture}
 use tools.native_kernel.ast.{j_usize}
@@ -20,13 +21,9 @@ use tools.native_kernel.word_types.{annotate}
 fn path(dir name:Bytes)->Bytes = join_bytes(join_bytes(dir,"/"),name)
 
 fn mkdir(dir:Bytes)->Result[Unit,Bytes] = {
-  let mut args=Vec[Bytes]()
-  let bin=real_path("/bin/mkdir")
-  args.push(if bin!="" then bin else "/usr/bin/mkdir")
-  args.push(dir)
-  let reply=capture(args,"")
-  if reply.status!=Exited(0) { return Err("cannot create fresh bundle directory") }
-  Ok()
+  match make_dir(dir) {
+    Ok()=>Ok(), Err(e)=>Err("cannot create fresh bundle directory")
+  }
 }
 
 fn write(dir name data:Bytes,created:WordMap)->Result[Unit,Bytes] = {

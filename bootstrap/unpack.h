@@ -10,7 +10,9 @@
 #error "SLOP_UNPACK_LIMIT must be nonnegative and smaller than PTRDIFF_MAX"
 #endif
 
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <limits.h>
 #include <pthread.h>
 
@@ -36,12 +38,17 @@ static void slop_register_codecs(void) {
 static inline void *slop_codec(bool gzip) {
     static pthread_once_t cleanup = PTHREAD_ONCE_INIT;
     require(!pthread_once(&cleanup, slop_register_codecs), "cannot register decoder cleanup");
+#ifdef _WIN32
+    void *lib = slop_win_library(gzip ? (const char *const[]){"zlib1.dll", "z.dll", NULL} :
+                                 (const char *const[]){"libzstd.dll", "zstd.dll", NULL});
+#else
 #if defined(__APPLE__)
     const char *name = gzip ? "libz.1.dylib" : "libzstd.1.dylib";
 #else
     const char *name = gzip ? "libz.so.1" : "libzstd.so.1";
 #endif
     void *lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
 #if defined(__APPLE__) && defined(__aarch64__)
     // The default dyld search omits Homebrew's Apple Silicon prefix.
     if (!lib && !gzip) lib = dlopen("/opt/homebrew/opt/zstd/lib/libzstd.1.dylib", RTLD_NOW | RTLD_LOCAL);

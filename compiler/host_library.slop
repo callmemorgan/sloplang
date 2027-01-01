@@ -57,6 +57,7 @@ fn library_services(mut self:Compiler)->Unit = {
  library_native("fs",io+fs+state+serial,"usize","FileSink,Bool","file_stage_finish")
  library_native("fs",io+fs+alloc+serial,"usize","Bytes,Bytes","file_replace_sync")
  library_native("fs",fs+alloc+state+serial,"Bytes","Words","file_walk_status")
+ library_native("dirs",io+fs+alloc+serial,"usize","Bytes","directory_create")
  library_native("process",command,"usize","Strings,usize,Bytes,Buffer,Buffer","proc_capture")
  library_native("process",command+clock,"usize","Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_for")
  library_native("process",command+clock,"usize","Bytes,Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_in")

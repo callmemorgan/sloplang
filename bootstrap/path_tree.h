@@ -79,23 +79,28 @@ static inline Bytes sl_tree_bytes(PathTree t, size_t i) {
     return p->bytes.data ? p->bytes : (Bytes){(const uint8_t *)"", 0};
 }
 
-#if !defined(_WIN32)
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <fnmatch.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include "win32_dir.h"
+typedef SlopWinStat PtStatus;
+#else
+#include <dirent.h>
+#include <fnmatch.h>
+typedef struct stat PtStatus;
+#endif
 
 // st_mtime names the seconds part of the POSIX modification timestamp.
 // Preserve the fractional part even on targets with a narrower usize.
-static inline size_t slop_file_mtime(const struct stat *s) {
+static inline size_t slop_file_mtime(const PtStatus *s) {
     uintmax_t seconds = s->st_mtime > 0 ? (uintmax_t)s->st_mtime : 0;
     return seconds > SIZE_MAX ? SIZE_MAX : (size_t)seconds;
 }
 
-static inline size_t slop_file_mtime_ns(const struct stat *s) {
+static inline size_t slop_file_mtime_ns(const PtStatus *s) {
     if (s->st_mtime < 0) return 0;
 #ifdef __APPLE__
     return (size_t)s->st_mtimespec.tv_nsec;
@@ -110,7 +115,6 @@ static inline size_t slop_file_mtime_ns(const struct stat *s) {
 #if defined(__has_include)
 #if __has_include(<linux/openat2.h>)
 #include <linux/openat2.h>
-#endif
 #endif
 #endif
 #endif
@@ -289,6 +293,14 @@ static inline PtItem **pt_reserve(PtItem **items, size_t *capacity, size_t n) {
     return items;
 }
 
+// Every path in a tree uses slashes, whatever the spelling of its root.
+static inline bool pt_absolute(const char *path) {
+#ifdef _WIN32
+    if (path[0] && path[1] == ':') return true;
+#endif
+    return *path == '/';
+}
+
 static inline PtItem *pt_new(PtWorker *w, PtItem *parent, const char *name, size_t n) {
     size_t offset = parent ? parent->len + (size_t)(parent->path[parent->len - 1] != '/') : 0;
     size_t len = add(offset, n);
@@ -326,7 +338,7 @@ static inline size_t pt_size(intmax_t n) {
     return n < 0 || (uintmax_t)n > SIZE_MAX ? SIZE_MAX : (size_t)n;
 }
 
-static inline void pt_metadata(PtItem *p, const struct stat *s) {
+static inline void pt_metadata(PtItem *p, const PtStatus *s) {
     *p->stat = (PtStat){s->st_dev, s->st_ino, pt_size(s->st_size), pt_size(s->st_blocks),
                         (size_t)s->st_nlink, (size_t)s->st_mode,
                         slop_file_mtime(s), slop_file_mtime_ns(s)};
@@ -334,7 +346,7 @@ static inline void pt_metadata(PtItem *p, const struct stat *s) {
 }
 
 static inline void pt_stat(PtWorker *w, PtItem *p, int at, const char *name, bool follow) {
-    struct stat s;
+    PtStatus s;
     if (fstatat(at, name, &s, follow ? 0 : AT_SYMLINK_NOFOLLOW) != 0) {
         int error = errno;
         if (error != ENOENT || !follow || !(w->pool->flags & PT_KEEP_DANGLING) ||
@@ -399,7 +411,7 @@ static Bytes pt_read(PtWorker *w, int at, const char *name, bool follow,
         *error = errno;
         return empty;
     }
-    struct stat s;
+    PtStatus s;
     size_t limit = limited && limited->depth ? w->pool->max_size : SIZE_MAX;
     if (fstat(fd, &s) < 0) *error = errno;
     else if (!S_ISREG(s.st_mode)) *error = EINVAL;
@@ -923,6 +935,10 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
     size_t used = 1;
     while (path.len > 1 && path.data[path.len - 1] == '/') --path.len;
     PtItem *root = pt_new(team, NULL, (const char *)path.data, path.len);
+#ifdef _WIN32
+    for (char *s = root->path; *s; ++s) if (*s == '\\') *s = '/';
+    while (root->len > 1 && root->path[root->len - 1] == '/') root->path[--root->len] = 0;
+#endif
     pool.root = root;
     char *slash = strrchr(root->path, '/');
     if (slash && slash[1]) root->offset = (uint32_t)(slash + 1 - root->path);
@@ -1176,4 +1192,13 @@ static inline size_t sl_tree_inode(PathTree t, size_t i) {
     PtStat *s = pt_get(t, i)->stat;
     return s ? pt_identity(s->inode) : 0;
 }
+#ifdef _WIN32
+#undef sysconf
+#undef open
+#undef fstat
+#undef getcwd
+#undef realpath
+#undef flockfile
+#undef funlockfile
+#endif
 #endif

@@ -549,10 +549,11 @@ static inline void *slop_pattern_failure(Bytes *error, const char *message) {
     return NULL;
 }
 
-#ifdef _WIN32
-#include "win32_search.h"
-#else
 #include <errno.h>
+#ifdef _WIN32
+#include "win32_dl.h"
+#include "win32_regex.h"
+#endif
 #include "pcre.h"
 
 typedef enum { SLOP_ERE, SLOP_PCRE_UTF, SLOP_PCRE_BYTES, SLOP_PATTERN_MODES } SlopPatternMode;
@@ -1064,7 +1065,6 @@ static inline SlopCapture slop_capture(Pattern p, Bytes s, size_t from, size_t g
     require(ok, "regex match failed");
     return answer;
 }
-#endif
 
 static inline size_t sl_regex_capture_start(Pattern p, Bytes s, size_t from, size_t group) {
     return slop_capture(p, s, from, group).start;
@@ -1094,7 +1094,6 @@ static inline size_t sl_regex_end(Pattern p, Bytes s, size_t from) {
     return end == SIZE_MAX ? s.len : end;
 }
 
-#ifndef _WIN32
 static inline bool slop_fnmatch(Bytes pattern, Bytes text, bool fold) {
     size_t n = add(add(pattern.len, text.len), 2);
     char local[512];
@@ -1118,7 +1117,6 @@ static inline bool slop_fnmatch(Bytes pattern, Bytes text, bool fold) {
     require(rc == 0 || rc == FNM_NOMATCH, "glob match failed");
     return rc == 0;
 }
-#endif
 
 // POSIX fnmatch without FNM_PATHNAME, so the caller chooses whether to
 // match a basename or a path. Slop programs use the C locale. A pattern
