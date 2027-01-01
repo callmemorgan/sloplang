@@ -143,7 +143,9 @@ class VectorTests(unittest.TestCase):
 
     def test_registers_of_every_size(self):
         compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
-        sizes = [f"rv64,v=true,vlen={bits}" for bits in (128, 256, 512, 1024)]
+        # Bits past the requested length can hold anything. Also set them all, as some processors do.
+        extra = ("", ",rvv_ta_all_1s=true,rvv_ma_all_1s=true")
+        sizes = [f"rv64,v=true,vlen={bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
         without = "rv64,v=false"
         for name, processor, good in (("vectors", "baseline_rv64+v", sizes), ("portable", "baseline_rv64", [without])):
             with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CC=compiler, ZIG_LOCAL_CACHE_DIR=tmp):

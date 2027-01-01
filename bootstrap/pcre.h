@@ -242,7 +242,7 @@ static inline SlopPcreData *slop_pcre_scratch(const SlopPcreCode *code, size_t g
 static inline bool slop_pcre_utf8(Bytes s, size_t lo, size_t hi) {
     size_t end = s.len - hi > 3 ? hi + 3 : s.len;
     Bytes window = {s.data + lo, end - lo};
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(SLOP_RVV)
     if (window.len >= 32 && sl_is_ascii(window)) return true;
 #endif
     return lo + sl_utf8_error(window) >= hi;

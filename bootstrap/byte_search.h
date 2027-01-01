@@ -18,6 +18,11 @@ static inline __m256i slop_load32(const uint8_t *p) {
     memcpy(&bytes, p, sizeof bytes);
     return bytes;
 }
+#elif __riscv_v_min_vlen >= 128 && __riscv_v_elen >= 64 && __riscv_v_intrinsic >= 12000
+#include <riscv_vector.h>
+// Ask for a length on every pass. The processor never grants more than the
+// bytes left, so each loop also handles the tail, whatever the register size.
+#define SLOP_RVV
 #endif
 
 static inline size_t slop_search_end(Bytes s, size_t from) {
@@ -27,8 +32,18 @@ static inline size_t slop_search_end(Bytes s, size_t from) {
 
 static inline size_t sl_find_byte(Bytes s, size_t from, uint8_t c) {
     if (from >= s.len) return slop_search_end(s, from);
+#ifdef SLOP_RVV
+    for (size_t n; from < s.len; from += n) {
+        n = __riscv_vsetvl_e8m4(s.len - from);
+        vuint8m4_t x = __riscv_vle8_v_u8m4(s.data + from, n);
+        long hit = __riscv_vfirst_m_b2(__riscv_vmseq_vx_u8m4_b2(x, c, n), n);
+        if (hit >= 0) return from + (size_t)hit;
+    }
+    return s.len;
+#else
     const uint8_t *found = memchr(s.data + from, c, s.len - from);
     return found ? (size_t)(found - s.data) : s.len;
+#endif
 }
 
 static inline size_t slop_find_long(Bytes s, size_t from, Bytes x, bool fold);
@@ -62,6 +77,23 @@ static inline size_t sl_find_bytes(Bytes s, size_t from, Bytes needle) {
             if (from == limit - 32) return s.len;
             from = limit - from < 64 ? limit - 32 : from + 32;
         }
+    }
+#elif defined(SLOP_RVV)
+    // Check both ends of each candidate position. There are at most
+    // limit - from of them, so the second load ends at most at s.len.
+    if (n <= 16) {
+        for (size_t vl; from < limit; from += vl) {
+            const uint8_t *p = s.data + from;
+            vl = __riscv_vsetvl_e8m4(limit - from);
+            vbool2_t left = __riscv_vmseq_vx_u8m4_b2(__riscv_vle8_v_u8m4(p, vl), needle.data[0], vl);
+            vbool2_t right = __riscv_vmseq_vx_u8m4_b2(__riscv_vle8_v_u8m4(p + n - 1, vl), needle.data[n - 1], vl);
+            vbool2_t hits = __riscv_vmand_mm_b2(left, right, vl);
+            for (long i; (i = __riscv_vfirst_m_b2(hits, vl)) >= 0;) {
+                if (n == 2 || !memcmp(p + i + 1, needle.data + 1, n - 2)) return from + (size_t)i;
+                hits = __riscv_vmandn_mm_b2(hits, __riscv_vmsif_m_b2(hits, vl), vl);
+            }
+        }
+        return s.len;
     }
 #endif
 #if defined(__linux__) && defined(_GNU_SOURCE)
@@ -120,6 +152,18 @@ static inline size_t slop_seek_set(Bytes s, size_t from, Bytes set, bool skip) {
             if (mask) return from + (unsigned)__builtin_ctz(mask);
             from += 32;
         }
+#elif defined(SLOP_RVV)
+        for (size_t n; from < s.len; from += n) {
+            n = __riscv_vsetvl_e8m4(s.len - from);
+            vuint8m4_t x = __riscv_vle8_v_u8m4(s.data + from, n);
+            vbool2_t hits = __riscv_vmseq_vx_u8m4_b2(x, a, n);
+            if (set.len > 1) hits = __riscv_vmor_mm_b2(hits, __riscv_vmseq_vx_u8m4_b2(x, b, n), n);
+            if (set.len > 2) hits = __riscv_vmor_mm_b2(hits, __riscv_vmseq_vx_u8m4_b2(x, c, n), n);
+            if (set.len > 3) hits = __riscv_vmor_mm_b2(hits, __riscv_vmseq_vx_u8m4_b2(x, d, n), n);
+            if (skip) hits = __riscv_vmnot_m_b2(hits, n);
+            long hit = __riscv_vfirst_m_b2(hits, n);
+            if (hit >= 0) return from + (size_t)hit;
+        }
 #endif
         for (; from < s.len; ++from) {
             uint8_t x = s.data[from];
@@ -167,6 +211,14 @@ static inline size_t sl_skip_range(Bytes s, size_t i, uint8_t low, uint8_t high)
             i += 32;
         }
     }
+#elif defined(SLOP_RVV)
+    // The same subtraction puts every miss above high-low.
+    for (size_t n; i < s.len; i += n) {
+        n = __riscv_vsetvl_e8m4(s.len - i);
+        vuint8m4_t x = __riscv_vsub_vx_u8m4(__riscv_vle8_v_u8m4(s.data + i, n), low, n);
+        long miss = __riscv_vfirst_m_b2(__riscv_vmsgtu_vx_u8m4_b2(x, (uint8_t)(high - low), n), n);
+        if (miss >= 0) return i + (size_t)miss;
+    }
 #endif
     while (i < s.len && (uint8_t)(s.data[i] - low) <= high - low) ++i;
     return i;
@@ -186,6 +238,16 @@ static inline size_t sl_find_control(Bytes s, size_t from, uint8_t a, uint8_t b)
         unsigned mask = (unsigned)_mm256_movemask_epi8(hits);
         if (mask) return from + (unsigned)__builtin_ctz(mask);
         from += 32;
+    }
+#elif defined(SLOP_RVV)
+    for (size_t n; from < s.len; from += n) {
+        n = __riscv_vsetvl_e8m4(s.len - from);
+        vuint8m4_t x = __riscv_vle8_v_u8m4(s.data + from, n);
+        vbool2_t hits = __riscv_vmsltu_vx_u8m4_b2(x, 32, n);
+        hits = __riscv_vmor_mm_b2(hits, __riscv_vmseq_vx_u8m4_b2(x, a, n), n);
+        hits = __riscv_vmor_mm_b2(hits, __riscv_vmseq_vx_u8m4_b2(x, b, n), n);
+        long hit = __riscv_vfirst_m_b2(hits, n);
+        if (hit >= 0) return from + (size_t)hit;
     }
 #endif
     for (; from < s.len; ++from) {
@@ -216,6 +278,13 @@ static inline size_t sl_find_non_ascii(Bytes s, size_t i) {
         unsigned mask = (unsigned)_mm256_movemask_epi8(slop_load32(s.data + i));
         if (mask) return i + (unsigned)__builtin_ctz(mask);
         i += 32;
+    }
+#elif defined(SLOP_RVV)
+    for (size_t n; i < s.len; i += n) {
+        n = __riscv_vsetvl_e8m4(s.len - i);
+        vuint8m4_t x = __riscv_vle8_v_u8m4(s.data + i, n);
+        long hit = __riscv_vfirst_m_b2(__riscv_vmsgtu_vx_u8m4_b2(x, 127, n), n);
+        if (hit >= 0) return i + (size_t)hit;
     }
 #endif
     while (s.len - i >= 8) {
@@ -383,6 +452,20 @@ static inline size_t sl_find_ascii_fold(Bytes s, size_t from, Bytes needle) {
             }
             if (from == limit - 32) return s.len;
             from = limit - from < 64 ? limit - 32 : from + 32;
+        }
+    }
+#elif defined(SLOP_RVV)
+    // A case bit may be ignored only when the target byte is a letter.
+    uint8_t ma = a >= 'a' && a <= 'z' ? 32 : 0, mb = b >= 'a' && b <= 'z' ? 32 : 0;
+    for (size_t vl; from < limit; from += vl) {
+        const uint8_t *p = s.data + from;
+        vl = __riscv_vsetvl_e8m4(limit - from);
+        vuint8m4_t left = __riscv_vor_vx_u8m4(__riscv_vle8_v_u8m4(p, vl), ma, vl);
+        vuint8m4_t right = __riscv_vor_vx_u8m4(__riscv_vle8_v_u8m4(p + n - 1, vl), mb, vl);
+        vbool2_t hits = __riscv_vmand_mm_b2(__riscv_vmseq_vx_u8m4_b2(left, a, vl), __riscv_vmseq_vx_u8m4_b2(right, b, vl), vl);
+        for (long i; (i = __riscv_vfirst_m_b2(hits, vl)) >= 0;) {
+            if (sl_ascii_eq((Bytes){p + i + 1, n - 2}, middle)) return from + (size_t)i;
+            hits = __riscv_vmandn_mm_b2(hits, __riscv_vmsif_m_b2(hits, vl), vl);
         }
     }
 #endif

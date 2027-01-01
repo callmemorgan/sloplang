@@ -163,6 +163,12 @@ static inline size_t sl_count_byte(Bytes s, uint8_t key) {
         total += (size_t)__builtin_popcount((unsigned)_mm256_movemask_epi8(matches));
         offset += 32;
     }
+#elif defined(SLOP_RVV)
+    for (size_t n; offset < s.len; offset += n) {
+        n = __riscv_vsetvl_e8m4(s.len - offset);
+        vuint8m4_t x = __riscv_vle8_v_u8m4(s.data + offset, n);
+        total += __riscv_vcpop_m_b2(__riscv_vmseq_vx_u8m4_b2(x, key, n), n);
+    }
 #endif
     for (; offset < s.len; ++offset) total += (s.data[offset] == key);
     return total;

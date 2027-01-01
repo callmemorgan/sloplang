@@ -23,7 +23,8 @@ class RangeProof(unittest.TestCase):
         self.assertEqual(set(report["checks"]), {"32", "64"})
         for bits, check in report["checks"].items():
             self.assertEqual(check["usize_max"], 2**int(bits) - 1)
-            for goal in ("32-byte load", "scalar progress", "full block progress", "first miss offset"):
+            for goal in ("32-byte load", "scalar progress", "full block progress", "first miss offset",
+                         "vector load", "vector progress", "vector first miss", "vector end"):
                 self.assertIn(goal, check["goals"])
 
     def test_predicate_and_mask_counterexamples(self):
@@ -32,6 +33,9 @@ class RangeProof(unittest.TestCase):
             ("scalar", lambda x, lo, hi: z3.ULT(x - lo, hi - lo), "unsigned scalar predicate"),
             ("scalar", lambda x, lo, hi: x - lo <= hi - lo, "unsigned scalar predicate"),
             ("lane", lambda x, lo, hi: proof.cmp_byte((x - lo) - (hi - lo) == 0), "AVX2 lane comparison"),
+            ("vector_miss", lambda x, lo, hi: x - lo > hi - lo, "RISC-V lane comparison"),
+            ("vector_miss", lambda x, lo, hi: z3.UGE(x - lo, hi - lo), "RISC-V lane comparison"),
+            ("vector_miss", lambda x, lo, hi: z3.UGT(x, hi), "RISC-V lane comparison"),
             ("miss_mask", lambda flags: ~mask(flags), "empty miss mask"),
             ("miss_mask", lambda flags: mask(flags[::-1]), "nonzero mask selects first miss"),
             ("ctz", lambda word: ctz(word) + 1, "nonzero mask selects first miss"),
@@ -45,6 +49,13 @@ class RangeProof(unittest.TestCase):
             for bits in (32, 64):
                 with self.subTest(bits=bits), self.assertRaisesRegex(ValueError, "32-byte load counterexample"):
                     proof.check_indices(bits)
+
+    def test_vector_length_outside_the_request_is_unsafe(self):
+        for broken, goal in ((lambda length, rest: z3.And(1 <= length, length <= rest + 1), "vector load"),
+                             (lambda length, rest: z3.And(0 <= length, length <= rest), "vector progress")):
+            with self.subTest(goal=goal), patch.object(proof, "granted", broken):
+                with self.assertRaisesRegex(ValueError, goal + " counterexample"):
+                    proof.check_indices(64)
 
     def test_each_byte_proof_has_its_own_solver_context(self):
         contexts = []
@@ -67,6 +78,11 @@ class RangeProof(unittest.TestCase):
             ("byte_search.h", b"_mm256_subs_epu8(x, width)", b"_mm256_sub_epi8(x, width)"),
             ("byte_search.h", b"~(unsigned)_mm256_movemask_epi8(", b"(unsigned)_mm256_movemask_epi8("),
             ("byte_search.h", b"i += 32;", b"i += 33;"),
+            ("byte_search.h", b"__riscv_vmsgtu_vx_u8m4_b2(x, (uint8_t)(high - low), n)",
+             b"__riscv_vmsgt_vx_i8m4_b2(x, (uint8_t)(high - low), n)"),
+            ("byte_search.h", b"n = __riscv_vsetvl_e8m4(s.len - i);\n        vuint8m4_t x = __riscv_vsub",
+             b"n = __riscv_vsetvl_e8m4(s.len);\n        vuint8m4_t x = __riscv_vsub"),
+            ("byte_search.h", b"__riscv_v_min_vlen >= 128", b"__riscv_v_min_vlen >= 64"),
             ("byte_search.h", b"(s.data[i] - low) <=", b"(s.data[i] - low) <"),
             ("byte_search.h", b"memcpy(&bytes, p,", b"memcpy(&bytes, p + 1,"),
             ("byte_search.h", b"require(from == s.len", b"require(from < s.len"),

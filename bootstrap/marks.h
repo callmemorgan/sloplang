@@ -3,7 +3,7 @@
 #define SLOP_MARKS_H
 
 // Each lane sets the bits from `at` for matching bytes from p + at.
-// On x86 and RISC-V, combine two comparisons before packing the bits. A single
+// On x86, combine two comparisons before packing the bits. A single
 // search passes the same byte twice so the compiler drops one comparison.
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -36,14 +36,18 @@ static inline uint64_t slop_lanes(const uint8_t *p, uint8_t c) {
 }
 #elif __riscv_v_min_vlen >= 128 && __riscv_v_elen >= 64 && __riscv_v_intrinsic >= 12000
 #include <riscv_vector.h>
-#define SLOP_PAIR(p, c, d) slop_lanes(p, c, d)
-static inline uint64_t slop_lanes(const uint8_t *p, uint8_t c, uint8_t d) {
-    // Four registers hold 64 bytes or more, whatever their size. A comparison already packs its answers into bits.
-    vuint8m4_t bytes = __riscv_vle8_v_u8m4(p, 64);
-    vbool2_t equal = __riscv_vmseq_vx_u8m4_b2(bytes, c, 64);
-    if (c != d) equal = __riscv_vmor_mm_b2(equal, __riscv_vmseq_vx_u8m4_b2(bytes, d, 64), 64);
-    return __riscv_vmv_x_s_u64m1_u64(__riscv_vreinterpret_v_b2_u64m1(equal));
+static inline uint64_t slop_mark_most(const uint8_t *p, size_t left, Bytes set) {
+    // Four registers hold 64 bytes or more, whatever their size. Load only the bytes that are left.
+    size_t n = left < 64 ? left : 64;
+    if (!set.len) return 0;
+    vuint8m4_t bytes = __riscv_vle8_v_u8m4(p, n);
+    vbool2_t hits = __riscv_vmseq_vx_u8m4_b2(bytes, set.data[0], n);
+    for (size_t i = 1; i < set.len; ++i)
+        hits = __riscv_vmor_mm_b2(hits, __riscv_vmseq_vx_u8m4_b2(bytes, set.data[i], n), n);
+    // A comparison already packs its answers into bits. Those past n can hold anything.
+    return __riscv_vmv_x_s_u64m1_u64(__riscv_vreinterpret_v_b2_u64m1(hits)) & (~UINT64_C(0) >> (64 - n));
 }
+#define SLOP_MARK_MOST
 #else
 #define SLOP_LANES(p, c) (slop_lane(p, 0, c) | slop_lane(p, 8, c) | slop_lane(p, 16, c) | slop_lane(p, 24, c) | \
                           slop_lane(p, 32, c) | slop_lane(p, 40, c) | slop_lane(p, 48, c) | slop_lane(p, 56, c))
@@ -65,6 +69,7 @@ static inline uint64_t slop_lane(const uint8_t *p, unsigned at, uint8_t c) {
 #define SLOP_LANES(p, c) SLOP_PAIR(p, c, c)
 #endif
 
+#ifndef SLOP_MARK_MOST
 static inline uint64_t slop_mark_set(const uint8_t *p, Bytes set) {
 #ifdef SLOP_PAIR
     if (set.len == 2) return SLOP_PAIR(p, set.data[0], set.data[1]);
@@ -85,19 +90,28 @@ __attribute__((noinline)) static uint64_t slop_mark_tail_byte(const uint8_t *p, 
     return slop_mark_tail(p, left, (Bytes){&c, 1});
 }
 
+static inline uint64_t slop_mark_most(const uint8_t *p, size_t left, Bytes set) {
+    return left < 64 ? slop_mark_tail(p, left, set) : slop_mark_set(p, set);
+}
+#endif
+
 // Mark the bytes of s from `from` that are in the set. Bits past the end stay off.
 static inline uint64_t sl_mark_any(Bytes s, size_t from, Bytes set) {
     require(from <= s.len, "search offset out of range");
     size_t left = s.len - from;
     if (!left) return 0;
-    return left < 64 ? slop_mark_tail(s.data + from, left, set) : slop_mark_set(s.data + from, set);
+    return slop_mark_most(s.data + from, left, set);
 }
 
 static inline uint64_t sl_mark_byte(Bytes s, size_t from, uint8_t c) {
     require(from <= s.len, "search offset out of range");
     size_t left = s.len - from;
     if (!left) return 0;
+#ifdef SLOP_MARK_MOST
+    return slop_mark_most(s.data + from, left, (Bytes){&c, 1});
+#else
     return left < 64 ? slop_mark_tail_byte(s.data + from, left, c) : SLOP_LANES(s.data + from, c);
+#endif
 }
 
 // The position of the lowest bit that is on, or 64 without one.
@@ -113,4 +127,5 @@ static inline size_t sl_trailing_zeros(uint64_t m) {
 
 #undef SLOP_PAIR
 #undef SLOP_LANES
+#undef SLOP_MARK_MOST
 #endif

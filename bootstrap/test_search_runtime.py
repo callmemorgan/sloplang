@@ -1,16 +1,24 @@
 """Bounded byte search, POSIX regex subjects, PCRE2 UTF checks and failure text."""
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import random
 import resource
+import shlex
+import shutil
+import signal
 import struct
 import subprocess
 import tempfile
 import sys
 import unittest
+from unittest.mock import patch
 
 from bootstrap.program_test import STRICT, build_c
+
+
+ZIG = shutil.which(os.environ.get("ZIG", "zig"))
 
 
 # One harness serves every configuration. Subjects live in exact-size heap
@@ -327,6 +335,200 @@ int main(int argc, char **argv) {
         free((void *)pattern.data);
         free((void *)s.data);
     }
+    return 0;
+}
+"""
+
+
+# Compare every byte search with its definition, one byte at a time. Each slice
+# touches a page that stops the program if anything reads it.
+LANES = rb"""
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#include <unistd.h>
+#include "runtime.h"
+#include "system.h"
+
+// Each of these is the definition of a search, one byte at a time.
+static uint8_t lower(uint8_t x) { return x >= 'A' && x <= 'Z' ? (uint8_t)(x + 32) : x; }
+static bool within(uint8_t x, Bytes set) {
+    for (size_t i = 0; i < set.len; ++i) if (set.data[i] == x) return true;
+    return false;
+}
+static size_t plain_bytes(Bytes s, size_t from, Bytes x, bool fold) {
+    for (; x.len <= s.len - from; ++from) {
+        size_t i = 0;
+        while (i < x.len && (fold ? lower(s.data[from+i]) == lower(x.data[i]) : s.data[from+i] == x.data[i])) ++i;
+        if (i == x.len) return from;
+    }
+    return s.len;
+}
+static size_t plain_set(Bytes s, size_t from, Bytes set, bool skip) {
+    while (from < s.len && within(s.data[from], set) == skip) ++from;
+    return from;
+}
+static size_t plain_range(Bytes s, size_t from, uint8_t low, uint8_t high) {
+    while (from < s.len && s.data[from] >= low && s.data[from] <= high) ++from;
+    return from;
+}
+static size_t plain_control(Bytes s, size_t from, uint8_t a, uint8_t b) {
+    while (from < s.len && s.data[from] >= 32 && s.data[from] != a && s.data[from] != b) ++from;
+    return from;
+}
+static size_t plain_ascii(Bytes s, size_t from) {
+    while (from < s.len && s.data[from] < 128) ++from;
+    return from;
+}
+static size_t plain_count(Bytes s, uint8_t c) {
+    size_t n = 0;
+    for (size_t i = 0; i < s.len; ++i) n += s.data[i] == c;
+    return n;
+}
+static uint64_t plain_marks(Bytes s, size_t from, Bytes set) {
+    uint64_t out = 0;
+    for (size_t k = 0; k < 64 && from + k < s.len; ++k)
+        if (within(s.data[from+k], set)) out |= UINT64_C(1) << k;
+    return out;
+}
+
+static void same(const char *name, Bytes s, size_t from, Bytes x, uint64_t got, uint64_t want) {
+    if (got == want) return;
+    printf("%s in %zu bytes from %zu with %zu: %llx, not %llx\n", name, s.len, from, x.len,
+           (unsigned long long)got, (unsigned long long)want);
+    exit(1);
+}
+
+static void sets(Bytes s, size_t from, Bytes set) {
+    same("find_any", s, from, set, sl_find_any(s, from, set), plain_set(s, from, set, false));
+    same("skip_any", s, from, set, sl_skip_any(s, from, set), plain_set(s, from, set, true));
+    same("mark_any", s, from, set, sl_mark_any(s, from, set), plain_marks(s, from, set));
+}
+static void single(Bytes s, size_t from, uint8_t a, uint8_t b) {
+    Bytes one = {&a, 1}, rest = {s.data + from, s.len - from};
+    uint8_t low = a < b ? a : b, high = a < b ? b : a;
+    same("find_byte", s, from, one, sl_find_byte(s, from, a), plain_set(s, from, one, false));
+    same("mark_byte", s, from, one, sl_mark_byte(s, from, a), plain_marks(s, from, one));
+    same("count_byte", s, from, one, sl_count_byte(rest, a), plain_count(rest, a));
+    same("skip_range", s, from, one, sl_skip_range(s, from, low, high), plain_range(s, from, low, high));
+    same("skip_range backward", s, from, one, sl_skip_range(s, from, 9, 8), from);
+    same("find_control", s, from, one, sl_find_control(s, from, a, b), plain_control(s, from, a, b));
+    same("find_non_ascii", s, from, one, sl_find_non_ascii(s, from), plain_ascii(s, from));
+}
+static void needles(Bytes s, size_t from, Bytes x) {
+    same("find_bytes", s, from, x, sl_find_bytes(s, from, x), plain_bytes(s, from, x, false));
+    same("find_ascii_fold", s, from, x, sl_find_ascii_fold(s, from, x), plain_bytes(s, from, x, true));
+}
+
+static uint32_t seed = 1;
+static uint32_t pick(uint32_t n) {
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 8) % n;
+}
+// Few different values, so that searches nearly match. Edges of each comparison come up often.
+static uint8_t letter(unsigned kind) {
+    static const uint8_t edges[] = {0, 31, 32, 34, 64, 91, 92, 96, 123, 127, 128, 159, 255};
+    return kind == 0 ? "abAB"[pick(4)] : kind == 1 ? edges[pick(sizeof edges)] : kind == 2 ? 'a' : (uint8_t)pick(256);
+}
+
+enum { ROOM = 1024 };
+static uint8_t *edge;  // The first byte that nothing may read.
+static uint8_t *before;  // One past a page that nothing may read.
+
+// Every start in a register, and every length around one to four groups of the smallest ones.
+static void lengths(unsigned kind, size_t first, size_t last) {
+    uint8_t x[40];
+    for (size_t n = first; n < last; ++n) {
+        uint8_t *text = edge - n;
+        for (size_t i = 0; i < n; ++i) text[i] = letter(kind);
+        // End a uniform text with a different byte now and then. The answer is then the last place.
+        if (kind == 2 && n && pick(2)) text[n-1] = 'b';
+        Bytes s = {text, n};
+        for (size_t step = 0; step < 6; ++step) {
+            size_t from = step == 0 ? 0 : step == 1 ? n : pick((uint32_t)n + 1);
+            for (size_t size = 0; size <= 6; ++size) {
+                for (size_t i = 0; i < size; ++i) x[i] = n && pick(2) ? text[pick((uint32_t)n)] : letter(kind);
+                sets(s, from, (Bytes){x, size});
+            }
+            single(s, from, n && pick(2) ? text[pick((uint32_t)n)] : letter(kind), letter(kind));
+            static const size_t longs[] = {0, 1, 2, 3, 4, 8, 15, 16, 17, 31, 32, 33, 40};
+            for (size_t i = 0; i < sizeof longs / sizeof *longs; ++i) {
+                size_t size = longs[i], at = n > size ? pick((uint32_t)(n - size) + 1) : 0;
+                if (pick(4) == 0 && n >= size) at = n - size;
+                for (size_t j = 0; j < size; ++j) x[j] = at + j < n ? text[at+j] : letter(kind);
+                if (size && pick(3) == 0) x[pick((uint32_t)size)] ^= pick(2) ? 32 : 1;
+                needles(s, from, (Bytes){x, size});
+            }
+        }
+    }
+}
+
+// No match in most of them, so that each search goes all the way to the edge. Then one in each place.
+static void bounds(void) {
+    uint8_t quiet[40];
+    for (size_t i = 0; i < sizeof quiet; ++i) quiet[i] = 'q';
+    for (size_t at = 0; at < 64; ++at)
+        for (size_t n = at; n <= at + 576; n += n < at + 70 ? 1 : 61) {
+            // One slice ends at the page behind it. The other begins right after the page in front.
+            uint8_t *places[] = {edge - n, before};
+            for (unsigned k = 0; k < 2; ++k) {
+                memset(places[k], 'z', n);
+                Bytes s = {places[k], n};
+                size_t from = at;
+                for (size_t size = 1; size <= 6; ++size) sets(s, from, (Bytes){quiet, size});
+                single(s, from, 'q', 'z');
+                single(s, from, 'z', 'z');
+                for (size_t size = 1; size <= 40; size += size < 4 ? 1 : 6) needles(s, from, (Bytes){quiet, size});
+                if (from == n) continue;
+                size_t hit = from + pick((uint32_t)(n - from));
+                places[k][hit] = 200;
+                uint8_t set[] = {200, 'q', 'r', 's', 't', 'u'};
+                for (size_t size = 1; size <= 6; ++size) sets(s, from, (Bytes){set, size});
+                single(s, from, 200, 'q');
+                places[k][hit] = 'q';
+                needles(s, from, (Bytes){quiet, 1});
+                // Both ends of a needle agree almost everywhere, and only its middle does not.
+                uint8_t near[] = "zzzqzzz";
+                for (size_t size = 2; size <= 7; ++size) needles(s, from, (Bytes){near, size});
+            }
+        }
+}
+
+// Every byte against every other.
+static void pairs(void) {
+    for (unsigned a = 0; a < 256; ++a) {
+        uint8_t *text = edge - 70;
+        memset(text, (int)a, 70);
+        for (unsigned b = 0; b < 256; ++b) {
+            size_t at = (a * 7 + b) % 70;
+            text[at] = (uint8_t)b;
+            Bytes s = {text, 70};
+            single(s, 0, (uint8_t)b, (uint8_t)(b + 1));
+            single(s, 0, (uint8_t)a, (uint8_t)b);
+            uint8_t x[] = {(uint8_t)a, (uint8_t)b};
+            needles(s, 0, (Bytes){x, 2});
+            text[at] = (uint8_t)a;
+        }
+    }
+}
+
+int main(int argc, char **argv) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), room = (ROOM + page - 1) / page * page;
+    uint8_t *map = mmap(NULL, room + 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) abort();
+    before = map + page;
+    edge = before + room;
+    if (mprotect(map, page, PROT_NONE) || mprotect(edge, page, PROT_NONE)) abort();
+    const char *part = argc > 1 ? argv[1] : "";
+#ifdef SLOP_RVV
+    bool vectors = true;
+#else
+    bool vectors = false;
+#endif
+    if (!strcmp(part, "touch")) return *(volatile uint8_t *)(argc > 2 ? before - 1 : edge);
+    if (!strcmp(part, "bounds")) bounds();
+    else if (!strcmp(part, "pairs")) pairs();
+    else lengths((unsigned)atoi(part), 0, 560);
+    puts(vectors ? "same with vectors" : "same");
     return 0;
 }
 """
@@ -720,6 +922,60 @@ class SearchRuntimeTests(unittest.TestCase):
         count, _, _, offered = map(int, out.split())
         self.assertEqual(count, 0)
         self.assertLessEqual(offered, size * 5 // 4)
+
+
+# One part per process, so that they can run at the same time.
+PARTS = ["bounds", "pairs", "0", "1", "2", "3"]
+
+
+def run_lanes(*command):
+    return subprocess.run(command, capture_output=True, timeout=300)
+
+
+class LaneTests(unittest.TestCase):
+    """The same checks for the lanes that this processor has and for the portable loops."""
+
+    @unittest.skipUnless(sys.platform == "linux", "needs memmem and anonymous maps")
+    def test_every_search_matches_its_definition(self):
+        for name, flags in (("usual", []), ("portable", ["-U__AVX2__"]), ("native", ["-march=native"])):
+            with self.subTest(build=name), tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
+                exe = Path(tmp) / "lanes"
+                try:
+                    build_c(exe, LANES, *STRICT, *flags, timeout=120)
+                except subprocess.CalledProcessError:
+                    # GCC and Clang have no native option for RISC-V, where the usual build is the best one.
+                    if name != "native":
+                        raise
+                    continue
+                for part, run in zip(PARTS, pool.map(lambda part: run_lanes(exe, part), PARTS)):
+                    with self.subTest(part=part):
+                        self.assertEqual((run.returncode, run.stdout[:4], run.stderr), (0, b"same", b""), run.stdout)
+                for side in ["touch"], ["touch", "before"]:
+                    self.assertEqual(run_lanes(exe, *side).returncode, -signal.SIGSEGV)
+
+
+@unittest.skipUnless(ZIG and shutil.which("qemu-riscv64"), "needs Zig and QEMU for RISC-V")
+class RegisterSizeTests(unittest.TestCase):
+    """A RISC-V program only finds out how many bits a vector register has when it runs."""
+
+    def test_every_search_at_every_size(self):
+        # Bits past the requested length can hold anything. Also set them all, as some processors do.
+        extra = ("", ",rvv_ta_all_1s=true,rvv_ma_all_1s=true")
+        vectors = [f"rv64,v=true,vlen={bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
+        compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
+        for name, cpus, answer in (("baseline_rv64+v", vectors, b"same with vectors\n"),
+                                   ("baseline_rv64", ["rv64,v=false"], b"same\n")):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CC=compiler, ZIG_LOCAL_CACHE_DIR=tmp):
+                exe = Path(tmp) / "lanes"
+                build_c(exe, LANES, "-mcpu=" + name, *STRICT, timeout=120)
+                jobs = [(cpu, part) for cpu in cpus for part in PARTS]
+                with ThreadPoolExecutor() as pool:
+                    runs = pool.map(lambda job: run_lanes("qemu-riscv64", "-cpu", job[0], exe, job[1]), jobs)
+                    for (cpu, part), run in zip(jobs, runs):
+                        with self.subTest(build=name, cpu=cpu, part=part):
+                            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, answer, b""))
+                for side in ["touch"], ["touch", "before"]:
+                    self.assertEqual(run_lanes("qemu-riscv64", "-cpu", cpus[0], exe, *side).returncode, -signal.SIGSEGV)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,8 @@ The tests for [checked commands](../lab/test_native_proof.py) and [libraries](..
 
 CI has no RISC-V computer. It compiles the [vector code](marks.h) with Zig and runs it under QEMU, which can imitate registers of any size. It also builds RISC-V libraries with Zig and GCC, checks their machine code, and compares the checker's instructions with QEMU.
 
+The [byte searches](byte_search.h) and [`count_byte`](system.h) ask the processor how many bytes it can handle on each pass, so the same code works with vector registers of 128 to 1,024 bits without a scalar tail. [`mark_byte` and `mark_any`](marks.h) load only the remaining bytes at the end instead of copying a short tail. [Their test](test_search_runtime.py) compares every vector search and count against a byte-by-byte loop under QEMU at 128 to 1,024 bits, placing each slice right against memory pages that stop the program if anything reads past either end.
+
 ### Earlier build results
 
 Eight earlier compiler versions from `d2a9950` through `a5b7ab2` upgraded without Python on the test machine. They produced the same final compiler C and core header as the clean build. Three additional Linux targets regenerated both outputs and passed twelve examples, `outline` and all five app smoke tests. We used Zig for static musl builds, ran 32-bit x86 directly and used QEMU for ARM64 and 64-bit RISC-V.

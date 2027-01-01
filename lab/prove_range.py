@@ -13,7 +13,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "85997eae13bf51ab5b5ac5672157ffe092afa0dab77a91ac36ead3d0d9e9a02f"
+HELPERS = "1cd839f2c5cf5210a0c9b792e253a863012cc76fb927467d7f93e4161c21200a"
 OPTIONS = {"rlimit": 200_000, "random_seed": 0}
 
 
@@ -26,7 +26,7 @@ def check_runtime():
 
     search = (ROOT / "bootstrap/byte_search.h").read_bytes().replace(b"\r\n", b"\n")
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    # Include the AVX2 guard, slop_load32 and slop_search_end.
+    # Include the AVX2 and RISC-V guards, slop_load32 and slop_search_end.
     code = search[:search.index(b"static inline size_t sl_find_byte(")]
     code += body(search, b"static inline size_t sl_skip_range(")
     code += body(runtime, b"static inline void require(")
@@ -73,6 +73,11 @@ def lane(x, low, high):
     return cmp_byte(rest == 0)
 
 
+def vector_miss(x, low, high):
+    # RISC-V: vsub wraps and vmsgtu compares without a sign. A miss sets its bit.
+    return z3.UGT(x - low, high - low)
+
+
 def miss_mask(flags):
     # movemask places the high bit of lane zero in the least significant bit.
     return ~z3.Concat(*(z3.Extract(7, 7, cmp_byte(f)) for f in reversed(flags)))
@@ -100,6 +105,7 @@ def check_bytes():
     predicate = scalar(x, low, high)
     p.prove("unsigned scalar predicate", ordered, predicate == inside)
     p.prove("AVX2 lane comparison", ordered, lane(x, low, high) == cmp_byte(predicate))
+    p.prove("RISC-V lane comparison", ordered, vector_miss(x, low, high) == z3.Not(predicate))
 
     # The lane result above holds independently for every byte. Allow all
     # possible vectors of membership flags, including an all-inside block.
@@ -116,6 +122,12 @@ def check_bytes():
 
 def can_load(remaining):
     return remaining >= 32
+
+
+def granted(length, remaining):
+    # vsetvl never returns zero or more than it was asked for. How many bytes
+    # the processor grants depends on its registers, so allow any other answer.
+    return z3.And(1 <= length, length <= remaining)
 
 
 def check_indices(bits):
@@ -153,6 +165,17 @@ def check_indices(bits):
     stop = i + offset
     hit = z3.And(block, 0 <= offset, offset < 32, prefix(i, stop), z3.Not(inside(stop)))
     p.prove("first miss offset", hit, z3.And(stop < n, result(stop)))
+
+    # A RISC-V pass covers as many bytes as the processor grants, and no scalar
+    # loop follows. vfirst returns the lowest set bit, or -1 without one.
+    length, lane_index = z3.Ints("granted lane")
+    block = z3.And(here, i < n, granted(length, n - i))
+    p.prove("vector load", z3.And(block, 0 <= lane_index, lane_index < length),
+            z3.And(0 <= i + lane_index, i + lane_index < n, i + length <= maximum))
+    p.prove("vector progress", z3.And(block, prefix(i, i + length)), advance(length))
+    p.prove("vector first miss", z3.And(block, 0 <= offset, offset < length, prefix(i, stop), z3.Not(inside(stop))),
+            z3.And(stop < n, result(stop)))
+    p.prove("vector end", z3.And(here, z3.Not(i < n)), result(i))
     return {"usize_max": maximum, "goals": p.goals}
 
 
@@ -165,7 +188,8 @@ def verify():
         "requires": "valid immutable Bytes and 0 <= start <= len <= SIZE_MAX",
         "ensures": "safe loads and progress to the first byte outside [low,high] or len",
         "assumes": ["the hand translation and Z3", "8-bit bytes, bit-preserving char casts, 32-bit unsigned",
-                    "memcpy preserves 32 bytes in lane order and intrinsics have the modeled semantics"],
+                    "memcpy preserves 32 bytes in lane order and intrinsics have the modeled semantics",
+                    "for a nonzero request, RISC-V vsetvl grants from 1 byte up to the request"],
         "unproved": ["callers, preprocessing, C compiler and emitted machine code"],
     }
 
