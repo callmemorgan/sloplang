@@ -15,6 +15,9 @@ import re
 import subprocess
 import sys
 
+if os.name == "nt":
+    from lab import win_files
+
 if __package__:
     from .pkg import MANIFEST, Locks, Refused
     from .tree_reader import read_tree
@@ -179,6 +182,10 @@ def annotated(output, source):
 
 def below(path, folder):
     """The part of a path that comes after a folder, or None if it's somewhere else."""
+    if os.name == "nt":
+        path, folder = os.path.normpath(path), os.path.normpath(folder)
+        prefix = folder.rstrip(os.sep) + os.sep
+        return path[len(prefix):] if os.path.normcase(path).startswith(os.path.normcase(prefix)) else None
     folder = folder.rstrip(os.sep) + os.sep
     return path[len(folder):] if path.startswith(folder) else None
 
@@ -186,6 +193,10 @@ def below(path, folder):
 def hidden(rest):
     """Whether a part of a path starts with a dot."""
     return any(part.startswith(".") for part in rest.split(os.sep))
+
+
+def read(path):
+    return win_files.read(path) if os.name == "nt" else Path(path).read_bytes()
 
 
 class Program:
@@ -218,7 +229,10 @@ class Program:
 
     def label(self, path):
         folder, prefix = (self.std, "std/") if self.standard(path) else (self.root, "")
-        return prefix + os.path.relpath(path, folder)
+        try:
+            return prefix + os.path.relpath(path, folder)
+        except ValueError:
+            raise Problem("module_outside_root", f"{path} is on another drive. Choose a --root that contains it") from None
 
     def standard(self, path):
         return below(path, str(self.std)) is not None
@@ -307,6 +321,13 @@ class Program:
         library, package = len(parts) > 1 and parts[0] == "std", self.package(parts, base)
         folder = self.std if library else package.folder if package else base or self.std
         spelled = os.path.join(folder, *parts[1 if library or package else 0:]) + ".slop"
+        if os.name == "nt":
+            try:
+                win_files.unlinked(spelled)
+            except OSError as error:
+                problem = Problem("module_not_found", f"cannot read {spelled}: {error.strerror}")
+                problem.elsewhere = True
+                raise problem from None
         return spelled, os.path.realpath(spelled)
 
     def links(self, module, base):
@@ -360,7 +381,7 @@ class Program:
                     if label.startswith(".." + os.sep):
                         raise Problem("module_outside_root", f"{path} is outside {self.root}. Choose a --root that contains it")
                     try:
-                        source = self.overlay[path] if path in self.overlay else Path(path).read_bytes()
+                        source = self.overlay[path] if path in self.overlay else read(path)
                     except OSError as error:
                         raise Problem("module_not_found", f"cannot read {path}: {error.strerror}") from None
                     known = Module(path, label, source, self.tree(source, path), None if self.standard(path) else base)
@@ -402,7 +423,7 @@ class Program:
                 first = first or (module, loaded)
             except Problem as problem:
                 self.modules = before
-                if not problem.elsewhere and (problem.code != "unsupported" or self.accepts(File(path, Path(path).read_bytes()), base)):
+                if not problem.elsewhere and (problem.code != "unsupported" or self.accepts(File(path, read(path)), base)):
                     raise
                 problems.append(problem)
         if first:
@@ -448,7 +469,7 @@ class Program:
     def imports(self, path):
         """What a file that may not even parse seems to import: pairs of a file and the names it lists."""
         try:
-            text = QUOTED.sub(b" ", Path(path).read_bytes()).decode(errors="replace")
+            text = QUOTED.sub(b" ", read(path)).decode(errors="replace")
         except OSError:
             return []
         rows, seen = [(re.findall(r"\w+", parts), set(re.findall(r"\w+", names))) for parts, names in USE.findall(text)], []
@@ -571,6 +592,9 @@ def sources(root, inside=(), links=None):
             inner, files = [], []
             for entry in entries:
                 # What a folder holds is known without asking about each path. Only links need more.
+                if os.name == "nt" and win_files.reparse(entry.path):
+                    # A junction isn't a symlink as far as scandir is concerned.
+                    continue
                 linked, holds = entry.is_symlink(), is_folder(entry)
                 if linked and holds:
                     path = os.path.realpath(entry.path)
@@ -595,7 +619,13 @@ def sources(root, inside=(), links=None):
                     try:
                         if CONFINED and os.path.getsize(path) > LARGEST:
                             raise OSError(errno.EFBIG, f"files over {LARGEST >> 20} MiB are left out", path)
-                        yield path, Path(path).read_bytes()
+                        if os.name == "nt" and CONFINED:
+                            source = win_files.read(path, LARGEST + 1)
+                            if len(source) > LARGEST:
+                                raise OSError(errno.EFBIG, f"files over {LARGEST >> 20} MiB are left out", path)
+                            yield path, source
+                        else:
+                            yield path, read(path)
                     except OSError as error:
                         yield path, error
             waiting += reversed(inner)
@@ -611,7 +641,8 @@ def manifests(root):
             for entry in entries:
                 if entry.name == MANIFEST:
                     found.append(folder)
-                elif not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                elif (not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
+                      and not (os.name == "nt" and win_files.reparse(entry.path))):
                     waiting.append(entry.path)
     return sorted(found)
 

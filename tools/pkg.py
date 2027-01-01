@@ -15,6 +15,10 @@ import stat
 import subprocess
 import sys
 
+if os.name == "nt":
+    from lab import win_files
+    from lab.win32 import native
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "slop.packages"
 NAME = re.compile(rb"[A-Za-z_][A-Za-z_0-9]*")
@@ -75,13 +79,18 @@ def canonical(rows):
 
 
 def below(path, folder):
+    if os.name == "nt":
+        path, folder = map(os.path.normcase, (path, folder))
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def regular(path):
     """The contents of a file, or None if nothing is there. Never follow a link in its place."""
     try:
-        file = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        if os.name == "nt":
+            file = win_files.regular(path)
+        else:
+            file = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         return None
     with open(file, "rb") as stream:
@@ -137,6 +146,10 @@ def scan(folder):
             with os.scandir(place) as entries:
                 for entry in sorted(entries, key=lambda entry: entry.name):
                     path, place = f"{short}{entry.name}", entry.path
+                    if os.name == "nt" and win_files.reparse(entry.path):
+                        if entry.name.endswith(".slop"):
+                            raise OSError
+                        continue
                     if entry.is_dir(follow_symlinks=False):
                         waiting.append((path + "/", entry.path))
                     elif entry.name.endswith(".slop"):
@@ -154,7 +167,7 @@ def directory(base, path):
     """Where a manifest in the folder `base` finds a package, or None for a path that isn't allowed."""
     sibling = path.startswith("../")
     parts = path[3 * sibling:].split("/")
-    if any(part in ("", ".", "..") or "\\" in part for part in parts):
+    if any(part in ("", ".", "..") or "\\" in part or os.name == "nt" and not win_files.component(part) for part in parts):
         return None
     return os.path.join(os.path.dirname(base) if sibling else base, *parts)
 
@@ -259,7 +272,7 @@ class Locks:
         """Every manifest and locked source, by its full path."""
         found = {} if self.manifest is None else {self.file: self.manifest}
         for package in self.packages.values():
-            found.update((os.path.join(package.folder, path), source) for path, source in package.sources.items())
+            found.update((os.path.normpath(os.path.join(package.folder, path)), source) for path, source in package.sources.items())
             if package.manifest is not None:
                 found[os.path.join(package.folder, MANIFEST)] = package.manifest
         return found
@@ -272,7 +285,10 @@ def say(text):
 
 
 def shown(path):
-    near = os.path.relpath(path)
+    try:
+        near = os.path.relpath(path)
+    except ValueError:  # A different drive.
+        return path
     return path if near.startswith(os.path.join("..", "..", "")) else near
 
 
@@ -284,6 +300,8 @@ def explain(problem):
 
 
 def compiler():
+    if os.name == "nt":
+        return os.environ.get("SLOPC") or native("slopc")
     chosen = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
     if not (found := shutil.which(chosen)):
         raise Refused("usage", f"cannot find {chosen}. Run make check or set SLOPC")
@@ -321,7 +339,7 @@ def store(file, before, after):
     mode = 0o666 if before is None else stat.S_IMODE(os.lstat(file).st_mode)
     try:
         with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), "wb") as out:
-            if before is not None:
+            if before is not None and os.name != "nt":
                 os.fchmod(out.fileno(), mode)
             out.write(after)
             out.flush()
@@ -332,7 +350,7 @@ def store(file, before, after):
             # Unlike a rename, this never replaces a file.
             os.link(draft, file)
         else:
-            os.replace(draft, file)
+            (win_files.replace if os.name == "nt" else os.replace)(draft, file)
             draft = None
     except FileExistsError:
         raise Refused("stale", f"{shown(file)} has just changed. Try again") from None
@@ -353,7 +371,7 @@ def run_lock(args):
     file, before = os.path.join(folder, MANIFEST), read(folder)
     rows = parse(before or b"", file)
     # Completion in a shell adds a slash.
-    path = args.directory.rstrip("/").removeprefix("./")
+    path = args.directory.replace(os.sep, "/").rstrip("/").removeprefix("./")
     place = directory(folder, path)
     if place is None or re.search(r"[ \t\r\n\0]", path):
         raise Refused("package_path", f"write the folder of {args.name} as {shown(file)} will name it: a path below {shown(folder)}, or ../ and "

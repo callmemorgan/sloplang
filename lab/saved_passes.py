@@ -15,10 +15,10 @@ import sys
 from contextlib import closing, suppress
 
 if __package__:
-    from .shared_cache import BlobStore, cache_directory, fingerprint
+    from .shared_cache import SUPPORTED, BlobStore, cache_directory, fingerprint
 else:
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-    from shared_cache import BlobStore, cache_directory, fingerprint
+    from shared_cache import SUPPORTED, BlobStore, cache_directory, fingerprint
 
 
 # Each reply is a hit, a bypass or a reservation (key, generation, revision).
@@ -147,6 +147,9 @@ def look(paths):
 
 def tools_unchanged(start, paths):
     """Check the status times of both links and targets against the launcher's marker."""
+    if not SUPPORTED:
+        # Windows ctime measures creation, so it cannot establish this.
+        return False
     since = os.stat(start).st_mtime_ns
     return all(os.stat(path, follow_symlinks=follow).st_ctime_ns <= since
                for follow in (False, True) for path in paths)

@@ -125,3 +125,7 @@ foreach ($name in 'outline', 'fmt', 'test') {
 foreach ($name in 'sgrep', 'sfd', 'sdu', 'sjq', 'sawk', 'scsv', 'sdiff', 'sparallel') {
     Build-SlopProgram "apps/$name.slop" "$Build/$name.exe" -NoVerify
 }
+
+& $Zig cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror `
+    "$Root/tools/slop_win.c" -lshell32 -ladvapi32 -lbcrypt -o "$Build/slop.exe"
+if ($LASTEXITCODE) { throw 'Failed to build slop.exe' }

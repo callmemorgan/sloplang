@@ -12,7 +12,7 @@ import re
 
 # This also loads the proof cache before anything else that a proof uses.
 from lab import verified
-from lab import promises, proven_arithmetic, prove_vector, versions
+from lab import certificates, promises, proven_arithmetic, prove_vector, versions
 from lab.focus_proof import Failure, count, native
 
 
@@ -39,9 +39,7 @@ def manifest(path):
         return result
 
     path = Path(path).absolute()
-    if path.is_symlink() or not path.is_file():
-        invalid("expected a regular module proof list")
-    with path.open("rb") as stream:
+    with certificates.open_regular(path, kind="module_manifest", name="module proof list") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
         invalid("module proof list exceeds the size limit")
@@ -59,9 +57,15 @@ def manifest(path):
             invalid("each module proof needs a source, entry and proof")
         if row["entry"] == "main" or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", row["entry"]):
             invalid("expected the name of a library function")
-        if any(Path(row[k]).is_absolute() for k in ("source", "proof")):
+        if any(Path(row[k]).anchor for k in ("source", "proof")):
             invalid("use paths relative to the module proof list")
-        source = (path.parent / row["source"]).resolve(strict=True)
+        source = path.parent / row["source"]
+        if os.name == "nt":
+            from lab.win_files import parents
+            with parents(source), certificates.open_regular(source, kind="module_manifest", name="source file"):
+                source = source.resolve(strict=True)
+        else:
+            source = source.resolve(strict=True)
         if source in seen:
             invalid(f"duplicate module in proof list ({source})")
         seen.add(source)

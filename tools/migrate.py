@@ -15,6 +15,10 @@ import fmt
 import names
 import rename
 
+if os.name == "nt":
+    from lab import win_files
+    from lab.win32 import executable
+
 RELEASES = ROOT / "releases/migrations"
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 SYMBOL = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
@@ -334,7 +338,8 @@ def clean(path):
     folder = Path(path).parent
     if not any((parent / ".git").exists() for parent in (folder, *folder.parents)):
         return
-    result = subprocess.run(["git", "--literal-pathspecs", "-C", folder, "status", "--porcelain",
+    git = executable("git") if os.name == "nt" else "git"
+    result = subprocess.run([git, "--literal-pathspecs", "-C", folder, "status", "--porcelain",
                              "--untracked-files=no", "--", Path(path).name], capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr.decode(errors="replace").strip())
@@ -344,7 +349,7 @@ def clean(path):
 
 def run(args):
     steps = chain(args.rules, args.start, args.to)
-    compiler = os.getenv("SLOPC") or ROOT / "build/slopc"
+    compiler = rename.compiler() if os.name == "nt" else os.getenv("SLOPC") or ROOT / "build/slopc"
     before = names.Program(compiler, os.getcwd(), str(ROOT / "std"))
     sources = {}
 
@@ -359,7 +364,7 @@ def run(args):
         raise error
 
     for file in sorted(fmt.files(args.paths or ["."], fail)):
-        if os.path.islink(file) or not os.path.isfile(file):
+        if os.path.islink(file) or os.name == "nt" and win_files.reparse(file) or not os.path.isfile(file):
             raise ValueError(f"{file} is not a regular file")
         path = os.path.realpath(file)
         source = Path(path).read_bytes()

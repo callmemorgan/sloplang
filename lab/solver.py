@@ -17,15 +17,24 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 @contextmanager
 def loading():
     # A folder can be searchable but not readable. Linux can still open that kind.
-    here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
-    hidden = {name: os.environ.pop(name) for name in ("PATH", "PYTHONPATH") if name in os.environ}
+    if os.name == "nt":
+        # Windows cannot open directories with os.open or restore them by fd.
+        here = os.getcwd()
+        names = ("PATH", "PYTHONPATH", "Z3_LIBRARY_PATH")
+    else:
+        here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
+        names = ("PATH", "PYTHONPATH")
+    hidden = {name: os.environ.pop(name) for name in names if name in os.environ}
     try:
         os.chdir(ROOT)
         yield
     finally:
         os.environ.update(hidden)
-        os.fchdir(here)
-        os.close(here)
+        if os.name == "nt":
+            os.chdir(here)
+        else:
+            os.fchdir(here)
+            os.close(here)
 
 
 class Finder:

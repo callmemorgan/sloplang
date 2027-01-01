@@ -36,6 +36,12 @@ import receipt
 import refs
 from rename import explain, swap
 
+if os.name == "nt":
+    import _winapi
+    import msvcrt
+    from lab import win_files
+    LOG = queue.Queue(maxsize=32)
+
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 # The longest message in bytes, and the longest answers in characters. An agent pays for every word of an answer.
 LONGEST, ANSWER, OUTLINE, OBJECT = 16 << 20, 30_000, 20_000, 400_000
@@ -70,7 +76,7 @@ HINTS = (("Check --root", "Check the --root of slop mcp"), ("Check --std-root", 
 
 def slop_version():
     """Ask the matching launcher, also when a client starts the server directly."""
-    return subprocess.check_output([cover.ROOT / "slop", "--version"], text=True).strip().removeprefix("slop ")
+    return subprocess.check_output([cover.LAUNCHER, "--version"], text=True).strip().removeprefix("slop ")
 
 
 def revision(source):
@@ -100,12 +106,24 @@ def refuse_constant(name):
 
 def spell(name):
     """The parts of a name that can start with the path of a file."""
-    return [part for part in re.split(r"[./:]", name) if part] or [name]
+    return [part for part in re.split(r"[./:]", name.replace(os.sep, "/")) if part] or [name]
+
+
+def write_log():
+    """Windows cannot poll a pipe for writes. A full log must never stall the protocol."""
+    with contextlib.suppress(OSError, ValueError):
+        while True:
+            os.write(2, LOG.get())
 
 
 def say(text, name="slop mcp"):
     """Tell the person who reads the log. If nobody can, or if the reader is slow, that mustn't hold up an answer."""
-    line, writable = f"{name}: {text}\n".encode(errors="replace")[:4000], select.poll()
+    line = f"{name}: {text}\n".encode(errors="replace")[:4000]
+    if os.name == "nt":
+        with contextlib.suppress(queue.Full):
+            LOG.put_nowait(line)
+        return
+    writable = select.poll()
     with contextlib.suppress(OSError, ValueError):
         writable.register(2, select.POLLOUT)
         if any(event & select.POLLOUT for _, event in writable.poll(0)):
@@ -211,7 +229,18 @@ class Project:
 
     def inside(self, path, kind="file"):
         """The real path of something below the root. Neither `..` nor a link can lead out."""
-        real = os.path.realpath(os.path.join(self.root, path))
+        entry = os.path.join(self.root, path)
+        if os.name == "nt":
+            try:
+                if os.path.splitdrive(path)[0] and not os.path.isabs(path):
+                    raise Problem("outside_root", f"{path} is not an absolute drive path")
+                full = str(win_files.local(entry))
+                if os.path.normcase(full) != os.path.normcase(self.root) and below(full, self.root) is None:
+                    raise Problem("outside_root", f"{path} is outside the root")
+                win_files.unlinked(full)
+            except OSError:
+                raise Problem("outside_root", f"{path} is not a local path in the project") from None
+        real = os.path.realpath(entry)
         if real != self.root and below(real, self.root) is None:
             raise Problem("outside_root", f"{path} is outside the root")
         if kind == "file" and not os.path.isfile(real) or kind == "any" and not os.path.exists(real):
@@ -243,7 +272,7 @@ class Project:
 
     def parts(self, path):
         """The names in a path or in a dotted name of a file, without its ending."""
-        parts = [part for part in re.split(r"[./:]", path) if part]
+        parts = [part for part in re.split(r"[./:]", path.replace(os.sep, "/")) if part]
         return parts[:-1] if len(parts) > 1 and parts[-1] == "slop" else parts
 
     def ending(self, parts, library=True):
@@ -366,7 +395,7 @@ class Project:
 
     def meanings(self, name, chosen=None):
         """What a name can mean, as the files where it can be, the name of a declaration and the name of a part of that. No files stand for all files."""
-        parts = [part for part in re.split(r"[./:]", name) if part]
+        parts = [part for part in re.split(r"[./:]", name.replace(os.sep, "/")) if part]
         for last in (1, 2):
             files = self.ending(self.parts("/".join(parts[:-last])))
             if files and (chosen is None or chosen in files):
@@ -695,6 +724,7 @@ class Tools:
     def folder(self, path):
         """A folder of the project or the library. The end of its path is enough if no other folder ends like that."""
         project = self.project
+        path = path.replace(os.sep, "/")
         if (path + "/").startswith("std/") and not os.path.lexists(os.path.join(project.root, "std")):
             real = os.path.realpath(os.path.join(project.std, path[4:]))
             if (real + os.sep).startswith(project.std + os.sep) and os.path.isdir(real):
@@ -991,7 +1021,7 @@ class Tools:
     def programs(self, path):
         """The tests of a suite and their programs, which have to be part of this project."""
         found = []
-        for number, line in enumerate(Path(self.project.inside(path)).read_bytes().split(b"\n"), 1):
+        for number, line in enumerate(names.read(self.project.inside(path)).split(b"\n"), 1):
             row = line.split(b"\t")
             if len(row) > 1 and not line.startswith(b"#"):
                 try:
@@ -1212,6 +1242,8 @@ class Tools:
                 if why := project.holder(os.path.join(project.root, path)):
                     raise Problem("not_editable", why)
                 for other in files.keys() | plan.keys():
+                    if os.name == "nt" and path != other and os.path.normcase(path) == os.path.normcase(other):
+                        raise Problem("usage", f"{path} and {other} refer to the same file")
                     if path.startswith(other + os.sep) or other.startswith(path + os.sep):
                         raise Problem("usage", f"{path} and {other} can't both be files")
                 plan.setdefault(path, []).append((index, {**edit, "symbol": spell(edit["symbol"])[-1]} if edit.get("symbol") else edit))
@@ -1315,10 +1347,10 @@ class Tools:
         project = self.project
         if why := project.closed.get(os.path.join(project.root, path)):
             raise Problem("not_readable", f"{name}: {why}")
-        if path.split(os.sep)[0] == "std" and project.library == "std/":
+        if os.path.normcase(path.split(os.sep)[0]) == "std" and project.library == "std/":
             raise Problem("outside_root", "std/ is the standard library, which slop_edit doesn't change")
         # The end of a path is enough, unless this could be a new file. Every program has a main, so that says nothing.
-        like = [] if name.startswith("./") else [rest for one in project.ending(project.parts(name)) if (rest := below(one, project.root))]
+        like = [] if name.replace(os.sep, "/").startswith("./") else [rest for one in project.ending(project.parts(name)) if (rest := below(one, project.root))]
         about = edit.get("symbol") or "old_text" in edit
         if len(like) == 1:
             rows = project.declarations(like[0], made[like[0]].new if like[0] in made else before[like[0]][1])
@@ -1514,17 +1546,24 @@ class Tools:
         """Write all files or none, unless somebody has changed one of them."""
         staged, kept, fresh, folders, done = {}, {}, {}, [], []
         old = {os.path.join(self.project.root, path): one.old for path, one in made.items() if one.old is not None}
+        pinned = contextlib.ExitStack()
         try:
             for path, one in made.items():
                 full = os.path.join(self.project.root, path)
                 try:
                     if full in old:
+                        if os.name == "nt":
+                            pinned.enter_context(win_files.parents(full))
                         staged[full], kept[full] = stage(full, one.new, STAGED), None
                         kept[full] = stage(full, one.old, STAGED)
                         continue
                     for folder in reversed([str(folder) for folder in Path(full).parents if not os.path.lexists(folder)]):
+                        if os.name == "nt":
+                            pinned.enter_context(win_files.parents(folder))
                         os.mkdir(folder)
                         folders.append(folder)
+                    if os.name == "nt":
+                        pinned.enter_context(win_files.parents(full))
                     draft = os.path.join(os.path.dirname(full), STAGED + secrets.token_hex(8))
                     with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), "wb") as out:
                         fresh[full] = draft
@@ -1537,7 +1576,7 @@ class Tools:
                     raise Problem("not_editable", f"nothing is saved, because {path} can't be written: {error.strerror}") from None
             for path, one in made.items():
                 full = os.path.join(self.project.root, path)
-                if (Path(full).read_bytes() if os.path.lexists(full) else None) != one.old:
+                if (names.read(full) if os.path.lexists(full) else None) != one.old:
                     raise Problem("stale_context", f"nothing is saved, because {path} has just changed. Look at it again")
             with self.lock:
                 if self.stopped:
@@ -1554,7 +1593,7 @@ class Tools:
                     # A later save belongs to somebody else, even while we're rolling back.
                     path = self.project.label(full)
                     try:
-                        if os.path.samefile(full, fresh[full]) and Path(full).read_bytes() == made[path].new:
+                        if os.path.samefile(full, fresh[full]) and names.read(full) == made[path].new:
                             os.unlink(full)
                         else:
                             stuck.append(path)
@@ -1573,6 +1612,7 @@ class Tools:
                 with contextlib.suppress(OSError):
                     if draft:
                         discard(draft)
+            pinned.close()
             for folder in reversed(folders):
                 with contextlib.suppress(OSError):
                     os.rmdir(folder)
@@ -2157,7 +2197,8 @@ class Server:
                     self.reply(id, result)
                 except (OSError, ValueError):
                     # The client is gone.
-                    os.kill(os.getpid(), signal.SIGTERM)
+                    if os.name != "nt":
+                        os.kill(os.getpid(), signal.SIGTERM)
                     return
             # Programs point at themselves, so they're garbage now. The parsed files stay, and nobody has to look at them again.
             self.tools.work = result = None
@@ -2167,7 +2208,7 @@ class Server:
     def lines(self):
         """The lines of the input, or None in place of one that's too long."""
         kept, long = bytearray(), False
-        for data in arriving(self.input.fileno()):
+        for data in arriving(self.input.fileno(), self.done.is_set if os.name == "nt" else None):
             at = len(kept)
             kept += data
             while (end := kept.find(b"\n", at)) >= 0:
@@ -2204,6 +2245,19 @@ class Server:
                 self.handle(message)
             # Whoever closed the input can still wait for the answers. Without a reader, there's nobody to work for.
             self.waiting.put(None)
+            if os.name == "nt":
+                handle = msvcrt.get_osfhandle(self.output.fileno())
+                while not self.done.wait(.2):
+                    if getattr(self, "disconnected", False):
+                        break
+                    # With stdin closed, the last answer may still be wanted.
+                    # Probe the write end without sending any protocol bytes.
+                    if _winapi.GetFileType(handle) == _winapi.FILE_TYPE_PIPE and self.writing.acquire(False):
+                        try:
+                            _winapi.WriteFile(handle, b"")
+                        finally:
+                            self.writing.release()
+                return
             reader = select.poll()
             # Darwin reports a closed pipe only when polling for writes.
             reader.register(self.output, select.POLLOUT)
@@ -2221,7 +2275,7 @@ class Server:
 
     def finish(self):
         """Let the commands that still run clean up after themselves. Neither a signal nor a client that doesn't read can interrupt this."""
-        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        for number in cover.INTERRUPTS:
             signal.signal(number, lambda number, frame: None)
         with self.lock:
             # A call that the worker has just taken mustn't start any commands after this.
@@ -2234,6 +2288,31 @@ class Server:
 
 def arriving(input, gone=None):
     """What comes in, a piece at a time. A signal ends the wait too, even if it came just before. Now and then, ask whether the client is gone."""
+    if os.name == "nt":
+        # Windows' select only works on sockets. Keep one bounded reader
+        # and let the main thread see Ctrl+C and editor exits between reads.
+        incoming = queue.Queue(maxsize=2)
+
+        def receive():
+            try:
+                while data := os.read(input, 1 << 16):
+                    incoming.put(data)
+            except OSError:
+                pass
+            finally:
+                incoming.put(None)
+
+        threading.Thread(target=receive, daemon=True).start()
+        while True:
+            try:
+                data = incoming.get(timeout=.2)
+            except queue.Empty:
+                if gone and gone():
+                    return
+                continue
+            if data is None:
+                return
+            yield data
     # Python only looks at a signal once a call returns. This pipe makes poll return.
     waker, woken = os.pipe()
     for end in (waker, woken):
@@ -2275,6 +2354,8 @@ def begin(parser, name="slop mcp"):
         pass
     os.close(spare)
     sys.stderr = sys.stderr or open(2, "w", closefd=False)
+    if os.name == "nt":
+        threading.Thread(target=write_log, daemon=True).start()
     args = parser.parse_args()
     if 0 in closed or 1 in closed:
         say("standard input and output must be open", name)
@@ -2282,12 +2363,18 @@ def begin(parser, name="slop mcp"):
     # Only answers go to standard output. Whatever else prints something, also in another process, writes to standard error.
     input, output = os.fdopen(os.dup(0), "rb", 0), os.fdopen(os.dup(1), "wb")
     # A slow client isn't gone.
-    os.set_blocking(output.fileno(), True)
+    if os.name == "nt":
+        for stream in (input, output):
+            os.set_inheritable(stream.fileno(), False)
+            msvcrt.setmode(stream.fileno(), os.O_BINARY)
+    else:
+        os.set_blocking(output.fileno(), True)
     empty = os.open(os.devnull, os.O_RDONLY)
     os.dup2(empty, 0)
     os.dup2(2, 1)
     # Trees can be deep. Python would look for garbage in all of them again and again, so the server says when.
-    threading.stack_size(256 * 1024 * 1024)
+    # Windows CPython requires this to be strictly below 256 MiB.
+    threading.stack_size((128 if os.name == "nt" else 256) << 20)
     gc.disable()
     return args, input, output
 

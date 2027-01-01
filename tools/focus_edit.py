@@ -12,6 +12,9 @@ from fmt import Failed, discard, stage
 from names import CLAUSES, Problem, Program
 from rename import ROOT, complain, deliver, held, shown, swap
 
+if os.name == "nt":
+    from lab import win_files
+
 
 def request(command, args, source=None):
     """Forward compiler diagnostics without losing spans, proof details or witnesses."""
@@ -110,6 +113,8 @@ def save(args, result, confirm, preview):
 
 def edit(args):
     compiler = os.environ["SLOP_FOCUS_EXE"]
+    if args.save and os.name == "nt":
+        win_files.unlinked(args.file)
     if args.save and Path(args.file).is_symlink():
         raise Problem("not_editable", f"cannot save through a link: {args.file}")
     paths = ["--file", args.file]
@@ -135,7 +140,8 @@ def edit(args):
     if args.signature is not None:
         result, after = signature(args, compiler, paths, view)
     else:
-        command = [ROOT / "slop", "focus", args.name] if args.prove else native
+        launcher = os.environ["SLOP_LAUNCHER"] if os.name == "nt" else ROOT / "slop"
+        command = [launcher, "focus", args.name] if args.prove else native
         command += [*base, "--against", revision, "--preview"]
         for option in ("body", "add_case", "bind", "arm", "append_main", "cache_dir"):
             if (value := getattr(args, option)) is not None:

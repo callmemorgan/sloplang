@@ -73,7 +73,13 @@ def split(args):
 
 def native(command, *, stdin=False):
     # Native revisions use the selected executable on hosts without /proc/self/exe.
-    env = dict(os.environ, SLOP_FOCUS_EXE=shutil.which(command[0]) or os.fspath(command[0]))
+    if os.name == "nt":
+        from lab.win32 import executable
+        program = executable(os.fspath(command[0]))
+        command = [program, *command[1:]]
+    else:
+        program = shutil.which(command[0]) or os.fspath(command[0])
+    env = dict(os.environ, SLOP_FOCUS_EXE=program)
     run = subprocess.run(command, stdin=None if stdin else subprocess.DEVNULL,
                          capture_output=True, check=False, env=env)
     if run.returncode == 1 and not run.stdout:
@@ -83,13 +89,24 @@ def native(command, *, stdin=False):
             info = None
         if (isinstance(info, dict) and isinstance(info.get("code"), str)
                 and isinstance(info.get("message"), str)):
+            if os.name == "nt" and info.get("file"):
+                info["file"] = os.path.normpath(info["file"])
             raise Failure(info["code"], info["message"], fields=info)
     if run.returncode or run.stderr:
         lines = run.stderr[:512].decode(errors="replace").strip().splitlines()
         detail = lines[0] if lines else f"exit status {run.returncode}"
         failed = subprocess.CalledProcessError(run.returncode, command, stderr=run.stderr)
         raise Failure("native_check", f"native proof request failed ({detail})", 2) from failed
-    return json.loads(run.stdout)
+    data = json.loads(run.stdout)
+    if os.name == "nt":
+        # The compiler uses '/' even for drive paths. Change only host file
+        # names, never a module identity, an edit, or any bytes under proof.
+        if data.get("file"):
+            data["file"] = os.path.normpath(data["file"])
+        for row in data.get("modules", ()):
+            if isinstance(row, dict) and row.get("path"):
+                row["path"] = os.path.normpath(row["path"])
+    return data
 
 
 def replay_proposal(program, result):

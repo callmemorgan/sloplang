@@ -79,13 +79,20 @@ def tidy(value, labels, key=None):
         return value
     for path, label in labels.items():
         value = value.replace(path, label)
+        if os.name == "nt":
+            value = value.replace(path.replace("\\", "/"), label)
     return claim(value) if key == "goal" else printable(value)
 
 
 def read(path):
-    if not path.is_file():
-        raise verified.Failure("bundle_input", f"expected a WebAssembly library, not {path}", 2)
-    with path.open("rb") as stream:
+    if os.name == "nt":
+        from lab.win_files import regular
+        stream = open(regular(path), "rb")
+    else:
+        if not path.is_file():
+            raise verified.Failure("bundle_input", f"expected a WebAssembly library, not {path}", 2)
+        stream = path.open("rb")
+    with stream:
         data = stream.read(bundle.MAX_FILE+1)
     if len(data) > bundle.MAX_FILE:
         raise verified.Failure("bundle_limit", "this file exceeds the size limit for a library with evidence")
@@ -212,10 +219,16 @@ def local_copy(module):
 
 def expect(program, exports, path, compiler):
     """Hold the library to the contracts that the reader wrote. This needs no Z3 either."""
-    if not path.is_file():
+    if os.name == "nt":
+        from lab.win_files import regular
+        source = open(regular(path), "rb")
+    elif path.is_file():
+        source = nullcontext()
+    else:
         raise verified.Failure("bundle_input", f"expected a Slop file with your contracts, not {path}", 2)
-    wanted = baseline.load(compiler, ROOT, path.absolute(), target=bundle.TARGET, prefer=exports,
-                           evidence=certificates.Evidence(no_z3=True))
+    with source:
+        wanted = baseline.load(compiler, ROOT, path.absolute(), target=bundle.TARGET, prefer=exports,
+                               evidence=certificates.Evidence(no_z3=True))
     names = [fn.base for fn in baseline.interface(wanted) if fn.symbol != "main"]
     if not names:
         raise verified.Failure("empty_baseline", f"{path} has no public function to look for", 2)
@@ -460,7 +473,8 @@ def job(args, folder):
     try:
         raw = read(args.file)
         pins = {path: read(path) for path in args.component or ()}
-        _, _, report = check(raw, os.environ.get("SLOPC") or ROOT/"build/slopc", args.expect, folder, pin=pins.values())
+        compiler = os.environ.get("SLOPC") or ROOT / "build" / ("slopc.exe" if os.name == "nt" else "slopc")
+        _, _, report = check(raw, compiler, args.expect, folder, pin=pins.values())
         # The report names a file. Another process may have replaced it since.
         for path, data in pins.items():
             if read(path) != data:
@@ -505,11 +519,27 @@ def whole(text):
     return int(text)
 
 
-def main():
+def supervised(args):
+    if os.name != "nt":
+        return limits.run(partial(job, args), args.max_seconds, args.max_memory)
+
+    from lab.win32 import workspace
+    # Reparse the original arguments in an isolated interpreter. Only this parent supplies
+    # the private folder. There is no CLI flag that can turn off supervision.
+    start = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+             "from tools.verify import main; main(sys.argv.pop(1))")
+    with workspace() as folder:
+        command = [sys.executable, "-I", "-B", "-X", "utf8", "-c", start, ROOT, folder, *sys.argv[1:]]
+        return limits.run_windows(command, args.max_seconds, args.max_memory)
+
+
+def main(worker_folder=None):
     # Python has no stream for a descriptor that the caller closed. A pipe must not take its number either.
     for name, mode in ("stdin", "r"), ("stdout", "w"), ("stderr", "w"):
         if getattr(sys, name) is None:
             setattr(sys, name, open(os.devnull, mode))
+        if os.name == "nt" and worker_folder is None and mode == "w":
+            getattr(sys, name).reconfigure(encoding="utf-8", newline="\n")
     parser = argparse.ArgumentParser(prog="slop verify", description=__doc__, allow_abbrev=False)
     parser.add_argument("file", type=Path, help="library built with slop wasm --library NAME --certified")
     parser.add_argument("--expect", type=Path, metavar="CONTRACTS.slop",
@@ -525,12 +555,14 @@ def main():
     args = parser.parse_args()
     if args.component and len(set(args.component)) != len(args.component):
         parser.error("supply each --component path once")
+    if worker_folder is not None:
+        limits.work(partial(job, args), worker_folder, sys.stdout.fileno())
     # Leave through the usual cleanup, so an interrupted check keeps no files.
     for number in limits.INTERRUPTS:
         if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
             signal.signal(number, lambda received, _: sys.exit(128+received))
     try:
-        status, parts = limits.run(partial(job, args), args.max_seconds, args.max_memory)
+        status, parts = supervised(args)
     except limits.Exceeded as exc:
         return verified.diagnose(unfinished(exc.kind, args), args.json)
     except limits.Stopped as exc:

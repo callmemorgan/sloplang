@@ -108,10 +108,10 @@ class Finder:
             self.any += "q"
         # The compiler names a file by its path from the folder where imports start, and prints one that is not UTF-8 with
         # replacement characters.
-        self.labels = {plain(item.label if (item.standard or item.locked) and item is not module else os.path.relpath(item.path, base)): item
+        self.labels = {plain(item.label if (item.standard or item.locked) and item is not module else os.path.relpath(item.path, base)).replace(os.sep, "/"): item
                        for item in program.modules.values()}
         self.paths = {plain(path): item for path, item in program.modules.items()}
-        self.sources = {item.path: label.removesuffix(".slop").replace(os.sep, ".") for label, item in self.labels.items()}
+        self.sources = {item.path: label.removesuffix(".slop").replace("/", ".") for label, item in self.labels.items()}
         labels = "|".join(re.escape(label) for label in sorted(self.labels, key=len, reverse=True))
         self.place = re.compile(rf"(?:{labels})\.")
         self.words = re.compile(rf"(?:({labels})\.)?(\w+)|([\[\],])")

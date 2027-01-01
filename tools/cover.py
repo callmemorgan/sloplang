@@ -17,12 +17,22 @@ import tempfile
 import threading
 from types import SimpleNamespace
 
-from names import CLAUSES, MESSAGES, QUOTED, Binding, File, Node, Problem, Program
+from names import CLAUSES, MESSAGES, QUOTED, Binding, File, Node, Problem, Program, below
 from rename import ROOT, compiler, complain, deliver, shown
 
 BUILDERS = 4
 # Start another tool without code from the project. See find_python in the launcher. No tool here needs a package.
-PYTHON = [sys.executable, "-E", "-s", *(["-B"] if sys.dont_write_bytecode else [])]
+if os.name == "nt":
+    from lab import win32, win_files
+    from tools import win_job
+
+    PYTHON = [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "tools/windows_cli.py"), "--script"]
+    LAUNCHER = os.environ.get("SLOP_LAUNCHER") or win32.native("slop")
+    INTERRUPTS = signal.SIGTERM, signal.SIGINT, signal.SIGBREAK
+else:
+    PYTHON = [sys.executable, "-E", "-s", *(["-B"] if sys.dont_write_bytecode else [])]
+    LAUNCHER = str(ROOT / "slop")
+    INTERRUPTS = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
 STATUS = {"PASS": "passed", "FAIL": "failed", "CRASH": "crashed", "TIMEOUT": "timed out"}
 ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{2}|.)")
 VERDICT = re.compile(r"(PASS|FAIL|CRASH|TIMEOUT|OUTPUT LIMIT|ERROR) ([\w.-]+)(?:  .*)?", re.ASCII)
@@ -34,22 +44,41 @@ ASKED = re.compile(rb"if \((try_t_\d+\.tag == 2)\) \{")
 # Every test has its own file with one byte for each branch. The program maps that file, so the bytes
 # are there no matter how it ends. Writing a byte is all that differs from a normal build.
 RECORD = b"""
-#include <fcntl.h>
 #include <stdbool.h>
 #include <stddef.h>
+#ifdef _WIN32
+#include <windows.h>
+extern const wchar_t slop_cover_file[];
+#else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 extern const char slop_cover_file[];
+#endif
 static unsigned char *slop_cover_bytes;
 __attribute__((constructor)) static void slop_cover_open(void) {
+    const size_t size = %d;
+#ifdef _WIN32
+    HANDLE file = CreateFileW(slop_cover_file, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    HANDLE map = file == INVALID_HANDLE_VALUE ? NULL : CreateFileMappingW(file, NULL, PAGE_READWRITE, 0, 0, NULL);
+    void *bytes = map ? MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, size) : NULL;
+    if (map) CloseHandle(map);
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    if (!bytes) {
+        fputs("slop cover: cannot record this test\\n", stderr);
+        _Exit(125);
+    }
+#else
     int file = open(slop_cover_file, O_RDWR | O_CLOEXEC);
-    void *bytes = file < 0 ? MAP_FAILED : mmap(NULL, %d, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+    void *bytes = file < 0 ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
     if (bytes == MAP_FAILED) {
         static const char text[] = "slop cover: cannot record this test\\n";
         if (write(2, text, sizeof(text) - 1)) {}
         _exit(125);
     }
     close(file);
+#endif
     slop_cover_bytes = bytes;
     __atomic_store_n(slop_cover_bytes, 1, __ATOMIC_RELAXED);
 }
@@ -58,6 +87,10 @@ static inline void slop_cover_hit(size_t n) {
 }
 static inline bool slop_cover_test(size_t n, bool yes) { slop_cover_hit(n + !yes); return yes; }
 """
+
+
+def git_program():
+    return win32.executable("git") if os.name == "nt" else "git"
 
 
 def verdicts(result, names):
@@ -136,9 +169,9 @@ class Build:
             if file.path in self.locked:
                 suite.locked[file.path] = locks.holding(file.path).name
                 continue
-            standard = file.path.startswith(suite.std + os.sep)
-            label = os.path.relpath(file.path, suite.std if standard else root)
-            if label.startswith(".." + os.sep):
+            standard = self.program.standard(file.path)
+            label = below(file.path, suite.std if standard else root)
+            if label is None:
                 raise Problem("unsupported", f"{shown(file.path)} is outside {shown(root)}. Pass --root with a folder that contains it")
             self.labels[file.path] = os.path.join("std", label) if standard else self.copy(file.path)
             if not standard or suite.library:
@@ -176,6 +209,8 @@ class Build:
                 raise Problem("does_not_compile", worded(error), file, error["start"], error["end"])
         rows = json.loads(output)["modules"]
         for row in rows:
+            if os.name == "nt":
+                row["path"] = os.path.realpath(row["path"])
             if "\ufffd" in row["path"] and not os.path.exists(row["path"]):
                 raise Problem("unsupported", f"the name of {row['path']} is not UTF-8")
         return rows
@@ -325,8 +360,13 @@ class Build:
             # An import can lead to a file through a link.
             copy = os.path.join(root, os.path.relpath(spelled, self.program.root))
             if spelled not in copies and os.path.realpath(spelled) in copies and not os.path.lexists(copy):
+                real = copies[os.path.realpath(spelled)]
+                if os.name == "nt":
+                    if os.path.normcase(real) == os.path.normcase(copy):
+                        continue
+                    raise Problem("unsupported", f"cannot measure a linked import on Windows: {shown(spelled)}")
                 os.makedirs(os.path.dirname(copy), exist_ok=True)
-                os.symlink(copies[os.path.realpath(spelled)], copy)
+                os.symlink(real, copy)
         files = {file.path: file for file in self.files}
         paths, places, changed = {copy: path for path, copy in copies.items()}, {}, files
         std = os.path.join(folder, "std") if self.suite.library else self.suite.std
@@ -337,7 +377,8 @@ class Build:
             code, error = self.compile(copies[os.path.realpath(self.source)], root, std)
             if code:
                 return code
-            path = paths.get(error.get("file"), "")
+            name = error.get("file")
+            path = paths.get(os.path.realpath(name) if os.name == "nt" and name else name, "")
             start, end = (self.original(files[path], places[path], error[side]) for side in ("start", "end")) if path else (0, 0)
             refused = self.refused(path, start, end)
             if not refused:
@@ -414,15 +455,23 @@ class Commands:
     def __init__(self, folder=None):
         self.lock, self.stopped, self.running, self.folder = threading.Lock(), False, set(), folder
 
-    def run(self, command, folder=None, input=None, group=False):
+    def run(self, command, folder=None, input=None, group=False, *, env=None):
         """Run a command. With `group`, stop its own commands with it, because it doesn't do that itself."""
         process = None
         try:
             with held(), self.lock:
                 if self.stopped:
                     raise Problem("stopped", "stopped")
-                process = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           env=dict(os.environ, TMPDIR=self.folder) if self.folder else None, process_group=0 if group else None)
+                overrides = dict(env or {})
+                if self.folder:
+                    overrides["TMPDIR"] = self.folder
+                    if os.name == "nt":
+                        overrides.update(TEMP=self.folder, TMP=self.folder)
+                start = win_job.Popen if os.name == "nt" else subprocess.Popen
+                options = {"process_group": 0} if group and os.name != "nt" else {}
+                process = start(command, cwd=folder, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=dict(os.environ, **overrides) if overrides else None, **options)
                 process.group = group
                 self.running.add(process)
             output, errors = process.communicate(input)
@@ -435,7 +484,10 @@ class Commands:
                 process.stderr.close()
             raise
         finally:
-            self.running.discard(process)
+            with held(), self.lock:
+                self.running.discard(process)
+                if process and os.name == "nt":
+                    process.close_job()
         return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
     def stop(self):
@@ -445,7 +497,7 @@ class Commands:
                 self.end(process)
 
     def end(self, process):
-        if process.group and process.poll() is None:
+        if os.name != "nt" and process.group and process.poll() is None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGTERM)
         else:
@@ -476,13 +528,15 @@ def held():
 @contextlib.contextmanager
 def temporary(prefix, **options):
     """A temporary folder that goes away again, whenever a signal comes."""
-    with held():
-        made = tempfile.TemporaryDirectory(prefix=prefix, **options)
+    cleanup = contextlib.ExitStack()
     try:
-        yield made.name
+        with held():
+            made = win32.workspace(options.get("dir")) if os.name == "nt" else tempfile.TemporaryDirectory(prefix=prefix, **options)
+            folder = cleanup.enter_context(made)
+        yield folder
     finally:
         with held():
-            made.cleanup()
+            cleanup.close()
 
 
 def leave(number, frame):
@@ -490,14 +544,14 @@ def leave(number, frame):
         HOLD.number = number
         return
     # Another signal mustn't interrupt the cleanup. A command that starts now would inherit SIG_IGN, but not this.
-    for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for each in INTERRUPTS:
         signal.signal(each, lambda number, frame: None)
     sys.exit(128 + number)
 
 
 def handle_signals():
     """Leave like after an error, so that commands stop and temporary files go away. A signal that's ignored stays ignored."""
-    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for number in INTERRUPTS:
         if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
             signal.signal(number, leave)
 
@@ -521,6 +575,8 @@ class Suite:
         if listed.returncode:
             raise Problem("usage", (listed.stderr or listed.stdout).decode(errors="replace").strip().partition("\n")[0])
         names = listed.stdout.decode().split()
+        if os.name == "nt" and (len(set(map(os.path.normcase, names))) != len(names) or not all(map(win_files.component, names))):
+            raise Problem("usage", "choose distinct test names that are valid Windows file names")
         rows = (line.split(b"\t") for line in Path(args.suite).read_bytes().split(b"\n"))
         sources = {row[0].decode(errors="replace"): os.fsdecode(ESCAPE.sub(unescape, row[1]))
                    for row in rows if len(row) > 1 and not row[0].startswith(b"#")}
@@ -531,14 +587,20 @@ class Suite:
         self.locked = {}
 
     def run(self, *options):
-        return self.commands.run([str(ROOT / "slop"), "test", "--no-verify", "--suite", self.args.suite, *options])
+        return self.commands.run([LAUNCHER, "test", "--no-verify", "--suite", self.args.suite, *options])
 
     def cc(self, folder, *options, input=None):
         """Run the C compiler in a folder of ours. It would prefer a header in the current folder, such as one called runtime.h, to Slop's own."""
-        command = os.environ.get("CC") or "cc"
-        flags = ["-std=c11", "-O2", "-ftree-vectorize", "-fstack-clash-protection", "-Wno-unused-command-line-argument",
-                 "-fno-optimize-sibling-calls", "-Wframe-larger-than=262144", "-DSLOP_CHECK_FRAMES", "-pthread"]
-        result = self.commands.run([os.path.abspath(command) if os.sep in command else command, *flags, *options], folder, input, group=True)
+        if os.name == "nt":
+            flags = [*win32.cc(), "-O2"]
+            if "-c" not in options:
+                flags += win32.LIBRARIES
+        else:
+            command = os.environ.get("CC") or "cc"
+            flags = [os.path.abspath(command) if os.sep in command else command, "-std=c11", "-O2", "-ftree-vectorize",
+                     "-fstack-clash-protection", "-Wno-unused-command-line-argument", "-fno-optimize-sibling-calls",
+                     "-Wframe-larger-than=262144", "-DSLOP_CHECK_FRAMES", "-pthread", "-I", str(ROOT / "bootstrap")]
+        result = self.commands.run([*flags, *options], folder, input, group=True)
         if result.returncode:
             text = result.stderr.decode(errors="replace").strip()
             raise Problem("build", f"the C compiler failed: {text[:4000]}")
@@ -548,14 +610,23 @@ class Suite:
         work = tempfile.mkdtemp(dir=folder)
         build = Build(self, source)
         code, found = build.generate(work)
-        self.cc(work, "-w", "-I", str(ROOT / "bootstrap"), "-x", "c", "-c", "-", "-o", os.path.join(work, "program.o"), input=code)
+        self.cc(work, "-w", "-x", "c", "-c", "-", "-o", os.path.join(work, "program.o"), input=code)
         for name in tests:
             data = os.path.join(folder, "data", name)
             Path(data).write_bytes(bytes(build.count))
-            text = "".join(f"\\{byte:03o}" for byte in os.fsencode(data))
             file = os.path.join(work, "file.c")
-            Path(file).write_text(f'const char slop_cover_file[] = "{text}";\n')
-            self.cc(work, file, os.path.join(work, "program.o"), "-lm", "-o", os.path.join(folder, "built", name))
+            if os.name == "nt":
+                units = memoryview(("\\\\?\\" + data).encode("utf-16-le")).cast("H")
+                Path(file).write_bytes(f'const unsigned short slop_cover_file[] = {{{",".join(map(str, units))},0}};\n'.encode())
+            else:
+                text = "".join(f"\\{byte:03o}" for byte in os.fsencode(data))
+                Path(file).write_text(f'const char slop_cover_file[] = "{text}";\n')
+            # Give Zig an .exe output, but publish the exact name the runner asks for.
+            destination = os.path.join(folder, "built", name)
+            output = os.path.join(work, "program.exe") if os.name == "nt" else destination
+            self.cc(work, file, os.path.join(work, "program.o"), "-lm", "-o", output)
+            if output != destination:
+                os.rename(output, destination)
         shutil.rmtree(work)
         return build, found
 
@@ -609,7 +680,7 @@ def changed(revision, files):
         folder, name = os.path.split(path)
 
         def git(*command):
-            return subprocess.run(["git", "-C", folder, *command], capture_output=True, check=False)
+            return subprocess.run([git_program(), "-C", folder, *command], capture_output=True, check=False)
         commit = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{revision}^{{commit}}").stdout.decode().strip()
         if not re.fullmatch(r"[0-9a-f]+", commit):
             outside = git("rev-parse", "--git-dir").returncode

@@ -38,6 +38,10 @@ import receipt
 import refs
 from rename import choose, joined, load, permit, repository, spelling
 
+if os.name == "nt":
+    import _winapi
+    from lab import win_files
+
 # Check a single edit promptly. Give a burst of keystrokes more time to settle.
 PAUSE, TYPING = .1, .2
 # The longest header of a message, the most suggestions for a hole, and after how many answers to look for garbage.
@@ -70,7 +74,7 @@ HEAD = re.compile(rb"\s*(?:pub\s+)?(?:fn|type)\s+(\w+)")
 MAIN = b"\nfn main()->Unit = ()\n"
 
 try:
-    TRIM = getattr(ctypes.CDLL(None), "malloc_trim", None)
+    TRIM = getattr(ctypes.CDLL(None), "malloc_trim", None) if os.name != "nt" else None
 except OSError:
     TRIM = None
 
@@ -332,8 +336,7 @@ class View(Project):
         self.outer = folder
         os.makedirs(folder := os.path.join(folder, os.path.basename(self.disk.root) or "root"))
         super().__init__(folder, self.disk.std)
-        inside = os.path.relpath(self.disk.std, self.disk.root)
-        self.inside = None if inside.split(os.sep)[0] == ".." else inside
+        self.inside = "." if self.disk.std == self.disk.root else below(self.disk.std, self.disk.root)
         self.std = self.std_root = self.disk.std if self.inside is None else os.path.join(self.root, self.inside)
         self.library = self.disk.library
         # The files in the copy, the state that it was made from, what the names in it mean, the sources that are worth keeping parsed, and why a file is missing.
@@ -683,6 +686,8 @@ def import_edits(source, mod_path, symbol, unit, lines=None):
 
 def importable(path):
     """The parts of an import that leads to a path, or None if there can't be one."""
+    if path:
+        path = path.replace("/", os.sep)  # Package paths always use /.
     if not path or not path.endswith(".slop") or hidden(path):
         return None
     parts = path[:-5].split(os.sep)
@@ -946,9 +951,21 @@ class Server(mcp_server.Server):
 
     def alone(self):
         """Whether the editor has died without telling. Some keep the pipes open in another process."""
+        if os.name == "nt" and self.disconnected:
+            return True
         process = self.client.get("process")
         if process is None:
             return False
+        if os.name == "nt":
+            # os.kill(pid, 0) would terminate the editor on Windows.
+            try:
+                handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, process)
+            except (OSError, OverflowError) as error:
+                return getattr(error, "winerror", None) == 87  # ERROR_INVALID_PARAMETER
+            try:
+                return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
+            finally:
+                _winapi.CloseHandle(handle)
         try:
             os.kill(process, 0)
         except ProcessLookupError:
@@ -1059,6 +1076,14 @@ class Server(mcp_server.Server):
         """The path in a URI. None for text that isn't in a file."""
         found = not SURROGATE.search(uri) and re.fullmatch(r"(?i:file)://(?:localhost)?(/[^?#]*)", uri)
         path = found and os.fsdecode(unquote_to_bytes(found[1]))
+        if os.name == "nt":
+            # Editors send both file:///C:/... and file:///c%3A/...
+            if not path or not re.match(r"^/[a-zA-Z]:/", path):
+                return None
+            try:
+                return str(win_files.local(path[1:]))
+            except OSError:
+                return None
         return None if not path or "\0" in path else path
 
     def path(self, uri):
@@ -1074,6 +1099,8 @@ class Server(mcp_server.Server):
             if (rest := below(path, real)) is not None:
                 path = os.path.join(spelled, rest)
                 break
+        if os.name == "nt":
+            return Path(path).as_uri()
         return "file://" + quote(os.fsencode(path), safe="/~!$&'()*+,;=@")
 
     def home(self, path):
@@ -1323,7 +1350,8 @@ class Server(mcp_server.Server):
         except (OSError, ValueError):
             # Wake the reader too. A closed pipe is an editor disconnect, even if we noticed it while answering.
             self.disconnected = True
-            os.kill(os.getpid(), signal.SIGTERM)
+            if os.name != "nt":
+                os.kill(os.getpid(), signal.SIGTERM)
         self.answered += 1
         if self.answered > SWEEP:
             # It isn't quiet yet, and a check can be in the middle of its work.

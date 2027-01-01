@@ -1,8 +1,8 @@
 """Run a job in a process of its own that has to finish within limits.
 
-The job and the programs it starts share a process group, so the parent can
-stop them all at once. Every process gets its own allowance of processor time
-and memory. The parent also watches the clock, which covers the whole group.
+The job and the programs it starts share a process group or a Windows job
+object. Every process gets its own allowance of processor time and memory.
+The parent also watches the clock, which covers the whole group.
 """
 
 from contextlib import suppress
@@ -11,7 +11,6 @@ import math
 import os
 from pathlib import Path
 import re
-import resource
 import select
 import shutil
 import signal
@@ -22,6 +21,9 @@ import threading
 import time
 import traceback
 
+if os.name != "nt":
+    import resource
+
 
 SECONDS = 300  # processor time
 MEMORY = 1024  # MiB of addresses
@@ -30,7 +32,7 @@ CLOCK = 12
 MOST = 10**9
 # How the child exits. A finished job adds its own status from 0 to 2, so a stray exit(0) never looks like an answer.
 STOPPED, NO_MEMORY, NO_TIME, DONE = 70, 71, 72, 80
-INTERRUPTS = signal.SIGHUP, signal.SIGINT, signal.SIGTERM
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM) if os.name == "nt" else (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 class Exceeded(Exception):
@@ -51,7 +53,7 @@ def cause(error):
         if isinstance(error, MemoryError) or getattr(error, "errno", None) == errno.ENOMEM:
             return "memory"
         if isinstance(error, subprocess.CalledProcessError):
-            if error.returncode == -signal.SIGXCPU:
+            if os.name != "nt" and error.returncode == -signal.SIGXCPU:
                 return "seconds"
             if error.stderr == b"bootstrap failure: out of memory\n":
                 return "memory"
@@ -69,6 +71,8 @@ def restrict(kind, most, spare=0):
 
 def outside(kind):
     """The limit that this process already had, in seconds or MiB. A shell sets one with ulimit."""
+    if os.name == "nt":
+        return math.inf
     number, shift = {"seconds": (resource.RLIMIT_CPU, 0), "memory": (resource.RLIMIT_AS, 20)}[kind]
     found = resource.getrlimit(number)[0]
     return math.inf if found == resource.RLIM_INFINITY else found >> shift
@@ -93,29 +97,34 @@ def bug(error):
     return f"{ascii(error)[:500]} at {', '.join(f'{Path(place.filename).name}:{place.lineno}' for place in places)}"
 
 
-def work(job, folder, answer, lifeline, seconds, memory):
+def work(job, folder, answer, lifeline=None, seconds=None, memory=None):
     """Do the job as the child, then leave. The status counts only after every word has been sent."""
     status = STOPPED
     try:
-        for number in (*INTERRUPTS, signal.SIGXCPU):
-            if number == signal.SIGXCPU or signal.getsignal(number) != signal.SIG_IGN:
-                signal.signal(number, signal.SIG_DFL)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGXCPU])
-        # The system hangs up on a paused group when its parent dies. This process still has to clean up then.
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        os.setpgid(0, 0)
-        threading.Thread(target=follow, args=(lifeline, folder), daemon=True).start()
-        # A process that runs out of time would leave a core file.
-        restrict(resource.RLIMIT_CORE, 0)
-        restrict(resource.RLIMIT_CPU, seconds, 5)
-        try:
-            restrict(resource.RLIMIT_AS, memory << 20)
-        except (OSError, ValueError):
-            # macOS has this limit in name only and can refuse to set it.
-            if sys.platform.startswith("linux"):
-                raise
-        sys.stdout, sys.stderr = (open(answer, "w", encoding=stream.encoding, errors=stream.errors, closefd=False)
-                                  for stream in (sys.stdout, sys.stderr))
+        if os.name == "nt":
+            # The parent assigned the job and connected both streams before resuming us.
+            for stream in (sys.stdout, sys.stderr):
+                stream.reconfigure(encoding="utf-8", newline="\n")
+        else:
+            for number in (*INTERRUPTS, signal.SIGXCPU):
+                if number == signal.SIGXCPU or signal.getsignal(number) != signal.SIG_IGN:
+                    signal.signal(number, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGXCPU])
+            # The system hangs up on a paused group when its parent dies. This process still has to clean up then.
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            os.setpgid(0, 0)
+            threading.Thread(target=follow, args=(lifeline, folder), daemon=True).start()
+            # A process that runs out of time would leave a core file.
+            restrict(resource.RLIMIT_CORE, 0)
+            restrict(resource.RLIMIT_CPU, seconds, 5)
+            try:
+                restrict(resource.RLIMIT_AS, memory << 20)
+            except (OSError, ValueError):
+                # macOS has this limit in name only and can refuse to set it.
+                if sys.platform.startswith("linux"):
+                    raise
+            sys.stdout, sys.stderr = (open(answer, "w", encoding=stream.encoding, errors=stream.errors, closefd=False)
+                                      for stream in (sys.stdout, sys.stderr))
         done = job(folder)
         sys.stdout.flush()
         sys.stderr.flush()
@@ -193,7 +202,54 @@ def run(job, seconds=SECONDS, memory=MEMORY):
     finally:
         for number, handler in handlers.items():
             signal.signal(number, handler)
-    if status in (NO_TIME, -signal.SIGXCPU):
+    return answer_for(status, parts)
+
+
+def run_windows(command, seconds, memory):
+    """Capture the worker's answer while enforcing the same wall and output limits as collect()."""
+    from tools.win_job import Popen
+
+    parts, failed = [], []
+    deadline = time.monotonic() + CLOCK * seconds
+    with Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+               seconds=seconds, memory=memory, bufsize=0) as child:
+        # select() on Windows cannot wait on a pipe. Only this thread blocks on I/O.
+        def read():
+            size = 0
+            try:
+                while part := child.stdout.read(1 << 16):
+                    size += len(part)
+                    if size > memory << 20:
+                        raise Exceeded("memory")
+                    parts.append(part)
+            except BaseException as error:
+                failed.append(Exceeded("memory") if isinstance(error, MemoryError) else error)
+                child.terminate()
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            while True:
+                status = child.poll()
+                if reason := child.limit():
+                    raise Exceeded(reason)
+                if time.monotonic() >= deadline:
+                    raise Exceeded("clock")
+                if status is not None:
+                    break
+                with suppress(subprocess.TimeoutExpired):
+                    child.wait(timeout=0.05)
+        finally:
+            # Closing the job also ends any descendants that still hold the pipe.
+            child.close_job()
+            reader.join()
+        if failed:
+            raise failed[0]
+        return answer_for(child.returncode, parts)
+
+
+def answer_for(status, parts):
+    if status == NO_TIME or os.name != "nt" and status == -signal.SIGXCPU:
         raise Exceeded("seconds")
     if status == NO_MEMORY:
         raise Exceeded("memory")
@@ -205,6 +261,9 @@ def run(job, seconds=SECONDS, memory=MEMORY):
 
 def peak():
     """The most memory that this process has used, in MiB."""
+    if os.name == "nt":
+        from tools.win_job import peak as windows_peak
+        return windows_peak(-1) >> 20  # GetCurrentProcess pseudo-handle
     with suppress(OSError):
         # On Linux, getrusage also counts the program that started this one.
         if found := re.search(r"VmHWM:\s*(\d+)", Path("/proc/self/status").read_text()):
@@ -221,8 +280,9 @@ class Meter:
 
     def __init__(self):
         # Linux can lower an earlier peak to what the process holds now.
-        with suppress(OSError):
-            Path("/proc/self/clear_refs").write_text("5")
+        if sys.platform.startswith("linux"):
+            with suppress(OSError):
+                Path("/proc/self/clear_refs").write_text("5")
         self.before = os.times()
 
     def warnings(self):

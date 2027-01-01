@@ -5,11 +5,10 @@ from importlib import metadata, util
 import json
 import os
 from pathlib import Path
-import resource
 import shlex
 import sys
 
-from cache_cli import ROOT, cache, inspect_directory, limit_bytes
+from cache_cli import ROOT, UNSUPPORTED, cache, inspect_directory, limit_bytes
 
 
 def executable(command, *, trusted=None):
@@ -54,7 +53,9 @@ def z3_version():
 
 def cache_issues(path):
     if not cache.SUPPORTED:
-        yield "The shared cache needs Linux or macOS."
+        yield UNSUPPORTED
+        return
+    import resource
     try:
         if limit_bytes() <= 0:
             yield "Set SLOP_CACHE_MAX_GB to a positive size or unset it."
@@ -75,10 +76,23 @@ def cache_issues(path):
         yield "A file size limit is set. Run ulimit -f unlimited if permitted."
 
 
-def diagnose():
-    path = cache.cache_directory()
-    reasons = list(cache_issues(path))
-    hints = []
+def windows_tools():
+    from lab import win32
+
+    def find(program, *args):
+        try:
+            return program(*args)
+        except (OSError, ValueError):
+            return None
+
+    compiler = find(win32.cc)
+    return {"slopc": find(win32.executable, os.environ.get("SLOPC") or win32.native("slopc")),
+            "slop-verify": find(win32.executable, win32.native("slop-verify")),
+            "cc": compiler[0] if compiler else None, "Python": sys.version.split()[0],
+            "Z3": z3_version(), "zig": find(win32.zig)}
+
+
+def posix_tools():
     # Prefer the matching compiler and verifier. Only Slop's own virtual
     # environment can supply a bundled Zig, never the project's .venv.
     compiler = os.environ.get("SLOPC")
@@ -100,8 +114,19 @@ def diagnose():
             if binary.is_file() and os.access(binary, os.X_OK):
                 tools["zig"] = str(binary)
                 break
+    return tools
+
+
+def diagnose():
+    path = cache.cache_directory()
+    reasons = list(cache_issues(path))
+    hints = []
+    tools = windows_tools() if os.name == "nt" else posix_tools()
+    if os.name == "nt":
+        hints.append("Windows supports source and WebAssembly proofs, but not PE/COFF machine-code proofs.")
     if not tools["slop-verify"]:
-        hints.append("For native proof replay, build slop-verify with make build/slop-verify in a Slop checkout.")
+        build = "tools/windows.ps1" if os.name == "nt" else "make build/slop-verify"
+        hints.append(f"For native proof replay, build slop-verify with {build} in a Slop checkout.")
     if not tools["Z3"]:
         hints.append("For default verification, install lab/verification-requirements.txt with this Python.")
     if not tools["zig"]:

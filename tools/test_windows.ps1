@@ -402,3 +402,4 @@ fn main()->usize = match open_regular(arg(0)) {
     [IO.Directory]::Delete($work, $true)
 }
 Write-Output 'Windows path, certificate, stack and file identity checks passed.'
+& "$PSScriptRoot/test_windows_cli.ps1" -Zig $Zig -Bundle $Bundle

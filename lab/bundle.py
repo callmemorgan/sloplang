@@ -10,6 +10,7 @@ from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 
@@ -162,23 +163,32 @@ def carried_rows(name, source, packages):
     return rows
 
 
+def path_component(part):
+    if os.name == "nt":
+        from lab.win_files import component
+        return component(part)
+    return part not in ("", ".", "..") and "\\" not in part
+
+
 def valid_package_path(path):
     if path == MANIFEST:
         return True
     if type(path) is not str or not path or len(path) > MAX_NAME * 2 or not path.endswith(".slop"):
         return False
-    if path.startswith("/") or "\\" in path or "\0" in path:
+    if "\0" in path:
         return False
-    return all(part not in ("", ".", "..") for part in path.split("/"))
+    return all(map(path_component, path.split("/")))
 
 
 def check_packages(packages, package_files, modules):
     if type(packages) is not dict or not 0 < len(packages) <= MAX_MODULES:
         refuse("expected a bounded table of locked packages", "bundle_packages")
     for name, digest in packages.items():
-        if (type(name) is not str or name == "std" or not NAME.fullmatch(name)
+        if (type(name) is not str or name == "std" or not NAME.fullmatch(name) or not path_component(name)
                 or type(digest) is not str or not re.fullmatch("[0-9a-f]{64}", digest)):
             refuse("expected package names with lowercase SHA-256 lock digests", "bundle_packages")
+    if len({os.path.normcase(name) for name in packages}) != len(packages):
+        refuse("two locked packages share a directory", "bundle_packages")
     if type(package_files) is not list and type(package_files) is not tuple:
         refuse("expected the locked package files", "bundle_packages")
     if len(package_files) > MAX_PACKAGE_FILES:
@@ -188,9 +198,9 @@ def check_packages(packages, package_files, modules):
     for row in package_files:
         package = row.package if isinstance(row, PackageFile) else row["package"]
         path = row.path if isinstance(row, PackageFile) else row["path"]
-        if package not in packages or not valid_package_path(path) or (package, path) in seen:
+        if package not in packages or not valid_package_path(path) or (package, os.path.normcase(path)) in seen:
             refuse("expected distinct package files inside their locked package", "bundle_packages")
-        seen.add((package, path))
+        seen.add((package, os.path.normcase(path)))
         by_package.setdefault(package, []).append(row)
     for name, digest in packages.items():
         files = dict((row.path, row.source) if isinstance(row, PackageFile)
@@ -229,7 +239,9 @@ def check_names(modules):
     spelling = {}
     for file in files:
         for place in (file, *file.parents):
-            if spelling.setdefault(str(place).lower(), place) != place:
+            # WindowsPath.__eq__ already folds case, so compare the spellings.
+            text = str(place)
+            if spelling.setdefault(text.lower(), text) != text:
                 refuse("two import paths differ only in case", "bundle_names")
 
 
@@ -566,15 +578,30 @@ def parse_manifest(text):
     return rows
 
 
+def linked(path):
+    if os.name == "nt":
+        from lab.win_files import reparse
+        return reparse(path)
+    return path.is_symlink()
+
+
+def source_bytes(path):
+    if os.name == "nt":
+        from lab.win_files import regular
+        with open(regular(path), "rb") as stream:
+            return stream.read()
+    return path.read_bytes()
+
+
 def read_manifest(folder):
     """The rows of the manifest in a folder, or None if there is none. A link can't stand in for it."""
     manifest = Path(folder) / MANIFEST
-    if not manifest.is_symlink() and not manifest.exists():
+    if not linked(manifest) and not manifest.exists():
         return None
-    if manifest.is_symlink() or not manifest.is_file():
+    if linked(manifest) or not manifest.is_file():
         refuse("expected a regular slop.packages manifest for the locked packages", "bundle_packages")
     try:
-        rows = parse_manifest(manifest.read_bytes().decode("utf-8"))
+        rows = parse_manifest(source_bytes(manifest).decode("utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         raise Failure("bundle_packages", "cannot read slop.packages", 2) from exc
     if len({row[0] for row in rows}) != len(rows):
@@ -595,13 +622,18 @@ def locate(root):
             sibling = directory.startswith("../")
             body = directory[3:] if sibling else directory
             parts = body.split("/")
-            if not body or any(part in ("", ".", "..") or "\\" in part for part in parts):
+            if not body or not all(map(path_component, parts)):
                 refuse(f"expected a relative directory for package {name} in slop.packages", "bundle_packages")
             base = folder.parent if sibling else folder
             target = base.joinpath(*parts)
-            if target.is_symlink() or not target.is_dir():
+            if linked(target) or not target.is_dir():
                 refuse(f"expected a package directory without symlinks for {name}", "bundle_packages")
-            row = target.resolve(), digest
+            if os.name == "nt":
+                from lab.win_files import directory as pinned
+                with pinned(target):
+                    row = target.resolve(), digest
+            else:
+                row = target.resolve(), digest
             if found.setdefault(name, row) != row:
                 refuse(f"two manifests disagree about package {name}", "bundle_packages")
             if found[name] is row:
@@ -625,21 +657,21 @@ def package_dirs(root, packages):
 def scan_package(name, directory):
     """Carry every .slop file of a locked tree and what it locks itself, refusing links and escapes."""
     directory = Path(directory)
-    if directory.is_symlink():
+    if linked(directory):
         refuse(f"expected a package directory without symlinks for {name}", "bundle_packages")
     files = []
     for current, dirs, names in directory.walk():
         for entry in dirs:
-            if (current / entry).is_symlink():
+            if linked(current / entry):
                 refuse(f"found a symlinked directory in package {name}", "bundle_packages")
         for filename in names:
             if not filename.endswith(".slop"):
                 continue
             path = current / filename
             rel = path.relative_to(directory).as_posix()
-            if path.is_symlink() or not path.is_file():
+            if linked(path) or not path.is_file():
                 refuse(f"expected regular package sources in {name} at {rel}", "bundle_packages")
-            files.append(PackageFile(name, rel, path.read_bytes()))
+            files.append(PackageFile(name, rel, source_bytes(path)))
     files.sort(key=lambda row: tuple(part.encode() for part in row.path.split("/")))
     if rows := read_manifest(directory):
         files.append(PackageFile(name, MANIFEST, package_manifest(rows)))

@@ -24,7 +24,7 @@ def main():
             if os.path.lexists(folder / name):
                 raise FileExistsError(f"{folder / name} already exists")
         for name, contents in FILES.items():
-            with (folder / name).open("x", encoding="utf-8") as output:
+            with (folder / name).open("x", encoding="utf-8", newline="\n") as output:
                 output.write(contents)
     except OSError as error:
         print(f"slop init: {error}", file=sys.stderr)

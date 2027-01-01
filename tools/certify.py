@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,8 +46,8 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
     else:
         protect(report, output)
         data, _ = verified.replay_generated(command, report, evidence, library=library is not None)
-        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-cert-") as work:
-            candidate = Path(work)/"proof"
+        with verified.output_workspace(output, ".slop-cert-") as work:
+            candidate = work/"proof"
             candidate.write_bytes(data)
             verified.confirm(command, report["revision"], report)
             protect(report, output)
@@ -74,7 +73,7 @@ def main():
     dest.add_argument("--recheck", type=Path, help="regenerate every question and check the proof without solver queries")
     args = parser.parse_args()
     try:
-        report = certify(args.file, compiler=os.environ.get("SLOPC") or ROOT / "build/slopc",
+        report = certify(args.file, compiler=verified.default_compiler(),
                          output=args.output, recheck=args.recheck, root=args.root, std_root=args.std_root,
                          target=args.target, library=args.library, no_z3=args.no_z3)
         if args.json:

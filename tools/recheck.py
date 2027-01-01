@@ -18,7 +18,7 @@ import signal
 from statistics import median
 import subprocess
 import sys
-from time import monotonic, perf_counter_ns
+from time import monotonic, perf_counter_ns, sleep
 
 from .diagnostics import Diagnostic, locate, native
 from .focus import AmbiguousEdit, Program, replace_once
@@ -58,11 +58,60 @@ def _header(line, size, files=None):
                 # Never open a path supplied by the child. A dependency's
                 # offsets can lie well past the end of the edited entry.
                 path = meta.get("file")
+                if os.name == "nt" and isinstance(path, str):
+                    path = meta["file"] = os.path.normpath(path)
                 if isinstance(path, str) and path in files and meta["end"] <= len(files[path]):
                     mapped = locate(meta, path, files[path], files[path])
                     if all(type(meta.get(k)) is int and meta[k] == mapped[k] for k in ("line", "column")):
                         return mapped
     raise SessionError("invalid session response")
+
+
+class WindowsPipes:
+    """Windows select() only accepts sockets. A timer bounds blocked writes too."""
+
+    def __init__(self, process, timeout):
+        import ctypes
+        from ctypes import wintypes
+        import threading
+        self.timer = threading.Timer(timeout, process.kill)
+        self.peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+        self.peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID,
+                              ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID)
+        self.pipes = {}
+
+    def __enter__(self):
+        self.timer.start()
+        return self
+
+    def __exit__(self, *args):
+        self.timer.cancel()
+        self.timer.join()
+
+    def register(self, stream, mask):
+        self.pipes[stream] = selectors.SelectorKey(stream, stream.fileno(), mask, None)
+
+    def unregister(self, stream):
+        del self.pipes[stream]
+
+    def select(self, timeout):
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+        available = wintypes.DWORD()
+        until = monotonic() + timeout
+        while monotonic() < until:
+            ready = []
+            for key in self.pipes.values():
+                # A broken pipe also needs a read to report EOF.
+                if (key.events == selectors.EVENT_WRITE or
+                        not self.peek(msvcrt.get_osfhandle(key.fd), None, 0, None, ctypes.byref(available), None)
+                        or available.value):
+                    ready.append((key, key.events))
+            if ready:
+                return ready
+            sleep(.001)
+        return []
 
 
 def _exchange(process, data, timeout, files=None):
@@ -71,7 +120,7 @@ def _exchange(process, data, timeout, files=None):
     deadline = monotonic() + timeout
     pending = memoryview(f"{len(data)}\n".encode() + data)
     buf, meta = bytearray(), None
-    with selectors.DefaultSelector() as events:
+    with (WindowsPipes(process, timeout) if os.name == "nt" else selectors.DefaultSelector()) as events:
         events.register(process.stdin, selectors.EVENT_WRITE)
         events.register(process.stdout, selectors.EVENT_READ)
         events.register(process.stderr, selectors.EVENT_READ)
@@ -163,10 +212,15 @@ class Session:
         self.has_generic_functions = any(p.function_templates.values())
         self.fixed = sum(not generic for generic in p.function_templates.values())
         self.total = 0  # No definitions are eligible for reuse on the first frame.
-        self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, bufsize=0, start_new_session=True)
-        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
-            os.set_blocking(stream.fileno(), False)
+        if os.name == "nt":
+            from tools.win_job import Popen
+        else:
+            Popen = subprocess.Popen
+        self.process = Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, bufsize=0, start_new_session=os.name != "nt")
+        if os.name != "nt":
+            for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+                os.set_blocking(stream.fileno(), False)
         self.baseline = self._compile(p.data)
         self.total = self.baseline.checked
 
@@ -212,7 +266,10 @@ class Session:
         finally:
             if child.returncode is None:
                 try:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    if os.name == "nt":
+                        child.kill()
+                    else:
+                        os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 except PermissionError:
@@ -220,6 +277,8 @@ class Session:
                     if child.poll() is None:
                         raise
                 child.wait()
+            if os.name == "nt":
+                child.close_job()
             for stream in (child.stdin, child.stdout, child.stderr):
                 stream.close()
 

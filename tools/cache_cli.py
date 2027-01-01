@@ -14,6 +14,8 @@ if not __package__:
 
 from lab import shared_cache as cache
 
+UNSUPPORTED = "The shared cache needs Linux or macOS."
+
 
 @contextmanager
 def inspect_directory(path):
@@ -80,6 +82,11 @@ def usage(fd):
 
 def manage(action):
     path = cache.cache_directory()
+    if not cache.SUPPORTED:
+        # Even an explicitly selected path cannot establish private ownership
+        # or locking on this platform. Never inspect it or remove its entries.
+        return {"directory": str(path) if path else None, "limit_bytes": limit_bytes(), "enabled": False,
+                "reason": UNSUPPORTED, **usage(None), "removed": 0}
     if path is None:
         raise ValueError("Set SLOP_CACHE_DIR to an absolute path outside a checkout.")
     limit = limit_bytes()
@@ -113,9 +120,13 @@ def main():
     if args.json:
         print(json.dumps(data))
     else:
-        print(data["directory"])
+        if data["directory"]:
+            print(data["directory"])
         if not data["enabled"]:
             print("Cache disabled.")
+        if "reason" in data:
+            print(data["reason"])
+            return
         if args.action != "status":
             print(f"Removed {data['removed']} entries.")
         print(f"{data['entries']} entries, {data['bytes']} bytes (limit {data['limit_bytes']} bytes)")

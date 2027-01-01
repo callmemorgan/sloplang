@@ -30,6 +30,9 @@ from tools.fuzzing.harness import Stopped, Undecided  # noqa: E402
 from tools.fuzzing.syntax import NoCompiler, Program, Rejected, TooLong, Unsupported, walk  # noqa: E402
 from tools.fuzzing.values import decode, encode, fits, show  # noqa: E402
 
+if os.name == "nt":
+    from lab import win32
+
 
 NOT_A_PROOF = "This is a test, not a proof."
 # Try every input when there are at most this many.
@@ -362,10 +365,14 @@ def written(fn, values):
 def command_line(options, fn, values):
     """The command that runs one input again."""
     here = Path.cwd()
-    launcher = "./slop" if here == ROOT else str(ROOT / "slop")
-    # Another compiler might not show the failure.
-    tools = [f"{name}={os.environ[name]}" for name in ("SLOPC", "CC") if os.environ.get(name)]
-    parts = [*(["env", *tools] if tools else []), launcher, "fuzz", spelled(options.file), fn.name]
+    if os.name == "nt":
+        parts = [os.environ["SLOP_LAUNCHER"]]
+    else:
+        launcher = "./slop" if here == ROOT else str(ROOT / "slop")
+        # Another compiler might not show the failure.
+        tools = [f"{name}={os.environ[name]}" for name in ("SLOPC", "CC") if os.environ.get(name)]
+        parts = [*(["env", *tools] if tools else []), launcher]
+    parts += ["fuzz", spelled(options.file), fn.name]
     for flag, value in (("--root", options.root), ("--std-root", options.std_root)):
         if value:
             parts += [flag, spelled(value)]
@@ -374,7 +381,11 @@ def command_line(options, fn, values):
     # Plain ASCII survives copying from a terminal. fish reads \\ and \' inside
     # single quotes, so spell a backslash and a quote as JSON escapes too.
     text = json.dumps(written(fn, values), separators=(",", ":")).replace("\\\\", "\\u005c").replace("'", "\\u0027")
-    return shlex.join([*parts, "--input", text])
+    parts += ["--input", text]
+    if os.name == "nt":
+        # A literal PowerShell argument doubles an embedded single quote.
+        return "& " + " ".join("'" + part.replace("'", "''") + "'" for part in parts)
+    return shlex.join(parts)
 
 
 def spelled(path):
@@ -564,7 +575,7 @@ def parser():
 
 def main(arguments=None):
     options = parser().parse_args(arguments)
-    compiler = Path(os.environ.get("SLOPC") or ROOT / "build/slopc")
+    compiler = Path(os.environ.get("SLOPC") or (win32.native("slopc") if os.name == "nt" else ROOT / "build/slopc"))
     reports, status = [], 0
     try:
         program = Program(compiler, ROOT, options.file, options.root, options.std_root)
@@ -602,7 +613,7 @@ def main(arguments=None):
 
 if __name__ == "__main__":
     # A signal has to stop the program under test too, and remove the temporary files.
-    for number in (signal.SIGTERM, signal.SIGHUP):
+    for number in (signal.SIGTERM, signal.SIGBREAK if os.name == "nt" else signal.SIGHUP):
         signal.signal(number, lambda number, _: sys.exit(128 + number))
     try:
         sys.exit(main())

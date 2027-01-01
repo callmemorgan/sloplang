@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import os
 
 from . import division_kernel, integer_kernel as kernel, product_kernel, slice_terms
 from .focus_proof import Failure
@@ -24,10 +25,20 @@ MAX_WORK = 20_000_000
 OPTIONAL_WORK = 1_000_000  # For one question that may stay open
 
 
-def read(path):
+def open_regular(path, *, kind="certificate_input", name="certificate file", status=2):
+    if os.name == "nt":
+        from lab.win_files import regular
+        try:
+            return open(regular(path), "rb")
+        except OSError as exc:
+            raise Failure(kind, f"expected a regular {name}", status) from exc
     if path.is_symlink() or not path.is_file():
-        raise Failure("certificate_input", "expected a regular certificate file", 2)
-    with path.open("rb") as stream:
+        raise Failure(kind, f"expected a regular {name}", status)
+    return path.open("rb")
+
+
+def read(path):
+    with open_regular(path) as stream:
         data = stream.read(MAX_SIZE+1)
     if len(data) > MAX_SIZE:
         raise Failure("certificate_limit", "certificate exceeds the size limit")

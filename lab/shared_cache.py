@@ -50,6 +50,8 @@ def cache_directory(directory=None):
     if "SLOP_CACHE_DIR" in os.environ:
         path = Path(os.environ["SLOP_CACHE_DIR"])
         return path if path.is_absolute() else None
+    if not SUPPORTED:
+        return None
     base = Path(os.environ.get("XDG_CACHE_HOME", ""))
     if not base.is_absolute():
         base = Path(os.environ.get("HOME", "")) / ".cache"

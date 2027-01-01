@@ -10,6 +10,7 @@ own output can be told apart. So does a function that can run only once in a
 process, such as one that makes a word heap.
 """
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from itertools import count
 import json
@@ -17,7 +18,6 @@ import math
 import os
 from pathlib import Path
 import re
-import resource
 import secrets
 import select
 import signal
@@ -28,6 +28,29 @@ import time
 
 from .syntax import BYTES, INTEGERS, Rejected, Unsupported, explain, native
 from .values import Case, Record, UNIT, bits, from_bits
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    from lab import win32
+    from tools import win_job
+
+    peek = win_job.kernel.PeekNamedPipe
+    peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID,
+                     ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID)
+
+    def pipe_read(stream):
+        """Return available bytes, None if waiting, or b'' at EOF. Each pipe has only this reader."""
+        size = wintypes.DWORD()
+        if not peek(msvcrt.get_osfhandle(stream.fileno()), None, 0, None, ctypes.byref(size), None):
+            error = ctypes.get_last_error()
+            if error in (109, 232):  # ERROR_BROKEN_PIPE or ERROR_NO_DATA
+                return b""
+            raise ctypes.WinError(error)
+        return stream.read(min(size.value, 65536)) if size.value else None
+else:
+    import resource
 
 
 PREFIX = "Slop runtime error: "
@@ -422,7 +445,8 @@ class Harness:
         self.program, self.functions, self.timeout = program, list(functions), timeout / 1000
         self.cc = cc or os.environ.get("CC") or "cc"
         self.mark = secrets.token_hex(12).encode()
-        self.work = tempfile.TemporaryDirectory(prefix=".slop-fuzz-")
+        self.cleanup = ExitStack()
+        self.work = self.cleanup.enter_context(win32.workspace() if os.name == "nt" else tempfile.TemporaryDirectory(prefix=".slop-fuzz-"))
         self.process = self.errors = None
         self.effects = list(SAFE)
         # Whether each input needs a process of its own
@@ -441,7 +465,7 @@ class Harness:
 
     def close(self):
         self.stop()
-        self.work.cleanup()
+        self.cleanup.close()
 
     @property
     def writes(self):
@@ -486,7 +510,7 @@ class Harness:
     def runtime(self):
         """Instrument private headers only. The proof models pin the originals byte for byte."""
         headers = self.program.project / "bootstrap"
-        work = Path(self.work.name)
+        work = Path(self.work)
         runtime = (headers / "runtime.h").read_bytes().replace(b"\r\n", b"\n")
         guard = b"static inline void require(bool ok, const char *reason) {\n    if (!ok) slop_fail_check(reason);"
         if runtime.count(guard) != 1:
@@ -518,16 +542,27 @@ class Harness:
         if any(fn.modes.get("out") == "mut" for fn in self.functions):
             raise Unsupported("rename the parameter out, because a test uses that name for the result")
         self.alone = self.writes
-        self.binary = Path(self.work.name) / "program"
+        self.binary = Path(self.work) / ("program.exe" if os.name == "nt" else "program")
         self.runtime()
-        cc = os.path.abspath(self.cc) if os.sep in self.cc else self.cc
+        flags = ["-O1", f"-DSLOP_RECURSION_EXIT={RECURSION_EXIT}", f"-DSLOP_RESOURCE_EXIT={RESOURCE_EXIT}"]
         try:
-            # Search our private headers first, even for compilers that don't
-            # search the current directory when reading C from standard input.
-            run = subprocess.run([cc, "-std=c11", "-O1", "-pthread", f"-DSLOP_RECURSION_EXIT={RECURSION_EXIT}",
-                                  f"-DSLOP_RESOURCE_EXIT={RESOURCE_EXIT}", "-I", ".", "-I", self.program.project / "bootstrap",
-                                  "-x", "c", "-", "-lm", "-o", self.binary], input=code, capture_output=True,
-                                 check=False, cwd=self.work.name, env=dict(os.environ, TMPDIR=self.work.name))
+            if os.name == "nt":
+                # Quoted headers next to the translation win, without shadowing MinGW's <process.h>.
+                source = self.binary.with_suffix(".c")
+                source.write_bytes(code)
+                command = [*win32.cc(), *flags, source, *win32.LIBRARIES, "-o", self.binary]
+                with win_job.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   cwd=self.work, env=dict(os.environ, TEMP=self.work, TMP=self.work,
+                                                          ZIG_LOCAL_CACHE_DIR=self.work + "\\cache")) as process:
+                    output, errors = process.communicate()
+                    run = subprocess.CompletedProcess(command, process.returncode, output, errors)
+            else:
+                # Search our private headers first, even for compilers that don't
+                # search the current directory when reading C from standard input.
+                cc = os.path.abspath(self.cc) if os.sep in self.cc else self.cc
+                run = subprocess.run([cc, "-std=c11", "-pthread", *flags, "-I", ".", "-I", self.program.project / "bootstrap",
+                                      "-x", "c", "-", "-lm", "-o", self.binary], input=code, capture_output=True,
+                                     check=False, cwd=self.work, env=dict(os.environ, TMPDIR=self.work))
         except OSError as exc:
             raise Unsupported(f"cannot run the C compiler {self.cc}: {exc.strerror}") from exc
         if run.returncode:
@@ -548,16 +583,22 @@ class Harness:
     # Running
 
     def start(self, inputs):
-        self.errors = tempfile.TemporaryFile(dir=self.work.name)
+        self.inbox, self.allowance, self.answered = bytearray(), 0, 0
         command = [self.binary]
-        if sys.platform == "darwin":
+        if sys.platform in ("darwin", "win32"):
             cores = (os.cpu_count() or 1) if "parallel" in self.effects else 1
             seconds = math.ceil(inputs * self.timeout * cores) + 1
+            if os.name == "nt":
+                self.errors = bytearray()
+                self.process = win_job.Popen(command, seconds=seconds, memory=MEMORY >> 20,
+                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                             cwd=self.work, env={"SystemRoot": os.environ["SystemRoot"], "PATH": ""}, bufsize=0)
+                return
             command = [sys.executable, "-I", "-S", "-c", DARWIN_LAUNCH, self.binary, str(OUTPUT), str(seconds)]
+        self.errors = tempfile.TemporaryFile(dir=self.work)
         self.process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, cwd=self.work.name,
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, cwd=self.work,
             env={"PATH": "/nonexistent", "LC_ALL": "C"}, start_new_session=True, bufsize=0)
-        self.inbox, self.allowance, self.answered = bytearray(), 0, 0
         if sys.platform == "darwin":
             return
         # It is still waiting for its first request. Leave no core file after a crash, and
@@ -587,6 +628,10 @@ class Harness:
         process, self.process = self.process, None
         if process is None:
             return None
+        if os.name == "nt":
+            with process:
+                process.close_job()
+                return process.wait(), bytes(self.errors)
         if process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -632,12 +677,12 @@ class Harness:
         frames = [b"%d " % which + b"".join(write_value(self.program, values[name], ty)
                                             for name, ty in fn.params.items()) for values in inputs]
         body = b"%d %s %d " % (len(self.mark), self.mark, len(frames)) + b"".join(frames)
-        # Darwin can set the CPU budget only at launch, once per batch.
-        if sys.platform == "darwin":
+        # Darwin and Windows set the CPU budget at launch, once per batch.
+        if sys.platform in ("darwin", "win32"):
             self.stop()
         if self.process is None:
             self.start(len(inputs))
-        if sys.platform != "darwin":
+        if sys.platform not in ("darwin", "win32"):
             self.allow(len(inputs))
         try:
             # The harness reads all of a request before it answers, so this can't block for good.
@@ -660,7 +705,24 @@ class Harness:
 
     def receive(self, fn):
         start, spent = time.monotonic(), self.spent()
-        while (reply := self.scan(fn)) is None:
+        while True:
+            if os.name == "nt":
+                # No select() on Windows pipes and no file-size rlimit. Drain
+                # both bounded pipes, including stderr after the final frame.
+                errors = pipe_read(self.process.stderr)
+                if errors:
+                    self.errors += errors
+                    if len(self.errors) > OUTPUT:
+                        self.stop()
+                        return Undecided(TOO_MUCH)
+                if limit := self.process.limit():
+                    self.stop()
+                    if limit == "memory":
+                        return Undecided("out of memory", resource=True)
+                    return Undecided(f"it took longer than {self.timeout * 1000:g} ms")
+            if os.name != "nt" or not self.alone or errors == b"":
+                if (reply := self.scan(fn)) is not None:
+                    return reply
             waited = time.monotonic() - start
             left = self.timeout - waited
             if left <= 0 and waited < PATIENCE * self.timeout:
@@ -677,19 +739,27 @@ class Harness:
                     self.stop()
                     return Undecided("out of memory", resource=True)
                 left = min(left, 0.02)
-            if not select.select([self.process.stdout], [], [], left)[0]:
-                continue
-            part = os.read(self.process.stdout.fileno(), 1 << 16)
+            if os.name == "nt":
+                part = pipe_read(self.process.stdout)
+                if part is None or not part and errors != b"":
+                    if not errors:
+                        time.sleep(min(left, 0.002))
+                    continue
+            else:
+                if not select.select([self.process.stdout], [], [], left)[0]:
+                    continue
+                part = os.read(self.process.stdout.fileno(), 1 << 16)
             if not part:
                 return self.ended()
             self.inbox += part
             if len(self.inbox) > OUTPUT:
                 self.stop()
                 return Undecided(TOO_MUCH)
-        return reply
 
     def spent(self):
         """The processor time that the program has used so far, in seconds."""
+        if os.name == "nt":
+            return self.process.cpu_seconds()
         if sys.platform == "darwin":
             usage = darwin_usage(self.process.pid)
             return usage[1] if usage else time.monotonic()
@@ -732,7 +802,7 @@ class Harness:
         """Work out why the program stopped."""
         self.process.wait()
         code, text = self.stop()
-        if code == -signal.SIGXFSZ or (sys.platform == "darwin" and code == 2 and len(text) >= OUTPUT):
+        if os.name != "nt" and (code == -signal.SIGXFSZ or (sys.platform == "darwin" and code == 2 and len(text) >= OUTPUT)):
             return Undecided(TOO_MUCH)
         text = text.decode(errors="replace")
         # The function may have written part of a line before the message.
@@ -740,9 +810,9 @@ class Harness:
         if code in (RESOURCE_EXIT, RECURSION_EXIT) or code == 2 and found:
             reason = reason.removesuffix("\n") if found else f"exit status {code}"
             return Undecided(reason, resource=True) if code == RESOURCE_EXIT else Stopped(reason, recursion=code == RECURSION_EXIT)
-        if code == -signal.SIGXCPU:
+        if os.name != "nt" and code == -signal.SIGXCPU:
             return Undecided(f"it took longer than {self.timeout * 1000:g} ms")
-        if code == -signal.SIGKILL:
+        if os.name != "nt" and code == -signal.SIGKILL:
             # This tool didn't send it, and a Slop program can't.
             return Undecided("the system stopped it, probably because memory ran out")
         lines = text.splitlines()

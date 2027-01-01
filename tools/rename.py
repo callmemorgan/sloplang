@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 
 from fmt import Failed, discard, patch, stage
 import names
@@ -26,12 +27,19 @@ CALLABLE = "fn {}()->Unit = ()"
 PAYLOAD = "fn probe(r:Result[usize,usize])->usize = match r {{ Ok({0}) => {0}, Err(other) => 0 }}"
 PROBES = {"type parameter": "fn probe[{0}](x:{0})->Unit = ()", "field": "type Probe = {{{}:usize}}"}
 STAGED = ".slop-rename-"
-SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+STALE = getattr(errno, "ESTALE", -1)
+SIGNALS = {signal.SIGINT, signal.SIGTERM}
+if os.name == "nt":
+    from lab import win_files
+    from lab.win32 import native
+    SIGNALS.add(signal.SIGBREAK)
+else:
+    SIGNALS.add(signal.SIGHUP)
 
 
 def shown(path):
     """A path as someone in this directory would type it."""
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, ValueError):
         near = os.path.relpath(path)
         return path if near.startswith(".." + os.sep) else near
     return path
@@ -469,7 +477,10 @@ class Checker:
     def module(self, folder, path):
         """The module whose copy the compiler names. It prints a path that is not UTF-8 with replacement characters."""
         folder = os.fsencode(os.path.realpath(folder)).decode(errors="replace")
-        return self.labels.get(os.path.relpath(path, folder))
+        try:
+            return self.labels.get(os.path.relpath(path, folder))
+        except ValueError:  # The standard library can be on another drive.
+            return None
 
     def entries(self, wanted):
         """Programs that together contain the wanted modules. Add a main to a library that has none."""
@@ -612,6 +623,24 @@ def revision(program, target, new, skipped, known):
 @contextlib.contextmanager
 def held():
     """Make a request to stop wait until this is done. One that is ignored, as HUP is under nohup, stays ignored."""
+    if os.name == "nt":
+        # Only Python's main thread receives signals. Defer delivery through
+        # the publication and rollback steps where interruption would split a rename.
+        pending, saved = [], {}
+        try:
+            if threading.current_thread() is threading.main_thread():
+                for number in SIGNALS:
+                    if callable(handler := signal.getsignal(number)):
+                        saved[number] = handler
+                        signal.signal(number, lambda number, frame: pending.append((number, frame)))
+            yield pending
+        finally:
+            for number, handler in saved.items():
+                signal.signal(number, handler)
+            if pending:
+                number, frame = pending[0]
+                saved[number](number, frame)
+        return
     before = signal.pthread_sigmask(signal.SIG_BLOCK, {number for number in SIGNALS if signal.getsignal(number) != signal.SIG_IGN})
     try:
         yield
@@ -636,30 +665,31 @@ def workspace():
 def swap(staged, kept, known, changed):
     """Put every new file in place, or none. Right before that, each one still has to say what's `known`."""
     done = []
+    replace = win_files.replace if os.name == "nt" else os.replace
     for path in staged:
         try:
-            if Path(path).read_bytes() != known[path]:
-                raise OSError(errno.ESTALE, "it has just changed")
-            os.replace(staged[path], path)
+            if names.read(path) != known[path]:
+                raise OSError(STALE, "it has just changed")
+            replace(staged[path], path)
             done.append(path)
         except OSError as error:
             stuck = []
             for other in done:
                 try:
-                    if Path(other).read_bytes() != changed[other]:
+                    if names.read(other) != changed[other]:
                         stuck.append(shown(other))
                         continue
-                    os.replace(kept[other], other)
+                    replace(kept[other], other)
                 except OSError:
                     stuck.append(shown(other))
-            raise Problem("stale_context" if error.errno == errno.ESTALE else "not_editable", f"cannot replace {shown(path)}: {error.strerror}" + (
+            raise Problem("stale_context" if error.errno == STALE else "not_editable", f"cannot replace {shown(path)}: {error.strerror}" + (
                 f". Could not put back the old text of {', '.join(stuck)}" if stuck else ""), unrestored=stuck) from None
 
 
 def write(program, target, changed, known, inside):
     """Stage every file, check that nothing moved, then swap them in."""
     staged, kept = {}, {}
-    with held():
+    with held() as pending:
         try:
             for path, after in changed.items():
                 try:
@@ -677,7 +707,7 @@ def write(program, target, changed, known, inside):
             if any(Path(path).read_bytes() != source for path, source in program.locked().items()):
                 raise Problem("stale_context", "a locked package changed during the rename")
             # If someone has asked to stop by now, do. The signal arrives when held() ends.
-            stopped = any(signal.getsignal(number) != signal.SIG_IGN for number in SIGNALS & signal.sigpending())
+            stopped = bool(pending) if os.name == "nt" else any(signal.getsignal(number) != signal.SIG_IGN for number in SIGNALS & signal.sigpending())
             if not stopped:
                 swap(staged, kept, {path: program.modules[path].source for path in staged}, changed)
         finally:
@@ -708,6 +738,8 @@ def leftovers(program, target, changed):
 
 
 def compiler():
+    if os.name == "nt":
+        return os.environ.get("SLOPC") or native("slopc")
     chosen = os.environ.get("SLOPC") or str(ROOT / "build/slopc")
     if not shutil.which(chosen):
         raise Problem("usage", f"cannot find {chosen}. Run make check or set SLOPC")
@@ -717,6 +749,8 @@ def compiler():
 def start(args):
     """Check the options that every tool here shares."""
     chosen = compiler()
+    if os.name == "nt":
+        win_files.unlinked(args.file)
     if not os.path.isfile(args.file):
         raise Problem("usage", f"{args.file} is not a file" if os.path.exists(args.file) else f"cannot find {args.file}")
     for option, path in (("--root", args.root), ("--std-root", args.std_root)):
@@ -907,7 +941,7 @@ def main():
 
 if __name__ == "__main__":
     # An ordinary request to stop also removes staged files. Under nohup, HUP stays ignored.
-    for number in (signal.SIGTERM, signal.SIGHUP):
+    for number in SIGNALS - {signal.SIGINT}:
         if signal.getsignal(number) != signal.SIG_IGN:
             signal.signal(number, lambda number, frame: sys.exit(128 + number))
     try:

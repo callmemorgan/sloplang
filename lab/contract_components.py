@@ -129,7 +129,7 @@ def _shadow(command, components, root):
     entry = Path(command[command.index("--file") + 1])
     manifest = root / "slop.packages"
     declared = {}
-    if manifest.is_file() and not manifest.is_symlink():
+    if manifest.is_file() and not bundle.linked(manifest):
         declared = {name: digest for name, (_, digest) in bundle.locate(root).items()}
     missing = False
     for component in components.values():
@@ -155,18 +155,18 @@ def _shadow(command, components, root):
 
     for current, dirs, names in root.walk():
         for dirname in dirs:
-            if (current / dirname).is_symlink():
+            if bundle.linked(current / dirname):
                 raise Failure("component_import", "expected caller directories without symlinks")
         for filename in names:
             if not filename.endswith(".slop"):
                 continue
             source_path = current / filename
-            if source_path.is_symlink() or not source_path.is_file():
+            if bundle.linked(source_path) or not source_path.is_file():
                 raise Failure("component_import", f"expected a regular caller source at {source_path}")
             rel = source_path.relative_to(root)
             if any(part in ("", ".", "..") for part in rel.parts):
                 raise Failure("component_import", "a caller source escapes its root")
-            place(shadow / rel, source_path.read_bytes(), source_path)
+            place(shadow / rel, bundle.source_bytes(source_path), source_path)
     lines = []
     direct = set()
     if manifest.is_file():
@@ -202,14 +202,14 @@ def _shadow(command, components, root):
                 direct.add(name)
                 declared[name] = digest
     if lines:
-        (shadow / "slop.packages").write_text("".join(lines))
+        (shadow / "slop.packages").write_bytes("".join(lines).encode("utf-8"))
     try:
         rel_entry = entry.resolve().relative_to(root)
         staged_entry = shadow / rel_entry
     except ValueError:
         staged_entry = shadow / entry.name
         if not staged_entry.exists():
-            place(staged_entry, entry.read_bytes(), entry)
+            place(staged_entry, bundle.source_bytes(entry), entry)
     staged = list(command)
     staged[staged.index("--file") + 1] = str(staged_entry)
     if "--root" in staged:

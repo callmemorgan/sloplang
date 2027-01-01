@@ -13,7 +13,12 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FORMATTER = ROOT / "build/slop-fmt"
+if os.name == "nt":
+    from lab import win_files
+    from lab.win32 import native
+    FORMATTER = native("slop-fmt")
+else:
+    FORMATTER = ROOT / "build/slop-fmt"
 
 
 class Failed(Exception):
@@ -42,15 +47,22 @@ def files(paths, report):
     """Yield each file once. Search directories without following links."""
     seen = set()
     for path in paths:
+        if os.name == "nt":
+            try:
+                win_files.unlinked(path)
+            except OSError as error:
+                report(path, error)
+                continue
         found = [path]
         if os.path.isdir(path):
             found = []
             for folder, inner, names in os.walk(path, onerror=lambda error: report(error.filename, error)):
-                inner[:] = sorted(name for name in inner if not name.startswith("."))
+                inner[:] = sorted(name for name in inner if not name.startswith(".")
+                                  and not (os.name == "nt" and win_files.reparse(os.path.join(folder, name))))
                 entries = [os.path.join(folder, name) for name in sorted(names)
                            if name.endswith(".slop") and not name.startswith(".")]
                 # Reading a file that cannot even be examined reports the reason.
-                found += [entry for entry in entries if not os.path.islink(entry)
+                found += [entry for entry in entries if not os.path.islink(entry) and not (os.name == "nt" and win_files.reparse(entry))
                           and (os.path.isfile(entry) or not os.path.exists(entry))]
         for item in found:
             key = os.path.realpath(item)
@@ -61,6 +73,8 @@ def files(paths, report):
 
 def stage(path, after, prefix=".slop-fmt-"):
     """Write the new contents beside a file, with the same owner and permissions."""
+    if os.name == "nt":
+        win_files.unlinked(path)
     target = os.path.realpath(path)
     old = os.stat(target)
     if not stat.S_ISREG(old.st_mode):
@@ -72,13 +86,14 @@ def stage(path, after, prefix=".slop-fmt-"):
         with open(descriptor, "wb") as out:
             out.write(after)
             out.flush()
-            new = os.fstat(out.fileno())
-            if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
-                os.fchown(out.fileno(), old.st_uid, old.st_gid)
-            os.fchmod(out.fileno(), stat.S_IMODE(old.st_mode))
-            # On Linux an access control list is one of these attributes.
-            for key in os.listxattr(target) if hasattr(os, "listxattr") else ():
-                os.setxattr(out.fileno(), key, os.getxattr(target, key))
+            if os.name != "nt":
+                new = os.fstat(out.fileno())
+                if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
+                    os.fchown(out.fileno(), old.st_uid, old.st_gid)
+                os.fchmod(out.fileno(), stat.S_IMODE(old.st_mode))
+                # On Linux an access control list is one of these attributes.
+                for key in os.listxattr(target) if hasattr(os, "listxattr") else ():
+                    os.setxattr(out.fileno(), key, os.getxattr(target, key))
             os.fsync(out.fileno())
     except BaseException:
         discard(staged)
@@ -95,9 +110,13 @@ def replace(path, before, after):
     """Swap in the whole file at once, unless someone else changed it."""
     staged = stage(path, after)
     try:
-        if Path(path).read_bytes() != before:
+        current = win_files.read(path) if os.name == "nt" else Path(path).read_bytes()
+        if current != before:
             raise Failed(f"{path}: the file changed while it was being formatted")
-        os.replace(staged, os.path.realpath(path))
+        if os.name == "nt":
+            win_files.replace(staged, path)
+        else:
+            os.replace(staged, os.path.realpath(path))
     except BaseException:
         discard(staged)
         raise
@@ -140,7 +159,10 @@ def main():
     for path in files(args.paths, report) if args.paths else [None]:
         name = "<stdin>" if path is None else path
         try:
-            before = sys.stdin.buffer.read() if path is None else Path(path).read_bytes()
+            if path is None:
+                before = sys.stdin.buffer.read()
+            else:
+                before = win_files.read(path) if os.name == "nt" else Path(path).read_bytes()
             after = layout(before, name)
             if path is not None and before != after and not watch:
                 replace(path, before, after)
@@ -163,7 +185,7 @@ def main():
 
 if __name__ == "__main__":
     # An ordinary request to stop also removes the file being staged.
-    for number in (signal.SIGTERM, signal.SIGHUP):
+    for number in (signal.SIGTERM, signal.SIGBREAK if os.name == "nt" else signal.SIGHUP):
         if signal.getsignal(number) != signal.SIG_IGN:
             signal.signal(number, lambda number, frame: sys.exit(128 + number))
     try:

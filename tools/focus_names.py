@@ -2,12 +2,18 @@
 
 import argparse
 import contextlib
-import fcntl
 import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
+
+if os.name == "nt":
+    import msvcrt
+    from lab import win_files
+else:
+    import fcntl
 
 import cover
 from mcp_server import Project, Tools
@@ -27,8 +33,12 @@ class Memory:
 
     def __init__(self, name):
         self.name = name
-        file = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NONBLOCK, 0o666)
+        if os.name == "nt":
+            file = win_files.regular(name, update=True)
+        else:
+            file = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NONBLOCK, 0o666)
         if not stat.S_ISREG(os.fstat(file).st_mode):
+            os.close(file)
             raise self.problem()
         self.file = os.fdopen(file, "r+b")
         with self.locked():
@@ -37,12 +47,21 @@ class Memory:
     @contextlib.contextmanager
     def locked(self):
         """Two commands at once would otherwise read half a file, or forget what the other one has shown."""
-        fcntl.flock(self.file, fcntl.LOCK_EX)
+        if os.name == "nt":
+            # All writers lock the same byte, including when the file is empty.
+            self.file.seek(0)
+            msvcrt.locking(self.file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(self.file, fcntl.LOCK_EX)
         try:
             yield
         finally:
             self.file.flush()
-            fcntl.flock(self.file, fcntl.LOCK_UN)
+            if os.name == "nt":
+                self.file.seek(0)
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(self.file, fcntl.LOCK_UN)
 
     def read(self):
         """The version of each signature or import, by project, file and name."""
@@ -75,8 +94,9 @@ def large(folder):
     """Whether a folder is too large to be a project, such as a home folder. A repository never is."""
     if any(os.path.lexists(above / ".git") for above in (Path(folder), *Path(folder).parents)):
         return False
-    for count, (_, inner, _) in enumerate(os.walk(folder)):
-        inner[:] = [name for name in inner if not name.startswith(".")]
+    for count, (parent, inner, _) in enumerate(os.walk(folder)):
+        inner[:] = [name for name in inner if not name.startswith(".")
+                    and not (os.name == "nt" and win_files.reparse(os.path.join(parent, name)))]
         if count > MANY:
             return True
     return False
@@ -115,7 +135,10 @@ def main():
                 raise Problem("usage", "this folder is too large to be one project. Choose one with --root")
         project = Project(root, std)
         # Paths in the arguments start where the command runs, and names of files that are unique can stay short.
-        file, suite = (path and os.path.relpath(os.path.realpath(path), project.root) if path and os.path.exists(path) else path for path in (args.file, args.suite))
+        try:
+            file, suite = (path and os.path.relpath(os.path.realpath(path), project.root) if path and os.path.exists(path) else path for path in (args.file, args.suite))
+        except ValueError:
+            raise Problem("outside_root", "the file and suite must be on the project's drive") from None
         memory, given = None, args.seen or os.environ.get("SLOP_FOCUS_SEEN")
         if given and not args.json:
             try:
@@ -133,7 +156,10 @@ def main():
         else:
             project.look()
         if alone and (far or not project.now[False]):
-            os.execv(project.compiler, [project.compiler, "--project", str(cover.ROOT), "--focus", *sys.argv[1:]])
+            command = [project.compiler, "--project", str(cover.ROOT), "--focus", *sys.argv[1:]]
+            if os.name == "nt":
+                return subprocess.run(command).returncode
+            os.execv(project.compiler, command)
         tools.seen = {key[1:]: value for key, value in memory.kept.items() if key[0] == project.root} if memory else {}
         parts, data = tools.focus(args.names, file, not args.no_context, args.callers, suite)
         text = json.dumps(project.short(data), ensure_ascii=False, separators=(",", ":")) if args.json else tools.focused(parts, args.include_seen)

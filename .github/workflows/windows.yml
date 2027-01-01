@@ -49,11 +49,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned Zig compiler
+      - name: Install the pinned Zig compiler and Z3 solver
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          python -m venv .venv
-          ./.venv/Scripts/python.exe -m pip install --only-binary=:all: -r lab/wasm-requirements.txt
+          python -I -m venv --copies .venv
+          ./.venv/Scripts/python.exe -I -m pip install --only-binary=:all: -r lab/wasm-requirements.txt -r lab/verification-requirements.txt
+          ./.venv/Scripts/python.exe -I -c "import sys, z3; print(sys.executable, sys.version, z3.get_version_string()); assert sys.version_info >= (3, 12) and sys.maxsize > 2**32"
       # These builds only need libraries that Windows itself has.
       - name: Install PCRE2 and zlib for the search tests
         run: |
@@ -67,14 +68,23 @@ jobs:
         with:
           name: windows-byte-search
           path: build
-      - name: Bootstrap and test the native tools, apps, examples and saved proofs
-        run: ./tools/test_windows.ps1 -Libraries 'C:\msys64\ucrt64\bin' | Tee-Object -FilePath tests.log
+      - name: Bootstrap and test the native tools, apps, examples, CLI and saved proofs
+        run: |
+          $zig = Join-Path $env:GITHUB_WORKSPACE '.venv/Lib/site-packages/ziglang/zig.exe'
+          ./tools/test_windows.ps1 -Zig $zig -Libraries 'C:\msys64\ucrt64\bin' -Bundle 'build/bytes.wasm' | Tee-Object -FilePath tests.log
       - name: Fail if a test was skipped
         run: |
           $log = Get-Content -LiteralPath tests.log -Raw
           if (!$log -or $log -match '(?m)^Skipped|skipped=' -or
               $log -notmatch 'All 40 examples built' -or $log -notmatch 'Win64 verified 52 proofs' -or
               $log -notmatch 'Junctions were reported and not followed' -or $log -notmatch 'All 8 apps' -or
-              $log -notmatch 'The certified library passed' -or $log -notmatch 'file identity checks passed') {
+              $log -notmatch 'The certified library passed' -or $log -notmatch 'file identity checks passed' -or
+              $log -notmatch 'Python-free bundle verification passed' -or
+              $log -notmatch 'Launcher checked 26 native and 25 WASI certificates' -or
+              $log -notmatch 'Windows Python source proofs, CLI isolation, cache and editor checks passed' -or
+              $log -notmatch 'LSP and MCP handshakes passed' -or
+              $log -notmatch 'Windows Job Object limits and junction checks passed' -or
+              $log -notmatch 'Win64 build, run, test, cover and package checks passed' -or
+              $log -notmatch 'Windows CLI checks passed') {
             throw 'Incomplete Windows test run'
           }

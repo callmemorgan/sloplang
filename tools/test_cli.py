@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from lab import shared_cache
-from tools import test_runner
+from tools import test_runner, windows_cli
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOP = ROOT / "slop"
@@ -27,6 +27,25 @@ COMMAND_FLAGS = {
     "lsp": ("--stdio",),
     "pkg": ("digest", "lock", "check", "--root", "--manifest"),
 }
+
+
+class WindowsDriverTests(unittest.TestCase):
+    def test_version_matches_the_posix_launcher(self):
+        version = subprocess.check_output([SLOP, "--version"]).decode().strip()
+        self.assertIn(f'#define VERSION "{version}"', (ROOT / "tools/slop_win.c").read_text().splitlines())
+
+    def test_run_arguments_cannot_turn_off_verification(self):
+        data = ["--no-verify", "", 'quote"inside', "Δ path\\", "--"]
+        source, options, tail = windows_cli.options("run", ["file.slop", "--", *data])
+        self.assertEqual((source, options, tail), ("file.slop", {}, data))
+
+    def test_reject_conflicting_and_incomplete_windows_options(self):
+        for args in (["--no-verify", "--proof", "cert"], ["--no-verify", "--require-code-proof"],
+                     ["--verify", "--partial"], ["--no-verify", "--no-verify"],
+                     ["--stdin-limit", "01"], ["--stdin-limit", "2147483648"],
+                     ["--root", "--no-verify"], ["--cache-stats"], ["--module-proofs", "list"]):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                windows_cli.options("run", ["main.slop", *args])
 
 
 class CliTests(unittest.TestCase):

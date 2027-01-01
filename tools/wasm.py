@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,7 +76,10 @@ def standalone(code, spec):
 
 
 def find_zig():
-    """Zig from PATH, or the one that lab/wasm-requirements.txt installs next to Slop or in the current directory."""
+    """Find a Zig installation with WASI support."""
+    if os.name == "nt":
+        from lab.win32 import zig
+        return zig()
     if found := shutil.which("zig"):
         return found
     for folder in dict.fromkeys((ROOT, Path.cwd())):
@@ -92,33 +94,42 @@ def compile_module(zig, code, candidate, standalone_code):
     flags = [zig, "cc", "-target", TARGET]
     # Next to a build.zig, Zig would link objects from a .zig-cache that a downloaded project can bring along.
     env = {"ZIG_LOCAL_CACHE_DIR": str(candidate.with_suffix(".cache")), **os.environ}
-    cc = [*flags, "-std=c11", "-O2", "-I", ROOT / "bootstrap", "-x", "c", "-"]
+    # Give Windows Zig a byte-for-byte file beside the candidate. Then a
+    # quoted include cannot start its search among project headers.
+    cwd, source = None, "-"
+    if os.name == "nt":
+        cwd, source = candidate.parent, candidate.with_suffix(".c")
+        source.write_bytes(code)
+        code = b""
+    cc = [*flags, "-std=c11", "-O2", "-I", ROOT / "bootstrap", "-x", "c", source]
     if standalone_code:
         # Use the ordinary C headers at compile time. A separate link
         # discards the hosted main and all unused runtime services.
         obj = candidate.with_suffix(".o")
-        subprocess.run([*cc, *PLAIN, "-c", "-o", obj], input=code, check=True, env=env)
+        subprocess.run([*cc, *PLAIN, "-c", "-o", obj], input=code, check=True, env=env, cwd=cwd)
         link = subprocess.run([*flags, "-nostdlib", "-Wl,--no-entry,-z,stack-size=65536",
-                               "-s", obj, "-o", candidate], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+                               "-s", obj, "-o", candidate], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, cwd=cwd)
         if missing := sorted(set(re.findall(rb"undefined symbol: (\w+)", link.stderr))):
             raise verified.Failure("code_link", f"the linked code needs {b', '.join(missing).decode()} from the C library, "
                                    "which this checker cannot follow. Compare or search the bytes in a loop")
         sys.stderr.buffer.write(link.stderr)
         link.check_returncode()
     else:
-        subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True, env=env)
+        subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True, env=env, cwd=cwd)
 
 
 def confirm(command, report, path, spec, *, saved=False, recorder=None):
-    if not path.is_file() or path.is_symlink():
-        raise verified.Failure("code_format", "expected a regular WebAssembly file")
     # Only a finished library can carry evidence. A linker never adds any.
     bundled = saved and spec.library
-    if spec:
-        from lab import bundle, wasm_binary, wasm_proof
-        if path.stat().st_size > (bundle.MAX_FILE if bundled else wasm_binary.MAX_SIZE):
-            raise verified.Failure("code_format", "module exceeds the code proof size limit")
-    raw = path.read_bytes()
+    with certificates.open_regular(path, kind="code_format", name="WebAssembly file", status=1) as stream:
+        if spec:
+            from lab import bundle, wasm_binary, wasm_proof
+            limit = bundle.MAX_FILE if bundled else wasm_binary.MAX_SIZE
+            raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                raise verified.Failure("code_format", "module exceeds the code proof size limit")
+        else:
+            raw = stream.read()
     report["executable_sha256"] = sha256(raw).hexdigest()
     if spec:
         code, evidence = bundle.split(raw) if bundled else (raw, None)
@@ -126,8 +137,9 @@ def confirm(command, report, path, spec, *, saved=False, recorder=None):
             report["evidence"] = {"bytes": len(evidence), "checked": False}
         verified.confirm(command, report["revision"])
         report["executable_proof"] = wasm_proof.validate(code, spec, **({} if recorder is None else {"recorder": recorder}))
-        if path.is_symlink() or path.read_bytes() != raw:
-            raise verified.Failure("stale_context", "WebAssembly file changed during validation")
+        with certificates.open_regular(path, kind="code_format", name="WebAssembly file", status=1) as stream:
+            if stream.read(len(raw) + 1) != raw:
+                raise verified.Failure("stale_context", "WebAssembly file changed during validation")
     elif not raw.startswith(b"\0asm\x01\0\0\0"):
         raise ValueError("the linker did not write a WebAssembly module")
     verified.confirm(command, report["revision"], report)
@@ -262,6 +274,11 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
     paths = (component,) if isinstance(component, Path) else component or ()
     if paths and (not certified or proof is not None):
         raise ValueError("--component needs a fresh --certified build without --proof")
+    if os.name == "nt":
+        from lab.win32 import executable
+        compiler = executable(os.fspath(compiler))
+        if zig and recheck is None:
+            zig = executable(os.fspath(zig))
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
@@ -332,8 +349,8 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         report = {"verification": "disabled", "target": TARGET}
 
     # Keep the last good module on proof, compiler or linker failure.
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-wasm-") as tmp:
-        candidate = Path(tmp) / "program.wasm"
+    with verified.output_workspace(output, ".slop-wasm-") as tmp:
+        candidate = tmp / "program.wasm"
         compile_module(zig or find_zig(), code, candidate, spec is not None)
         if verify:
             seen = {}
@@ -379,7 +396,7 @@ def main():
     parser.add_argument("file", type=Path, help="entry .slop file")
     parser.add_argument("--root", type=Path, help="module root (default: entry file's directory)")
     parser.add_argument("--std-root", type=Path, help="trusted std directory")
-    parser.add_argument("--compiler", default=os.environ.get("SLOPC") or ROOT / "build/slopc",
+    parser.add_argument("--compiler", default=verified.default_compiler(),
                         help="path to slopc (default: SLOPC or build/slopc)")
     parser.add_argument("--zig", default=os.environ.get("ZIG") or None,
                         help="path to Zig with WASI support (default: ZIG, zig on PATH, or the one in .venv)")

@@ -17,7 +17,7 @@ from importlib.util import cache_from_source, find_spec
 from pathlib import Path
 
 VERDICT = struct.Struct(">IB")  # obligation count, vacuous postcondition
-KERNEL = Path(__file__).absolute().parents[1] / "build/slop-verify"
+KERNEL = Path(__file__).absolute().parents[1] / "build" / ("slop-verify.exe" if os.name == "nt" else "slop-verify")
 
 
 def identity(meta):
@@ -167,8 +167,10 @@ def solver_build(store=None, z3=None):
     if sys.platform == "darwin":
         path, device, inode, boot = darwin_solver_image()
         mapping = None
-    else:
+    elif sys.platform.startswith("linux"):
         path, device, inode, boot, mapping = linux_solver_image()
+    else:
+        raise OSError("cannot identify the loaded Z3 image on this host")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         meta = os.fstat(fd)

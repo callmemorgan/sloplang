@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -39,40 +38,6 @@ def outcome_lines(row):
     words = list(permitted([row], proved=row.get("proved", True)))
     words[0] += " (intentional)" if row.get("intended") else ""
     return words
-
-
-class ReceiptCommands(cover.Commands):
-    """Run child commands with optional per-call environment overrides."""
-
-    def run(self, command, folder=None, input=None, group=False, env=None):
-        if env is None:
-            return super().run(command, folder, input, group)
-        merged = dict(os.environ, **env)
-        if self.folder:
-            merged["TMPDIR"] = self.folder
-        process = None
-        try:
-            with cover.held(), self.lock:
-                if self.stopped:
-                    raise Problem("stopped", "stopped")
-                process = subprocess.Popen(
-                    command, cwd=folder,
-                    stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=merged, process_group=0 if group else None)
-                process.group = group
-                self.running.add(process)
-            output, errors = process.communicate(input)
-        except BaseException:
-            if process:
-                self.end(process)
-                process.wait()
-                process.stdout.close()
-                process.stderr.close()
-            raise
-        finally:
-            self.running.discard(process)
-        return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
 
 class Receipt:
@@ -110,7 +75,7 @@ class Receipt:
     def slop(self, *command):
         """Run a command that prints JSON, and return its exit code and the object."""
         env = None if os.environ.get("PYTHON") or not cover.PYTHON[0] else {"PYTHON": cover.PYTHON[0]}
-        result = self.commands.run([str(ROOT / "slop"), *command, *self.folders, self.file], env=env)
+        result = self.commands.run([cover.LAUNCHER, *command, *self.folders, self.file], env=env)
         for text in (result.stdout, result.stderr):
             try:
                 return result.returncode, json.loads(text)
@@ -439,7 +404,7 @@ class Receipt:
     def result(self):
         # A signal can stop a command before it can clean up, so all of them put their files here.
         with cover.temporary(".slop-receipt.", ignore_cleanup_errors=True) as folder:
-            self.commands = ReceiptCommands(folder)
+            self.commands = cover.Commands(folder)
             return self.check()
 
     def check(self):

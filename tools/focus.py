@@ -14,7 +14,7 @@ from tools.tree_reader import read_tree
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_COMPILER = ROOT / "build/slopc"
+DEFAULT_COMPILER = ROOT / ("build/slopc.exe" if sys.platform == "win32" else "build/slopc")
 INTEGER_TYPES = ("usize", "isize", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")
 FIELD_SCALARS = (*INTEGER_TYPES, "Bool", "Bytes", "f64")
 PARALLEL_FOLDS = {
@@ -317,6 +317,9 @@ class Program:
 
     @classmethod
     def load(cls, file=None, compiler=DEFAULT_COMPILER, root=None, std_root=None):
+        if sys.platform == "win32":
+            from lab.win32 import executable
+            compiler = executable(compiler or DEFAULT_COMPILER)
         return cls(file, compiler_path(compiler), root, std_root)
 
     def __init__(self, file, compiler, root=None, std_root=None):
@@ -789,8 +792,8 @@ class Program:
 
     def module_label(self, module):
         if module.standard:
-            return "std/" + str(module.path.relative_to(self.std_root))
-        label = str(module.path.relative_to(self.root))
+            return "std/" + module.path.relative_to(self.std_root).as_posix()
+        label = module.path.relative_to(self.root).as_posix()
         return "./" + label if label.startswith("std/") else label
 
     def module_inputs(self, entry):

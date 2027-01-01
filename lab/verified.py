@@ -1,6 +1,7 @@
 """Verify the complete native unit before releasing its C to the build driver."""
 
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import signal
 import sys
+import tempfile
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,6 +19,32 @@ from lab.focus_proof import (Failure, ProofCache, assumptions, count, explain, h
                              proof_counts, question_count)
 from lab.proof_cache import cache_directory
 from lab.solver import bundled, ignored
+
+PE_UNSUPPORTED = ("Slop can't verify Windows PE/COFF machine code yet. Use slop check to verify the source, "
+                  "slop wasm to build for WebAssembly, or --no-verify to build without verification.")
+
+
+def default_compiler():
+    if os.name == "nt":
+        from lab.win32 import native
+        return os.environ.get("SLOPC") or native("slopc")
+    return os.environ.get("SLOPC") or Path(__file__).resolve().parents[1] / "build/slopc"
+
+
+@contextmanager
+def output_workspace(path, prefix):
+    """Stage beside the destination. Hold its Windows ancestors until publication."""
+    if os.name == "nt":
+        from lab.win32 import workspace
+        from lab.win_files import local, reparse
+        path = local(path)
+        with workspace(path.parent) as folder:
+            if reparse(path) or path.suffix.lower() == ".slop":
+                raise Failure("source_output", f"expected a regular output file outside Slop source: {path}", 2)
+            yield Path(folder)
+    else:
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=prefix) as folder:
+            yield Path(folder)
 
 
 def confirm(command, revision, report=None, *, mapped=False):
@@ -486,6 +514,8 @@ def whole_program(args, command):
 
 
 def run(args):
+    if os.name == "nt" and (args.require_code_proof or args.recheck is not None or args.mode != "check"):
+        raise Failure("code_profile", PE_UNSUPPORTED, 2)
     sources = (args.file, args.root, args.std_root)
     partly = None
     if args.partial:

@@ -27,6 +27,9 @@ from rename import complain, deliver
 # The receipt has found the verifier.
 from lab.focus_proof import show_outcomes  # noqa: E402
 
+if os.name == "nt":
+    from lab import win32, win_files
+
 JOBS = 4
 ENTRY = "slop_changes_entry.slop"
 # What a program that this tool writes calls the locked package that it checks.
@@ -45,6 +48,14 @@ NON_PROP_TYPES = {b"Unit", b"u8", b"u16", b"u32", b"u64", b"i8", b"i16", b"i32",
 # From best to worst. A function without a contract can't lose a proof, but it can lose its contract.
 RANKS = ("proved", "safe", "no contract", "unproved", "refuted")
 STATUS = {"proved": "proved", "safe": "proved to be safe", "no contract": "without a contract", "unproved": "not proved", "refuted": "known to fail"}
+
+
+def file_key(path, folder):
+    """A key for comparisons only. The installed std library can be on a different drive from both snapshots."""
+    try:
+        return os.path.relpath(path, folder)
+    except ValueError:
+        return os.path.abspath(path)
 
 
 def tokens(source, start, end, names=(), places=()):
@@ -398,27 +409,27 @@ class Changes:
             raise Problem("usage", f"--root needs a folder, and {args.root or 'an empty path'} is not one")
         self.std = os.path.realpath(cover.library(args.std_root))
         # A library inside the project has its own old and new version.
-        inside = os.path.relpath(self.std, self.root)
-        self.library = None if inside.split(os.sep)[0] == ".." else inside
+        self.library = os.path.relpath(self.std, self.root) if Path(self.std).is_relative_to(self.root) else None
         self.mapping = getattr(args, "affected", False)
         if self.mapping:
-            self.suites = [os.path.relpath(os.path.abspath(args.suite), self.root)] if args.suite else ["tests.tsv", "examples/tests.tsv"]
-            if self.suites[0].split(os.sep)[0] == "..":
+            if args.suite and not Path(os.path.abspath(args.suite)).is_relative_to(self.root):
                 raise Problem("usage", "--suite must be inside the project")
+            self.suites = [os.path.relpath(os.path.abspath(args.suite), self.root)] if args.suite else ["tests.tsv", os.path.join("examples", "tests.tsv")]
 
     def repository(self):
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False)
+        top = subprocess.run([cover.git_program(), "rev-parse", "--show-toplevel"], capture_output=True, check=False)
         if top.returncode:
             raise Problem("usage", "this needs a Git repository with files. " + top.stderr.decode(errors="replace").strip().partition("\n")[0])
-        self.top = os.path.realpath(os.fsdecode(top.stdout.rstrip(b"\n")))
-        self.prefix = os.path.relpath(self.root, self.top)
-        if self.prefix.split(os.sep)[0] == "..":
+        self.top = os.path.realpath(os.fsdecode(top.stdout.rstrip(b"\r\n" if os.name == "nt" else b"\n")))
+        if not Path(self.root).is_relative_to(self.top):
             raise Problem("usage", f"the root {self.root} is outside the repository {self.top}")
+        self.prefix = os.path.relpath(self.root, self.top)
         self.prefix = "" if self.prefix == "." else self.prefix + os.sep
 
     def git(self, *command, problem=None, input=None):
         # The settings of a repository can name a program that Git would run here.
-        done = subprocess.run(["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *command], input=input or b"", capture_output=True, check=False)
+        done = subprocess.run([cover.git_program(), "--no-replace-objects", "-c", "core.fsmonitor=false", *command],
+                              input=input or b"", capture_output=True, check=False)
         if done.returncode:
             raise Problem("usage", problem or done.stderr.decode(errors="replace").strip() or f"git {command[0]} failed")
         return done.stdout
@@ -444,8 +455,8 @@ class Changes:
     def tree(self, commit):
         """The files of a commit below the root, by path. Git's own settings and attributes can't hide one."""
         rows = [row.split(b"\t", 1) for row in self.git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0") if row]
-        every = rows
-        rows = [(head.split(), os.fsdecode(path)[len(self.prefix):]) for head, path in rows if os.fsdecode(path).startswith(self.prefix) and self.possible(path)]
+        every = [(head.split(), os.fsdecode(path).replace("/", os.sep)) for head, path in rows if self.possible(path)]
+        rows = [(head, path[len(self.prefix):]) for head, path in every if path.startswith(self.prefix)]
         found = {path: ("module", head[2]) for head, path in rows if head[1] == b"commit"}
         rows = [(head, path) for head, path in rows if head[1] == b"blob" and self.wanted(path, head[0] == b"120000")]
         for (head, path), data in zip(rows, self.contents([head[2] for head, _ in rows])):
@@ -456,7 +467,7 @@ class Changes:
             start = os.path.relpath(folder, self.top) + os.sep
             if start.startswith(".." + os.sep):
                 return self.disk(folder)
-            rows = [(head.split(), os.fsdecode(path)[len(start):]) for head, path in every if os.fsdecode(path).startswith(start)]
+            rows = [(head, path[len(start):]) for head, path in every if path.startswith(start)]
             rows = [(head, path) for head, path in rows if head[0].startswith(b"100") and (path.endswith(".slop") or path == pkg.MANIFEST)]
             return dict(zip([path for _, path in rows], self.contents([head[2] for head, _ in rows])))
         return self.beside(found, package)
@@ -487,15 +498,18 @@ class Changes:
                     continue
                 seen.add(short)
                 for name, source in read(folder).items():
-                    files[os.path.join(short, name)] = "file", source
+                    files[os.path.join(short, name.replace("/", os.sep))] = "file", source
                     if name == pkg.MANIFEST:
                         waiting.append(os.path.join(short, name))
         return files
 
     def possible(self, path):
         """Tell whether a file can have this name. Git stores any name, but one with `..` in it would lead out of the folder."""
-        parts = os.fsdecode(path).split(os.sep)
-        if not any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+        # Git always separates components with '/'. Validate before Windows
+        # can interpret a drive, backslash, device or alternate data stream.
+        parts = os.fsdecode(path).split("/")
+        if not any(part in ("", ".", "..") or part.lower() == ".git" or
+                   os.name == "nt" and not win_files.component(part) for part in parts):
             return True
         self.skip(SimpleNamespace(label="after"), os.fsdecode(path), "no file can have this name")
         return False
@@ -509,10 +523,12 @@ class Changes:
         rows = [(row[:1], *row[2:].split(b"\t", 1)) for row in self.git("-C", self.top, "ls-files", "-z", "-t", "-s").split(b"\0") if row]
         rows += [(b"?", b"", path) for path in self.git("-C", self.top, "ls-files", "-z", "-o", "--exclude-standard").split(b"\0") if path]
         for tag, head, path in rows:
-            path = os.fsdecode(path)
+            if not self.possible(path):
+                continue
+            path = os.fsdecode(path).replace("/", os.sep)
             file, short = os.path.join(self.top, path), path[len(self.prefix):]
             # Another run can keep its copies in this repository.
-            if not path.startswith(self.prefix) or any(part.startswith(".slop-changes.") for part in path.split(os.sep)) or not self.possible(path):
+            if not path.startswith(self.prefix) or any(part.startswith(".slop-changes.") for part in path.split(os.sep)):
                 continue
             above = os.path.dirname(file)
             if above not in plain:
@@ -520,13 +536,19 @@ class Changes:
             if not plain[above]:
                 # A link took the place of a folder. To Git, the files that were in it are gone.
                 continue
-            if head.startswith(b"160000") and not os.path.islink(file):
+            if os.name == "nt" and win_files.reparse(file):
+                self.skip(SimpleNamespace(label="after"), short, "this file is a Windows reparse point")
+            elif head.startswith(b"160000") and not os.path.islink(file):
                 found[short] = "module", self.module(file, head.split()[1])
             elif os.path.islink(file):
                 found[short] = "link", os.fsencode(os.readlink(file))
             elif os.path.isfile(file):
                 if self.wanted(short):
-                    found[short] = "file", Path(file).read_bytes()
+                    if os.name == "nt":
+                        with os.fdopen(win_files.regular(file), "rb") as stream:
+                            found[short] = "file", stream.read()
+                    else:
+                        found[short] = "file", Path(file).read_bytes()
             elif tag == b"S" and self.wanted(short, head.startswith(b"120000")):
                 # A sparse checkout leaves out files that nobody deleted.
                 sparse[short] = "link" if head.startswith(b"120000") else "file", head.split()[1]
@@ -549,6 +571,8 @@ class Changes:
             file, link = os.path.join(top, os.fsdecode(path)), mode == b"120000"
             if kind != b"blob" or not self.possible(path) or not self.wanted(os.fsdecode(path), link):
                 continue
+            if os.name == "nt" and (link or win_files.reparse(file) or os.path.realpath(file) != os.path.normpath(file)):
+                return True
             try:
                 data = os.fsencode(os.readlink(file)) if link else Path(file).read_bytes()
             except OSError:
@@ -570,12 +594,17 @@ class Changes:
             target.parent.mkdir(parents=True, exist_ok=True)
             if kind == "link":
                 links[path] = kind, data
+                if os.name == "nt":
+                    self.skip(SimpleNamespace(label=label), path, "this link can't be copied safely on Windows")
+                    continue
                 try:
                     target.symlink_to(os.fsdecode(data))
                 except OSError as error:
                     self.skip(SimpleNamespace(label=label), path, f"this link can't be copied: {error.strerror}")
                 continue
-            target.write_bytes(data)
+            # Refuse aliases such as Lib.slop and lib.slop in a single tree.
+            with target.open("xb") as stream:
+                stream.write(data)
             if os.path.basename(path) == pkg.MANIFEST:
                 manifests.append(path)
             if path.endswith(".slop") or path in aimed:
@@ -701,7 +730,7 @@ class Changes:
         changed |= manifests
         chosen = None
         if self.args.entry:
-            chosen = {os.path.relpath(os.path.realpath(path), self.root) for path in self.args.entry}
+            chosen = {file_key(os.path.realpath(path), self.root) for path in self.args.entry}
             for path in sorted(chosen - self.new.mains):
                 raise Problem("usage", f"{path} is not a program in this version")
             chosen |= {self.back[path, "main"][0] for path in chosen if (path, "main") in self.back}
@@ -829,13 +858,13 @@ class Changes:
             # A new file would break the lock. So lock the package once more, as it is now, from a folder beside it.
             folder, prefix = os.path.join(os.path.dirname(package.folder), f"{name}_{PACKAGE}"), PACKAGE + "."
             os.makedirs(folder, exist_ok=True)
-            Path(folder, pkg.MANIFEST).write_text(f"{PACKAGE} ../{os.path.basename(package.folder)} {pkg.digest(package.sources, package.rows)}\n")
+            Path(folder, pkg.MANIFEST).write_text(f"{PACKAGE} ../{os.path.basename(package.folder)} {pkg.digest(package.sources, package.rows)}\n", newline="\n")
         path = os.path.join(folder, f"{name}_{ENTRY}")
         for item, file in group.items():
             standard = self.library is not None and file.startswith(self.library + os.sep)
             spelled = side.imported(os.path.relpath(file, self.library if standard else base or "."))
             lines.append(f"use {'std.' * standard}{prefix}{spelled}.{{{item}}}\n")
-        Path(path).write_text("".join(lines) + "fn main()->Unit = ()\n")
+        Path(path).write_text("".join(lines) + "fn main()->Unit = ()\n", newline="\n")
         return path, folder
 
     def check(self, side, key, base, file):
@@ -860,9 +889,9 @@ class Changes:
                     files = [self.program(side, f"s{key[2]}_{index}", base, {name: path}) for index, (name, path) in enumerate(file.items())]
                     file = None
                     continue
-                where = os.path.relpath(problem.module.path, side.folder) if problem.module else path
+                where = file_key(problem.module.path, side.folder) if problem.module else path
                 line = f"line {problem.module.position(problem.start)[0]}: " if problem.module else ""
-                where = next(iter(file.values())) if where.endswith(ENTRY) and isinstance(file, dict) else os.path.relpath(os.path.join(side.folder, where), side.folder)
+                where = next(iter(file.values())) if where.endswith(ENTRY) and isinstance(file, dict) else file_key(os.path.join(side.folder, where), side.folder)
                 self.skip(side, where, line + str(problem))
         return found
 
@@ -872,7 +901,7 @@ class Changes:
                                 receipts={entry: [receipt for receipt, _ in found] for entry, found in results.items()})
 
         def key(file, name):
-            return os.path.relpath(file, side.folder), name
+            return file_key(file, side.folder), name
         for entry, found in results.items():
             for receipt, result in found:
                 facts.whole[entry] = next(row for row in result["checks"] if row["check"] == "proof")
@@ -1268,7 +1297,7 @@ class Changes:
             both = before.receipts.get(old), after.receipts.get(path)
             if name != "main" or not all(both) or None in (both[0][0].calls, both[1][0].calls):
                 continue
-            was, now = ({(os.path.relpath(file, side.folder), name) for file, name in self.reach(one.calls, [(one.file, "main")])}
+            was, now = ({(file_key(file, side.folder), name) for file, name in self.reach(one.calls, [(one.file, "main")])}
                         for side, (one, *_) in zip((self.old, self.new), both))
             for key in was & self.pairs.keys():
                 if self.pairs[key] not in now and before.proofs.get((old, key), {}).get("status") == "proved":
@@ -1348,7 +1377,8 @@ class Changes:
         kind, data = files[path]
         if kind != "file":
             raise Problem("usage", f"{path} must be a regular suite file")
-        listed = subprocess.run([cover.ROOT / "build/slop-test", "--list", "--suite", "./" + path],
+        runner = win32.executable(win32.native("slop-test")) if os.name == "nt" else cover.ROOT / "build/slop-test"
+        listed = subprocess.run([runner, "--list", "--suite", "./" + path],
                                 cwd=side.folder, stdin=subprocess.DEVNULL, capture_output=True)
         if listed.returncode:
             raise Problem("usage", listed.stderr.decode(errors="replace").strip())
@@ -1365,7 +1395,7 @@ class Changes:
         checks, tests = [], []
         selected = None
         if self.args.entry:
-            selected = {os.path.relpath(os.path.realpath(path), self.root) for path in self.args.entry}
+            selected = {file_key(os.path.realpath(path), self.root) for path in self.args.entry}
             selected |= {self.back[path, "main"][0] for path in selected if (path, "main") in self.back}
         for path in sorted(selected if selected is not None else self.new.mains | self.old.mains):
             causes = set()
@@ -1383,7 +1413,10 @@ class Changes:
                 if name not in rows:
                     continue
                 source = os.fsdecode(cover.ESCAPE.sub(cover.unescape, rows[name].split(b"\t")[1]))
-                path = os.path.relpath(os.path.realpath(os.path.join(side.folder, source)), side.folder)
+                target = os.path.join(side.folder, source)
+                if os.name == "nt":
+                    target = win_files.local(target)
+                path = file_key(os.path.realpath(target), side.folder)
                 if selected and path in selected:
                     included = True
                 # Suite imports start at --root. If the target or an import is
@@ -1399,7 +1432,10 @@ class Changes:
                 "tested": False, "unchecked": sorted(self.unchecked, key=lambda row: (row["file"], row["version"], row["message"]))}
 
     def suite(self, side, *options):
-        path = os.path.relpath(os.path.realpath(self.args.suite), self.root)
+        suite = os.path.realpath(self.args.suite)
+        if not Path(suite).is_relative_to(self.root):
+            raise Problem("usage", "--suite must be inside the project")
+        path = os.path.relpath(suite, self.root)
         if not os.path.isfile(os.path.join(side.folder, path)):
             return None
         if not os.path.realpath(os.path.join(side.folder, path)).startswith(side.folder + os.sep):
@@ -1460,9 +1496,9 @@ class Changes:
 
     def outside(self, base, head):
         """The library can be in the same repository, but outside the root. Then both versions are checked with the new one."""
-        path = os.path.relpath(self.std, self.top)
-        if self.library is not None or path.split(os.sep)[0] == "..":
+        if self.library is not None or not Path(self.std).is_relative_to(self.top):
             return
+        path = os.path.relpath(self.std, self.top).replace(os.sep, "/")
         rows = [self.git("-C", self.top, "ls-tree", "-r", "-z", "--full-tree", commit, "--", path) for commit in (base, head) if commit]
         if rows[0] != rows[1] if head else self.edited(self.top, base, path):
             self.skip(SimpleNamespace(label="after"), os.path.relpath(self.std, self.root), "the standard library changed too. Use a --root that contains it")
@@ -1651,7 +1687,7 @@ def main():
     gc.disable()
     cover.handle_signals()
     # Trees can be deep, and the checks run in threads.
-    threading.stack_size(256 * 1024 * 1024)
+    threading.stack_size((128 if os.name == "nt" else 256) << 20)
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
     try:

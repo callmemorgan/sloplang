@@ -17,12 +17,25 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from lab import certificates, integer_kernel as kernel, native_kernel, verified
+from lab import certificates, integer_kernel as kernel, native_kernel, proof_cache, verified
+
+if os.name == "nt":
+    from lab import win32, win_files
 
 ACCEPTED_RE = re.compile(r"^[1-9][0-9]* accepted, 0 rejected\n\Z")
 
 
+def show(command):
+    if os.name == "nt":
+        # PowerShell requires the call operator before a quoted executable.
+        return "& " + " ".join("'" + str(arg).replace("'", "''") + "'" for arg in command)
+    return shlex.join(map(str, command))
+
+
 def digest(path):
+    if os.name == "nt":
+        with open(win_files.regular(path), "rb") as stream:
+            return sha256(stream.read()).hexdigest()
     return sha256(path.read_bytes()).hexdigest()
 
 
@@ -31,6 +44,8 @@ def find(folder):
     proofs, sources = [], {}
     for parent, folders, names in os.walk(folder):
         folders[:] = sorted(name for name in folders if name != "build" and not name.startswith("."))
+        if os.name == "nt":
+            folders[:] = [name for name in folders if not win_files.reparse(Path(parent, name))]
         for path in (Path(parent, name) for name in sorted(names)):
             if path.suffix == ".proof":
                 proofs.append(path)
@@ -53,10 +68,11 @@ def named_after(proof):
 def locate(proof, sources):
     """Return the source, target, word size and library function of a proof. A ValueError says why there are none."""
     try:
-        unit = json.loads(proof.read_bytes())["unit"]
+        data = certificates.read(proof) if os.name == "nt" else proof.read_bytes()
+        unit = json.loads(data)["unit"]
         covered, target, width = unit["modules"][0], unit["target"], unit["usize_bits"]
         library = unit["entry"].partition("_")[2] if unit["library"] else None
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+    except (verified.Failure, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
         raise ValueError(f"cannot read this proof. {type(exc).__name__}: {exc}") from exc
     source, expected = sources.get(covered), named_after(proof)
     if source is None:
@@ -126,10 +142,10 @@ def replay_native(proof, sources, bits, compiler, verifier):
     rerun = [sys.executable, "-I", "-S", ROOT/"tools/replay_proofs.py", "--native-kernel",
              "--verifier", str(verifier), proof.parent]
     parsed = subprocess.run([str(verifier), "--parse-cert", str(proof)],
-                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
     if parsed.returncode:
         detail = parsed.stderr.strip() or "native proof kernel rejected the certificate schema"
-        return "", f"{detail}\nRun it again with: {shlex.join(map(str, rerun))}"
+        return "", f"{detail}\nRun it again with: {show(rerun)}"
     try:
         data = certificates.read(proof)
         recorder = NativeRecorder(data)
@@ -137,9 +153,9 @@ def replay_native(proof, sources, bits, compiler, verifier):
         verified.prove_unit(command, library=library is not None, evidence=recorder)
         native_kernel.check(data, recorder.document["unit"], recorder.asked, verifier=verifier)
         if certificates.read(proof) != data:
-            return "", f"certificate changed during replay\nRun it again with: {shlex.join(map(str, rerun))}"
+            return "", f"certificate changed during replay\nRun it again with: {show(rerun)}"
     except (verified.Failure, OSError, ValueError) as exc:
-        return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}"
+        return "", f"{exc}\nRun it again with: {show(rerun)}"
     return "", ""
 
 
@@ -156,40 +172,41 @@ def replay_native_encode(proof, sources, bits, compiler, verifier, strict=False)
              "--verifier", str(verifier), proof.parent]
     command = verified.command_for(compiler, ROOT, source.absolute(), target=target, subject=library or "main")
     unit_flag = "--proof-library" if library else "--proof-unit"
-    env = dict(os.environ, SLOP_FOCUS_EXE=shutil.which(str(compiler)) or os.fspath(compiler))
+    env = dict(os.environ, SLOP_FOCUS_EXE=os.fspath(compiler) if os.name == "nt" else
+               shutil.which(str(compiler)) or os.fspath(compiler))
     try:
         tree = subprocess.run([*command, unit_flag], stdin=subprocess.DEVNULL,
                               capture_output=True, env=env)
     except OSError as exc:
-        return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+        return "", f"{exc}\nRun it again with: {show(rerun)}", ""
     if tree.returncode:
         detail = tree.stderr.decode(errors="replace").strip() or f"{compiler} exited with {tree.returncode}"
-        return "", f"{detail}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+        return "", f"{detail}\nRun it again with: {show(rerun)}", ""
     try:
         ran = subprocess.run([str(verifier), "--target", target, "--verify-unit", "-", str(proof)],
                              input=tree.stdout, capture_output=True)
     except OSError as exc:
-        return "", f"{exc}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+        return "", f"{exc}\nRun it again with: {show(rerun)}", ""
     stdout = ran.stdout.decode(errors="replace")
     stderr = ran.stderr.decode(errors="replace")
     if ran.returncode == 0:
         if not ACCEPTED_RE.fullmatch(stdout):
             detail = stdout.strip() or "unexpected verifier response"
-            return "", f"slop-verify returned unexpected output: {detail}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+            return "", f"slop-verify returned unexpected output: {detail}\nRun it again with: {show(rerun)}", ""
         return "", "", "native"
     if ran.returncode == 2 and stdout == "" and stderr == "unsupported_native_encode\n":
         if strict:
-            return "", f"unsupported_native_encode\nRun it again with: {shlex.join(map(str, rerun))}", "unsupported"
+            return "", f"unsupported_native_encode\nRun it again with: {show(rerun)}", "unsupported"
         left_out, problem = replay_native(proof, sources, bits, compiler, verifier)
         return left_out, problem, "" if problem else "fallback"
     detail = stderr.strip() or f"slop-verify exited with {ran.returncode}"
-    return "", f"{detail}\nRun it again with: {shlex.join(map(str, rerun))}", ""
+    return "", f"{detail}\nRun it again with: {show(rerun)}", ""
 
 
 def replay(proof, sources, bits, *, compiler=None, verifier=None):
     """Return why a proof was left out and why it failed. Both are empty when it replays."""
     if verifier is not None:
-        return replay_native(proof, sources, bits, compiler or Path(os.environ.get("SLOPC") or ROOT/"build/slopc"), verifier)
+        return replay_native(proof, sources, bits, compiler or verified.default_compiler(), verifier)
     try:
         source, target, width, library = locate(proof, sources)
     except ValueError as exc:
@@ -199,11 +216,15 @@ def replay(proof, sources, bits, *, compiler=None, verifier=None):
     command = [sys.executable, "-I", "-S", ROOT/"tools/certify.py", source, "--target", target, "--recheck", proof]
     if library:
         command += ["--library", library]
-    ran = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    return "", ran.returncode and f"{ran.stderr.strip()}\nRun it again with: {shlex.join(map(str, command))}"
+    ran = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
+    return "", ran.returncode and f"{ran.stderr.strip()}\nRun it again with: {show(command)}"
 
 
 def main():
+    if os.name == "nt":
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.reconfigure(encoding="utf-8", newline="\n")
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("folder", type=Path, nargs="?", default=ROOT, help="where to look for proofs and their sources")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="proofs to replay at once")
@@ -223,20 +244,32 @@ def main():
         parser.error("--native-kernel cannot be combined with --native-encode")
     if args.verifier is not None and not (args.native_kernel or use_native_encode):
         parser.error("--verifier requires --native-kernel or --native-encode")
-    proofs, sources = find(args.folder)
+    try:
+        proofs, sources = find(args.folder)
+    except OSError as exc:
+        parser.error(f"cannot read proof sources. {exc}")
     if not proofs:
         parser.error(f"found no proofs in {args.folder}")
-    compiler = Path(os.environ.get("SLOPC") or ROOT/"build/slopc")
+    compiler = Path(verified.default_compiler())
     try:
+        if os.name == "nt":
+            compiler = Path(win32.executable(compiler))
         bits = word_size(compiler)
     except (verified.Failure, OSError) as exc:
         parser.error(f"cannot use this compiler. {exc}")
     native_count = fallback_count = unsupported_count = 0
-    if use_native_encode:
-        verifier = Path(args.verifier or os.environ.get("SLOP_VERIFY", ROOT/"build/slop-verify"))
-        verifier = Path(os.path.abspath(verifier))
+    if use_native_encode or args.native_kernel:
+        verifier = args.verifier or os.environ.get("SLOP_VERIFY", proof_cache.KERNEL)
+        if os.name == "nt":
+            try:
+                verifier = Path(win32.executable(verifier))
+            except OSError as exc:
+                parser.error(f"cannot use native proof kernel. {exc}")
+        else:
+            verifier = Path(os.path.abspath(verifier))
         if not verifier.is_file() or not os.access(verifier, os.X_OK):
             parser.error(f"cannot use native proof kernel at {verifier}. Build it with: make build/slop-verify")
+    if use_native_encode:
         strict = args.strict_native_encode
         if args.jobs == 1 or len(proofs) == 1:
             encoded = [replay_native_encode(proof, sources, bits, compiler, verifier, strict) for proof in proofs]
@@ -252,10 +285,6 @@ def main():
         fallback_count = sum(mode == "fallback" for _, _, mode in encoded)
         unsupported_count = sum(mode == "unsupported" for _, _, mode in encoded)
     elif args.native_kernel:
-        verifier = Path(args.verifier or os.environ.get("SLOP_VERIFY", ROOT/"build/slop-verify"))
-        verifier = Path(os.path.abspath(verifier))
-        if not verifier.is_file() or not os.access(verifier, os.X_OK):
-            parser.error(f"cannot use native proof kernel at {verifier}. Build it with: make build/slop-verify")
         if args.jobs == 1 or len(proofs) == 1:
             results = [replay_native(proof, sources, bits, compiler, verifier) for proof in proofs]
         else:

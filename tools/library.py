@@ -171,6 +171,8 @@ def validate(command, report, spec, path, *, destination=None):
 
 def build(source, names, *, compiler, root=None, std_root=None, output=None, recheck=None, cc=None,
           proof=None, no_z3=False, header=None):
+    if os.name == "nt":
+        raise verified.Failure("code_profile", verified.PE_UNSUPPORTED, 2)
     if (output is None) == (recheck is None):
         raise ValueError("choose exactly one output or library to recheck")
     if header is not None and recheck is not None:
