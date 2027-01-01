@@ -961,7 +961,7 @@ class RegisterSizeTests(unittest.TestCase):
     def test_every_search_at_every_size(self):
         # Bits past the requested length can hold anything. Also set them all, as some processors do.
         extra = ("", ",rvv_ta_all_1s=true,rvv_ma_all_1s=true")
-        vectors = [f"rv64,v=true,vlen={bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
+        vectors = [f"rv64,v=true,vext_spec=v1.0,vlen={bits}{ones}" for bits in (128, 256, 512, 1024) for ones in extra]
         compiler = shlex.join([ZIG, "cc", "-target", "riscv64-linux-musl", "-static"])
         for name, cpus, answer in (("baseline_rv64+v", vectors, b"same with vectors\n"),
                                    ("baseline_rv64", ["rv64,v=false"], b"same\n")):
