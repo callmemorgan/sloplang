@@ -318,7 +318,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID unused) {
     $none = Invoke-SlopProgram "$work/app/sgrep.exe" $perl -Status 2 -Stderr "sgrep: PCRE2 unavailable`n" -Directory "$work/planted" -Environment $planted
     Assert-Bytes 'Without PCRE2' $none @()
     # Wine has a zlib of its own in System32.
-    $status, $stderr = if (Test-Path -LiteralPath "$env:SystemRoot/System32/zlib1.dll") { 0, '' } else { 2, 'sgrep: ' }
+    $status, $stderr = if (Test-Path -LiteralPath "$env:SystemRoot/System32/zlib1.dll") { 0, '' } else { 2, 'Slop runtime error: gzip decoder unavailable' }
     [void](Invoke-SlopProgram "$work/app/sgrep.exe" @('-z', 'ab', 'text.gz') -Status $status -Stderr $stderr -Prefix `
         -Directory "$work/planted" -Environment $planted)
     if (Test-Path -LiteralPath "$work/loaded") { throw 'A search loaded a library from the working directory or PATH' }
