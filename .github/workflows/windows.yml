@@ -54,12 +54,21 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python -m venv .venv
           ./.venv/Scripts/python.exe -m pip install --only-binary=:all: -r lab/wasm-requirements.txt
+      # These builds only need libraries that Windows itself has.
+      - name: Install PCRE2 and zlib for the search tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = 'C:\msys64\ucrt64\bin\libpcre2-8-0.dll', 'C:\msys64\ucrt64\bin\zlib1.dll'
+          if ((Test-Path -LiteralPath $files) -contains $false) {
+            C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-pcre2 mingw-w64-ucrt-x86_64-zlib
+          }
+          if ((Test-Path -LiteralPath $files) -contains $false) { throw "Missing one of $files" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-byte-search
           path: build
       - name: Bootstrap and test the native tools, apps, examples and saved proofs
-        run: ./tools/test_windows.ps1 | Tee-Object -FilePath tests.log
+        run: ./tools/test_windows.ps1 -Libraries 'C:\msys64\ucrt64\bin' | Tee-Object -FilePath tests.log
       - name: Fail if a test was skipped
         run: |
           $log = Get-Content -LiteralPath tests.log -Raw

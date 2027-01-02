@@ -1,7 +1,8 @@
 #Requires -Version 7.4
-# Bundle is a library from "slop wasm --certified". The libraries hold PCRE2 and zlib.
+# Bundle is a library from "slop wasm --certified". One of the folders in Libraries
+# has to hold PCRE2, and one has to hold zlib.
 param([string] $Zig = $env:ZIG, [string] $Bundle = 'build/bytes.wasm',
-      [string] $Libraries = "$env:ProgramFiles/Git/mingw64/bin")
+      [string[]] $Libraries = @('C:/msys64/ucrt64/bin', 'C:/msys64/mingw64/bin', "$env:ProgramFiles/Git/mingw64/bin"))
 . "$PSScriptRoot/windows.ps1" -Zig $Zig
 
 $outline = Invoke-SlopProgram "$Build/slop-outline.exe" -Data $Utf8.GetBytes("fn add(a b:usize)->usize = a+b`n")
@@ -327,9 +328,11 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID unused) {
     $none = Invoke-SlopProgram "$work/app/sgrep.exe" $perl -Status 2 -Stderr 'sgrep: ' -Prefix -Directory "$work/planted" -Environment $planted
     if (!(Test-Path -LiteralPath "$work/loaded")) { throw 'The planted library never loads' }
     [IO.File]::Delete("$work/app/libpcre2-8-0.dll")
-    foreach ($name in 'libpcre2-8-0.dll', 'zlib1.dll') {
-        if (!(Test-Path -LiteralPath "$Libraries/$name")) { throw "Missing $name in $Libraries" }
-        [IO.File]::Copy("$Libraries/$name", "$work/app/$name")
+    foreach ($names in @('pcre2-8.dll', 'libpcre2-8.dll', 'libpcre2-8-0.dll'), @('zlib1.dll', 'z.dll')) {
+        $files = foreach ($folder in $Libraries) { foreach ($name in $names) { "$folder/$name" } }
+        $file = $files | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (!$file) { throw "Found none of these: $($files -join ', ')" }
+        [IO.File]::Copy($file, "$work/app/$([IO.Path]::GetFileName($file))")
     }
     $found = Invoke-SlopProgram "$work/app/sgrep.exe" $perl -Directory "$work/planted"
     Assert-Bytes 'PCRE2' $found $Utf8.GetBytes("ab`n")
