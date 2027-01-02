@@ -132,6 +132,72 @@ try {
     [IO.File]::WriteAllBytes($records[0].FullName, $data)
     Assert-Cache 'Damaged record' '"cache":"miss","reason":"corrupt","reused":0,"checked":1,"stored":true' $two
     Assert-Cache 'Replaced record' '"cache":"hit","reason":"identical","reused":1,"checked":0,"stored":false' $two
+    # Another process may hold the record while a build replaces it. Each build
+    # still has to give the right answer, and a reader never sees a mixture.
+    $record = $records[0].FullName
+    function Set-Cached([string] $Word) {
+        [IO.File]::WriteAllText("$work/cached.slop", "fn main()->Unit = print_line(`"$Word`")`n")
+        Get-Fresh
+    }
+    $edited = '"cache":"miss","reason":"bodies","reused":0,"checked":1,"stored":'
+    $same = '"cache":"hit","reason":"identical","reused":1,"checked":0,"stored":false'
+    $old = [IO.File]::ReadAllBytes($record)
+    $three = Set-Cached 'three'
+    $reader = [IO.File]::Open($record, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $seen = [byte[]]::new($old.Length)
+        $reader.ReadExactly($seen, 0, 100)
+        if ($Wine) {
+            Write-Output 'Skipped replacing an open record, which Wine cannot do.'
+            Assert-Cache 'Open record under Wine' "${edited}false" $three
+        } else {
+            Assert-Cache 'Replacement under a reader' "${edited}true" $three
+            Assert-Cache 'New record beside an open reader' $same $three
+        }
+        $reader.ReadExactly($seen, 100, $old.Length - 100)
+        Assert-Bytes 'Record of the open reader' $seen $old
+    } finally { $reader.Dispose() }
+    # A backup tool can forbid changes. Whether or not Windows then lets a build
+    # replace the record, the name leads to the whole old one or the whole new one.
+    $old = [IO.File]::ReadAllBytes($record)
+    $four = Set-Cached 'four'
+    $reader = [IO.File]::Open($record, 'Open', 'Read', 'Read')
+    try {
+        $code = Invoke-SlopProgram $Slopc @('--file', "$work/cached.slop", '--no-verify', '--cache-dir', "$work/cache", '--cache-stats') `
+            -Stderr "{$edited" -Prefix
+        Assert-Bytes 'Record that a reader protects' $code $four
+    } finally { $reader.Dispose() }
+    $kept = [Linq.Enumerable]::SequenceEqual[byte]([IO.File]::ReadAllBytes($record), $old)
+    Assert-Cache 'Record after the reader' $(if ($kept) { "${edited}true" } else { $same }) $four
+    # Several compilers race to replace one record. One that arrives while another
+    # still has the new record open reports a bypass.
+    $five = Set-Cached 'five'
+    $racers = foreach ($i in 1..8) {
+        $child = Start-SlopProgram $Slopc @('--file', "$work/cached.slop", '--no-verify', '--cache-dir', "$work/cache", '--cache-stats')
+        $output = [IO.MemoryStream]::new()
+        @{ Child = $child; Output = $output; Read = $child.StandardOutput.BaseStream.CopyToAsync($output); Stats = $child.StandardError.ReadToEndAsync() }
+    }
+    try {
+        $stored = 0
+        foreach ($racer in $racers) {
+            if (!$racer.Child.WaitForExit(120000)) { throw 'Timed out waiting for a compiler with a shared cache' }
+            $racer.Read.Wait()
+            $stats = $racer.Stats.GetAwaiter().GetResult()
+            if ($racer.Child.ExitCode -or $stats -cnotmatch '^\{"cache":"(hit|miss|bypass)",[^\n]*\}\n$') { throw "A shared cache gave $($racer.Child.ExitCode) and $stats" }
+            Assert-Bytes 'Shared cache' $racer.Output.ToArray() $five
+            if ($stats.Contains('"stored":true')) { $stored++ }
+        }
+    } finally {
+        foreach ($racer in $racers) {
+            if (!$racer.Child.HasExited) { $racer.Child.Kill($true) }
+            $racer.Child.Dispose()
+        }
+    }
+    if (!$stored) { throw 'None of the compilers stored its record' }
+    Assert-Cache 'Record after the race' $same $five
+    $records = @(Get-ChildItem -LiteralPath "$work/cache" -Force)
+    if ($records.Count -ne 1) { throw "Expected one cache record after the race, found $($records.Name)" }
+    Write-Output 'The cache kept working with open readers and 8 compilers at once.'
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
     foreach ($path in "$work/cache", $records[0].FullName) {
         $access = (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])

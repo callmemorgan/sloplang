@@ -44,6 +44,40 @@ See the [macOS test notes](bootstrap/README.md#testing-on-apple-silicon) for opt
 
 The commands above work the same on 64-bit RISC-V Linux. Z3 and Zig both publish ready-made Python packages for it. Slop also checks the RISC-V instructions in [closed commands](docs/libraries.md#check-a-native-executable) and [native libraries](docs/libraries.md#build-a-verified-native-library). The first `make check` can take several minutes on a small board. See the [RISC-V test notes](bootstrap/README.md#testing-on-64-bit-risc-v) for build times and vector code.
 
+### Windows
+
+On 64-bit Windows, unpack `slop-VERSION-windows-x86_64.zip` from a [release](https://github.com/callmemorgan/sloplang/releases) that includes it, keeping `bin` and `lib` together. The executables aren't signed, so Windows may ask before running them. From the unpacked folder in PowerShell, try:
+
+```powershell
+.\bin\slop.exe --version
+'{"name":"Slop"}' | .\bin\slop.exe jq -r .name
+```
+
+Neither command needs Python. To prove, build, and run programs, install [Python](https://www.python.org/downloads/windows/) 3.12 or later, install Z3 and Zig in a virtual environment, and point `PYTHON` and `ZIG` at them:
+
+```powershell
+python -m venv slop-python
+.\slop-python\Scripts\python.exe -m pip install z3-solver==5.5.0.0 ziglang==0.16.0
+$env:PYTHON = "$PWD\slop-python\Scripts\python.exe"
+$env:ZIG = "$PWD\slop-python\Lib\site-packages\ziglang\zig.exe"
+.\bin\slop.exe init my-project
+.\bin\slop.exe check my-project\main.slop
+.\bin\slop.exe run --no-verify my-project\main.slop
+```
+
+`slop check` verifies the source. Slop can't verify Windows PE/COFF machine code yet, so `slop run` and `slop build` need `--no-verify`.
+
+To build Slop from source, install [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) 7.4 or later and run these commands from the repository root:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r lab/verification-requirements.txt -r lab/wasm-requirements.txt
+.\tools\windows.ps1
+.\build\slop.exe check examples\contracts\increment.slop
+```
+
+Elsewhere in this guide, use `build\slop.exe` instead of `./slop`. The `make` commands require Linux or macOS. See the [Windows notes](bootstrap/README.md#testing-on-windows) for details on file and command behavior and [what isn't available yet](bootstrap/README.md#not-available-on-windows).
+
 ## Read a Slop function
 
 To try out a small program, save the following code as `build/digits.slop`. Because `build/` is a temporary directory, keep any work you want to save elsewhere.

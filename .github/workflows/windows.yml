@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A release calls this workflow and the one for macOS. Both would see its name.
+  group: windows-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -76,6 +77,7 @@ jobs:
         run: |
           $log = Get-Content -LiteralPath tests.log -Raw
           if (!$log -or $log -match '(?m)^Skipped|skipped=' -or
+              $log -notmatch 'The cache kept working with open readers and 8 compilers at once' -or
               $log -notmatch 'All 40 examples built' -or $log -notmatch 'Win64 verified 52 proofs' -or
               $log -notmatch 'Junctions were reported and not followed' -or $log -notmatch 'All 8 apps' -or
               $log -notmatch 'The certified library passed' -or $log -notmatch 'file identity checks passed' -or

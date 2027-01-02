@@ -3,14 +3,18 @@
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from tools import distribute as release
 
@@ -19,6 +23,21 @@ ROOT = release.ROOT
 PROGRAM = """use std.bounds.{fits_range}
 fn main()->usize ensures out==0 = if fits_range(2,3,5) then 0 else 1
 """
+
+
+def windows_program(*libraries, machine=0x8664, debug=16):
+    """Build the headers and import table of a Windows program."""
+    table, names = b"", b""
+    for name in libraries:
+        table += struct.pack("<IIIII", 0, 0, 0, 0x1200+len(names), 0)
+        names += name.encode()+b"\0"
+    directories = [(0, 0)]*16
+    directories[1], directories[6] = (0x1000, len(table)+20), (0x1300, 28)
+    optional = struct.pack("<H", 0x20b)+bytes(110)+b"".join(struct.pack("<II", *row) for row in directories)
+    header = b"PE\0\0"+struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, len(optional), 2)+optional
+    header += struct.pack("<8sIIII", b".idata", 0x400, 0x1000, 0x400, 0x400)+bytes(16)
+    start = b"MZ"+bytes(58)+struct.pack("<I", 64)+header
+    return start.ljust(0x400, b"\0")+(table+bytes(20)).ljust(0x200, b"\0")+names.ljust(0x100, b"\0")+struct.pack("<IIHHIIII", 0, 0, 0, 0, debug, 0, 0, 0).ljust(0x100, b"\0")
 
 
 def certified_selected(compiler, root, work):
@@ -228,13 +247,14 @@ class Distribution(unittest.TestCase):
                 self.assertTrue({"slop", "Makefile", "bootstrap/snapshot/slopc.c",
                                  "bootstrap/snapshot/manifest.sha256", "tools/distribute.py",
                                  "tools/test_distribution.py", "tools/native_kernel/main.slop",
-                                 "bootstrap/recursion.h", "examples/tests.tsv"} <= files)
+                                 "bootstrap/recursion.h", "examples/tests.tsv",
+                                 "tools/windows.ps1", "tools/slop_win.c"} <= files)
             else:
                 self.assertTrue({"bin/slop", "bin/slopc", "lib/slop/THIRD_PARTY_NOTICES.md",
                                  "lib/slop/build/slopc", "lib/slop/build/slop-verify", "lib/slop/bootstrap/runtime.h",
                                  "lib/slop/tools/native_kernel/main.slop",
                                  "lib/slop/bootstrap/recursion.h"} <= files)
-                self.assertFalse(any("snapshot/" in s or s.endswith(".pyc") for s in files))
+                self.assertFalse(any("snapshot/" in s or s.endswith((".pyc", "_checks.py")) for s in files))
 
     def test_unpack_and_run(self):
         # The normal tools suite needs the compiler and verifier. make check-dist
@@ -287,7 +307,8 @@ class Distribution(unittest.TestCase):
         payload.write_bytes(PROGRAM.encode()*1000)  # Multiple DEFLATE blocks.
         copies = []
         for os_name, arch, target in (("Linux", "x86_64", "linux-x86_64"), ("Linux", "aarch64", "linux-arm64"),
-                                      ("Linux", "riscv64", "linux-riscv64"), ("Darwin", "arm64", "macos-arm64")):
+                                      ("Linux", "riscv64", "linux-riscv64"), ("Darwin", "arm64", "macos-arm64"),
+                                      ("Windows", "AMD64", "windows-x86_64")):
             with patch.object(release.platform, "system", return_value=os_name), \
                     patch.object(release.platform, "machine", return_value=arch):
                 self.assertEqual(release.host(), target)
@@ -339,6 +360,101 @@ class Distribution(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 build(host, host, run=no_emulator)
 
+    def windows_tree(self):
+        """A build tree with stand-ins for the programs that windows.ps1 makes."""
+        root = self.work/"windows"
+        for name in release.inventory(ROOT, source=True):
+            (root/name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT/name, root/name)
+        (root/"build").mkdir()
+        for name in ("slop", *release.NATIVE, *release.APPS):
+            (root/"build"/(name+".exe")).write_bytes(windows_program("KERNEL32.dll", "api-ms-win-crt-heap-l1-1-0.dll"))
+            (root/"build"/(name+".pdb")).write_bytes(b"debug data")
+        return root
+
+    def test_windows_archive_has_plain_files_in_a_fixed_order(self):
+        root, archives = self.windows_tree(), []
+        for epoch, copy in ((0, "one"), (0, "two"), (1_800_000_001, "three")):
+            prefix = self.work/copy/"prefix"
+            release.install(root, prefix, (*release.NATIVE, *release.APPS), windows=True)
+            files = [p.relative_to(prefix) for p in prefix.rglob("*") if not p.is_dir()]
+            self.assertFalse([name for name in files if (prefix/name).is_symlink()])
+            if copy == "two":
+                files.reverse()
+                for name in files:
+                    (prefix/name).chmod(0o600)
+            archives.append(release.zip_archive(prefix, files, self.work/copy, "slop-1.2.3-windows-x86_64", epoch))
+        first, second, third = (path.read_bytes() for path in archives)
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, third)
+        programs = ["bin/slop.exe", *(f"lib/slop/build/{name}.exe" for name in (*release.NATIVE, *release.APPS))]
+        runtime = ["lib/slop/"+name.as_posix() for name in release.inventory(ROOT)]
+        for path, date in zip(archives, ((1980, 1, 1, 0, 0, 0), (1980, 1, 1, 0, 0, 0), (2027, 1, 15, 8, 0, 0))):
+            self.assertEqual(sorted(release.zip_files(path)), sorted([*programs, *runtime]))
+            with zipfile.ZipFile(path) as bundle:
+                for entry in bundle.infolist():
+                    mode = 0o755 if entry.filename.endswith(".exe") else 0o644
+                    self.assertEqual((entry.external_attr >> 16, entry.create_system, entry.date_time),
+                                     (stat.S_IFREG | mode, 3, date))
+                self.assertEqual(bundle.read("slop-1.2.3-windows-x86_64/lib/slop/THIRD_PARTY_NOTICES.md"),
+                                 (ROOT/"THIRD_PARTY_NOTICES.md").read_bytes())
+        # The Makefile and the Windows archive name the same tools.
+        self.assertIn("\nAPPS := "+" ".join(release.APPS)+"\n", (ROOT/"Makefile").read_text())
+
+    def test_windows_archive_refuses_links_and_unsafe_names(self):
+        folder = self.work/"linked"
+        folder.mkdir()
+        (folder/"tool.exe").symlink_to(self.project/"main.slop")
+        with self.assertRaisesRegex(ValueError, "expected a regular file"):
+            release.zip_archive(folder, [Path("tool.exe")], self.work, "linked-archive", 0)
+        regular, link = (stat.S_IFREG | 0o644) << 16, (stat.S_IFLNK | 0o777) << 16
+        for names, kind in ((["top/a", "top/A"], regular), (["top/a"], link), (["other/a"], regular), (["top/../a"], regular),
+                            (["top/a\\b"], regular), (["top/a:b"], regular), (["top/a."], regular), (["top//a"], regular),
+                            (["top/a/"], regular), (["top/é"], regular)):
+            path = self.work/"top.zip"
+            with self.subTest(names=names, kind=kind):
+                with zipfile.ZipFile(path, "w") as bundle:
+                    for name in names:
+                        entry = zipfile.ZipInfo(name)
+                        entry.external_attr = kind
+                        bundle.writestr(entry, b"data")
+                with self.assertRaisesRegex(ValueError, "unexpected entry"):
+                    release.zip_files(path)
+
+    def test_windows_programs_need_only_windows(self):
+        path = self.work/"tool.exe"
+        good = windows_program("KERNEL32.dll", "ntdll.dll", "api-ms-win-crt-runtime-l1-1-0.dll")
+        path.write_bytes(good)
+        release.check_windows(path)
+        for data, message in ((b"#!/bin/sh\n", "x86-64 Windows program"), (good[:80], "x86-64 Windows program"),
+                              (windows_program("KERNEL32.dll", machine=0xaa64), "x86-64 Windows program"),
+                              (windows_program("KERNEL32.dll", "libpcre2-8-0.dll"), "from outside Windows"),
+                              (windows_program(), "from outside Windows"),
+                              (windows_program("KERNEL32.dll", debug=2), "debug data")):
+            path.write_bytes(data)
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                release.check_windows(path)
+
+    def test_windows_builds_need_windows_and_zig(self):
+        source = self.work/"slop-1.2.3-src.tar.gz"
+        for host, shell, zig, message in (("linux-x86_64", "pwsh", "zig", "on x86-64 Windows"),
+                                          ("windows-x86_64", None, "zig", "PowerShell"), ("windows-x86_64", "pwsh", None, "set ZIG")):
+            with patch.object(release, "host", return_value=host), patch.object(release.shutil, "which", return_value=shell), \
+                    self.assertRaisesRegex(ValueError, message):
+                release.windows_install(source, self.work/"prefix", release.NATIVE, zig)
+
+    def test_windows_order_and_version_match_linux(self):
+        names = ("README.md", "a-b/x", "a/y", "lab/Z", "lab/a")
+        for kind in (PurePosixPath, PureWindowsPath):
+            ordered = release.ordered(map(kind, reversed(names)))
+            self.assertEqual([path.as_posix() for path in ordered], ["README.md", "a/y", "a-b/x", "lab/Z", "lab/a"])
+        with patch.object(release.os, "name", "nt"), patch.dict(os.environ, SLOP_RELEASE_TAG=""):
+            tag = release.release_tag(ROOT)
+        with patch.dict(os.environ, SLOP_RELEASE_TAG=""):
+            self.assertEqual(tag, release.release_tag(ROOT))
+        launcher = (ROOT/"tools/slop_win.c").read_text()
+        self.assertEqual(re.findall(r'^#define VERSION "slop (.+)"$', launcher, re.M), [tag[1:]])
+
     def test_api_diff_uses_release_history_or_initial_snapshot(self):
         repo = self.project
         shutil.copyfile(ROOT/"slop", repo/"slop")
@@ -380,22 +496,24 @@ class Distribution(unittest.TestCase):
         base = "slop-"+release.release_tag(ROOT)[1:]+"-"
         inputs = self.work/"artifacts"
         source = base+"src.tar.gz"
-        expected = {source, "api-diff.txt"}
+        expected = {source, "api-diff.txt", base+"windows-x86_64.zip"}
         for runner, targets in (("linux-x86_64", ["linux-x86_64", "linux-x86_64-musl"]), ("linux-arm64", ["linux-arm64"]),
-                                ("linux-riscv64", ["linux-riscv64-musl"]), ("macos-arm64", ["macos-arm64"])):
+                                ("linux-riscv64", ["linux-riscv64-musl"]), ("macos-arm64", ["macos-arm64"]),
+                                ("windows-x86_64", ["windows-x86_64"])):
             folder = inputs/("archives-"+runner)
             folder.mkdir(parents=True)
             (folder/source).write_bytes(b"identical source")
             for target in targets:
-                name = base+target+".tar.gz"
+                name = base+target+(".zip" if target == "windows-x86_64" else ".tar.gz")
                 (folder/name).write_text(target)
                 expected.add(name)
-            (folder/"SHA256SUMS").write_text(release.checksums(folder.glob("*.tar.gz")))
+            (folder/"SHA256SUMS").write_text(release.checksums(folder.iterdir()))
 
         dest = self.work/"merged"
         with patch.object(release, "api_diff", side_effect=lambda root, path, previous: path.write_text("diff")):
             release.assemble(ROOT, inputs, dest)
         self.assertEqual({p.name for p in dest.iterdir()}, expected | {"SHA256SUMS"})
+        self.assertEqual(sum(name.endswith((".tar.gz", ".zip")) for name in expected), 7)
         lines = [sha256((dest/name).read_bytes()).hexdigest()+"  "+name for name in sorted(expected)]
         self.assertEqual((dest/"SHA256SUMS").read_text().splitlines(), lines)
         for target in release.ARCHIVES:
@@ -405,13 +523,13 @@ class Distribution(unittest.TestCase):
             (folder/source).write_bytes(original+b"!")
             with self.assertRaisesRegex(ValueError, "SHA256SUMS mismatch"):
                 release.assemble(ROOT, inputs, self.work/("corrupted-"+target))
-            (folder/"SHA256SUMS").write_text(release.checksums(folder.glob("*.tar.gz")))
+            (folder/"SHA256SUMS").write_text(release.checksums(p for p in folder.iterdir() if p.name != "SHA256SUMS"))
             with self.assertRaisesRegex(ValueError, "source archive differs"):
                 release.assemble(ROOT, inputs, self.work/("different-"+target))
             (folder/source).write_bytes(original)
             (folder/"SHA256SUMS").write_text(manifest)
-        for machine in ("linux-x86_64", "linux-riscv64"):
-            path = inputs/("archives-"+machine)/(base+machine+"-musl.tar.gz")
+        for machine, suffix in (("linux-x86_64", "-musl.tar.gz"), ("linux-riscv64", "-musl.tar.gz"), ("windows-x86_64", ".zip")):
+            path = inputs/("archives-"+machine)/(base+machine+suffix)
             data = path.read_bytes()
             path.unlink()
             with self.assertRaisesRegex(ValueError, "unexpected archive set from "+machine):

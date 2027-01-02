@@ -1,6 +1,7 @@
 #Requires -Version 7.4
 # Build the checked seed, live compiler and native tools from a Windows checkout.
-param([string] $Zig = $env:ZIG)
+# A release uses -Optimize 2, which takes longer.
+param([string] $Zig = $env:ZIG, [ValidateSet('1', '2')] [string] $Optimize = '1')
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -63,10 +64,11 @@ function Invoke-SlopProgram {
 
 function Build-WindowsC {
     param([string] $Source, [string] $Destination, [string] $Target = 'x86_64-windows-gnu',
-          [string[]] $Flags = @())
+          [string] $Level = $Optimize, [string[]] $Flags = @())
+    # -s also leaves out the build time and the path of a PDB file, so a second build is identical.
     # -I would hide MinGW's <process.h> behind bootstrap/process.h.
     & $Zig cc -target $Target -std=c11 -iquote "$Root/bootstrap" -pthread -D_FILE_OFFSET_BITS=64 `
-        -fno-optimize-sibling-calls -Wframe-larger-than=262144 -DSLOP_CHECK_FRAMES -g0 -O1 `
+        -fno-optimize-sibling-calls -Wframe-larger-than=262144 -DSLOP_CHECK_FRAMES -g0 -s "-O$Level" `
         @Flags $Source -lbcrypt -lshell32 -lntdll -ladvapi32 -o $Destination
     if ($LASTEXITCODE) { throw "Zig failed to build $Destination" }
 }
@@ -93,7 +95,7 @@ Assert-Bytes 'Bootstrap manifest' $Utf8.GetBytes(($manifest -join '')) `
     ([IO.File]::ReadAllBytes("$Root/bootstrap/snapshot/manifest.sha256"))
 
 [void][IO.Directory]::CreateDirectory($Build)
-Build-WindowsC "$Root/$seed" "$Build/seed.exe"
+Build-WindowsC "$Root/$seed" "$Build/seed.exe" -Level 1
 $front = @('tokenizer.slop', 'parser.slop')
 [string[]] $rest = (Get-ChildItem -LiteralPath "$Root/compiler" -File -Filter '*.slop').Name |
     Where-Object { $_ -cnotin $front }
@@ -110,7 +112,7 @@ Assert-Bytes 'Seed C' $stage2 ([IO.File]::ReadAllBytes("$Root/$seed"))
 $core = Invoke-SlopProgram "$Build/seed.exe" @('--core') ([IO.File]::ReadAllBytes("$Root/std/core.slop"))
 Assert-Bytes 'Core header' $core ([IO.File]::ReadAllBytes("$Root/bootstrap/core.h"))
 [IO.File]::WriteAllBytes("$Build/stage2.c", $stage2)
-Build-WindowsC "$Build/stage2.c" "$Build/stage2.exe"
+Build-WindowsC "$Build/stage2.c" "$Build/stage2.exe" -Level 1
 $stage3 = Invoke-SlopProgram "$Build/stage2.exe" @('--compiler') $compiler
 Assert-Bytes 'Stage 3 C' $stage3 $stage2
 [IO.File]::WriteAllBytes("$Build/stage3.c", $stage3)
@@ -126,6 +128,6 @@ foreach ($name in 'sgrep', 'sfd', 'sdu', 'sjq', 'sawk', 'scsv', 'sdiff', 'sparal
     Build-SlopProgram "apps/$name.slop" "$Build/$name.exe" -NoVerify
 }
 
-& $Zig cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror `
+& $Zig cc -target x86_64-windows-gnu -std=c11 -g0 -s -O2 -Wall -Wextra -Werror `
     "$Root/tools/slop_win.c" -lshell32 -ladvapi32 -lbcrypt -o "$Build/slop.exe"
 if ($LASTEXITCODE) { throw 'Failed to build slop.exe' }

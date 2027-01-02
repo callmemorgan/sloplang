@@ -29,9 +29,19 @@ On x86-64 Linux, install [Zig](#development-setup) and run `make check-dist-musl
 
 For 64-bit RISC-V, run `make check-dist-riscv64` on any Linux machine with Zig. It builds and tests the source archive and a static musl archive. On another processor, install `qemu-user-static` too, because the build runs the programs it compiles.
 
+On 64-bit Windows, use PowerShell 7.4 or later with [Python and Zig](../GUIDE.md#windows) installed in `.venv`. These commands build the source archive and `slop-VERSION-windows-x86_64.zip`, then test the unpacked ZIP in a relocated folder:
+
+```powershell
+$env:ZIG = "$PWD\.venv\Lib\site-packages\ziglang\zig.exe"
+.\.venv\Scripts\python.exe -I -S tools/distribute.py dist-windows
+.\.venv\Scripts\python.exe -I -B -X utf8 tools/windows_archive_checks.py
+```
+
+The ZIP contains `bin/slop.exe` and a `lib/slop/` tree matching the other prebuilt archives, with 13 more executables in `lib/slop/build/`. It uses regular files only (no symlinks). The build unpacks the freshly built source archive into an empty folder and rejects any program that imports a DLL outside Windows system libraries. Because ZIP timestamps start in 1980, any earlier `SOURCE_DATE_EPOCH` is clamped to January 1, 1980.
+
 To rehearse a release, trigger the **Release** workflow manually. Leave `tag` blank to use `slop --version`, or enter a matching candidate like `v0.5.0-rc1` for Slop 0.5.0. You can also set `previous` to choose a different `v*` tag for `api-diff.txt` (if there is no earlier release, the report lists the current API). Manual runs upload a downloadable artifact without touching GitHub Releases.
 
-To create a draft release, push a signed annotated `v*` tag that GitHub can verify. The workflow runs the Linux and Apple Silicon checks and compares the source archive byte for byte across all four runners. It also tests the extracted toolchains on Linux x86-64, Linux ARM64, and macOS ARM64, plus 64-bit RISC-V under QEMU. Review the six archives, `api-diff.txt`, and `SHA256SUMS` before clicking **Publish release**. Release candidates are marked as prereleases.
+To create a draft release, push a signed annotated `v*` tag that GitHub can verify. The workflow runs the Linux, Apple Silicon, and Windows checks and confirms that all five runners produce the exact same source archive byte for byte. It also tests the unpacked toolchains on Linux x86-64, Linux ARM64, macOS ARM64, and Windows x86-64, plus 64-bit RISC-V under QEMU. Review all seven archives (one source archive and six prebuilt archives), `api-diff.txt`, and `SHA256SUMS` before clicking **Publish release**. Release candidates are marked as prereleases.
 
 ### Version numbers
 

@@ -21,6 +21,7 @@ LAB = ROOT / "lab"
 MAKEFILE = (ROOT / "Makefile").read_text().replace("\\\n", " ")
 WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/ci.yml").read_text(), flags=re.M).replace("\\\n", " ")
 MACOS_WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/macos.yml").read_text(), flags=re.M).replace("\\\n", " ")
+WINDOWS_WORKFLOW = re.sub(r"^ *#.*\n", "", (ROOT / ".github/workflows/windows.yml").read_text(), flags=re.M)
 GROUPS = " ".join(re.findall(r"^(?:check-verified:|TESTS :=) (.+)$", MAKEFILE, re.M)).split()
 MACOS_CASES = [
     "bootstrap.test_workers.WorkerTests.test_fragmented_stream_keeps_publication_and_ack_separate",
@@ -32,6 +33,19 @@ MACOS_CASES = [
 
 def workflow_blocks(workflow):
     return dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow.split("\njobs:\n")[1], re.M | re.S))
+
+
+def check_log_guard(case, job, scripts, count):
+    """The last step fails on a skip, and only looks for lines that the scripts print."""
+    guard = job.rsplit("      - name: ", 1)[1].partition("      - uses:")[0]
+    case.assertRegex(guard, r"^Fail if a (?:test|check of the Windows archive) was skipped\n")
+    case.assertIn("if (!$log -or $log -match '(?m)^Skipped|skipped=' -or", guard)
+    lines = re.findall(r"\$log -notmatch '([^']+)'", guard)
+    case.assertEqual(len(lines), count)
+    printed = "".join((ROOT / "tools" / name).read_text() for name in scripts)
+    for line in lines:
+        # The certificate counts come from a format string.
+        case.assertIn(re.sub(r"Win64 verified 52 proofs", "Win64 verified 52 proofs and", line), printed)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -89,7 +103,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("push:", triggers)
         self.assertIn("on:\n  push:\n    tags: ['v*']", RELEASE)
         self.assertIn("uses: ./.github/workflows/macos.yml", JOBS["macos"])
-        self.assertIn("needs: [metadata, linux, macos, archives]", JOBS["assemble"])
+        self.assertIn("needs: [metadata, linux, macos, windows, archives]", JOBS["assemble"])
         job = MACOS_WORKFLOW.partition("\n  macos-15:\n")[2].partition("\n\n")[0]
         job = " ".join(job.split())
         for command in ("runs-on: macos-15", 'test "$(uname -m)" = arm64',
@@ -97,6 +111,32 @@ class WorkflowTests(unittest.TestCase):
                         "python3 -m unittest " + " ".join(MACOS_CASES) + " 2>&1 | tee tests.log",
                         "! grep 'skipped=' tests.log"):
             self.assertIn(command, job)
+
+    def test_windows_job(self):
+        self.assertNotIn("windows-2025", WORKFLOW)
+        triggers = WINDOWS_WORKFLOW.partition("\non:\n")[2].partition("\npermissions:")[0]
+        for trigger in ("schedule:", "cron:", "workflow_dispatch:", "workflow_call:"):
+            self.assertIn(trigger, triggers)
+        self.assertNotIn("push:", triggers)
+        self.assertIn("uses: ./.github/workflows/windows.yml", JOBS["windows"])
+        self.assertIn("permissions:\n  contents: read\n", WINDOWS_WORKFLOW)
+        self.assertEqual(WINDOWS_WORKFLOW.count("permissions:"), 1)
+        uses = re.findall(r"^ +(?:- )?uses: (\S+)", WINDOWS_WORKFLOW, re.M)
+        for action in uses:
+            self.assertRegex(action, r"^actions/[\w-]+@[0-9a-f]{40}$")
+        self.assertEqual(sum(action.startswith("actions/checkout@") for action in uses), 2)
+        self.assertEqual(WINDOWS_WORKFLOW.count("persist-credentials: false"), 2)
+        # A called workflow sees its caller's name, so a shared pattern would make two of them wait for each other.
+        groups = [re.search(r"^  group: (.+)$", workflow, re.M)[1] for workflow in (MACOS_WORKFLOW, WINDOWS_WORKFLOW)]
+        self.assertEqual(groups, ["${{ github.workflow }}-${{ github.ref }}", "windows-${{ github.ref }}"])
+        jobs = workflow_blocks(WINDOWS_WORKFLOW)
+        self.assertEqual(list(jobs), ["library", "windows-2025"])
+        job = jobs["windows-2025"]
+        self.assertIn("runs-on: windows-2025", job)
+        self.assertIn("needs: library", job)
+        self.assertLess(job.index("./tools/test_windows.ps1"), job.index("-LiteralPath tests.log"))
+        self.assertRegex(job, r"test_windows\.ps1 .*\| Tee-Object -FilePath tests\.log\n")
+        check_log_guard(self, job, ["test_windows.ps1", "windows_cli_checks.py"], 14)
 
     def test_the_proof_of_the_kernel_has_a_job(self):
         job = WORKFLOW.partition("\n  kernel-proof:\n")[2].partition("\n\n")[0]
@@ -163,7 +203,8 @@ class ReleaseTests(unittest.TestCase):
                      "if: github.event_name == 'push'", "git rev-parse --verify", "^{tag}", "git/tags/$object",
                      ".verification.verified == true", ".tag == $tag", ".object.sha == $commit"):
             self.assertIn(text, job)
-        for name, file, workflow in (("linux", "ci", WORKFLOW), ("macos", "macos", MACOS_WORKFLOW)):
+        for name, file, workflow in (("linux", "ci", WORKFLOW), ("macos", "macos", MACOS_WORKFLOW),
+                                     ("windows", "windows", WINDOWS_WORKFLOW)):
             self.assertIn("on:\n  workflow_call:", workflow)
             self.assertIn("needs: metadata", JOBS[name])
             self.assertIn("uses: ./.github/workflows/"+file+".yml", JOBS[name])
@@ -172,13 +213,20 @@ class ReleaseTests(unittest.TestCase):
         job = JOBS["archives"]
         self.assertEqual(re.findall(r"- runner: (\S+)\s+target: (\S+)", job), [
             ("ubuntu-24.04", "linux-x86_64"), ("ubuntu-24.04-arm", "linux-arm64"), ("ubuntu-24.04", "linux-riscv64"),
-            ("macos-15", "macos-arm64")])
+            ("macos-15", "macos-arm64"), ("windows-2025", "windows-x86_64")])
         for text in ("runs-on: ${{ matrix.runner }}", "needs: metadata", "SLOP_RELEASE_TAG: ${{ needs.metadata.outputs.tag }}",
                      "if: matrix.runner == 'ubuntu-24.04'", "lab/wasm-requirements.txt",
                      "if: matrix.target == 'linux-x86_64'\n        run: make -s check-dist-musl\n",
                      "if: matrix.target == 'linux-riscv64'", "qemu-user-static\n          make -s check-dist-riscv64\n",
-                     "if: matrix.runner != 'ubuntu-24.04'\n        run: make -s check-dist\n"):
+                     "if: matrix.target == 'linux-arm64' || matrix.target == 'macos-arm64'\n        run: make -s check-dist\n",
+                     "tools/distribute.py dist-windows\n", "tools/windows_archive_checks.py | Tee-Object -FilePath tests.log\n"):
             self.assertLess(job.index(text), job.index("uses: actions/upload-artifact@"))
+        # Each step that depends on the runner says so, and the Windows ones use PowerShell.
+        windows = [step for step in re.split(r"^      - ", job, flags=re.M) if "if: matrix.target == 'windows-x86_64'" in step]
+        self.assertEqual([step.count("shell: pwsh") for step in windows], [1, 1, 1])
+        for step in windows[:2]:
+            self.assertIn("          $PSNativeCommandUseErrorActionPreference = $true\n", step)
+        check_log_guard(self, job, ["windows_archive_checks.py"], 5)
         self.assertIn("name: archives-${{ matrix.target }}", job)
         self.assertIn("if-no-files-found: error", job)
         self.assertIn("check-dist-musl: dist-musl", MAKEFILE)
@@ -188,7 +236,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_all_checks_and_source_comparison_gate_the_draft(self):
         job = JOBS["assemble"]
-        self.assertIn("needs: [metadata, linux, macos, archives]", job)
+        self.assertIn("needs: [metadata, linux, macos, windows, archives]", job)
         self.assertIn("fetch-depth: 0", job)
         self.assertIn("pattern: archives-*", job)
         self.assertNotIn("merge-multiple: true", job)
@@ -216,7 +264,7 @@ gh() {
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
-            files = ["api-diff.txt", "source.tar.gz", "native.tar.gz"]
+            files = ["api-diff.txt", "source.tar.gz", "native.tar.gz", "windows.zip"]
             (pathlib.Path(tmp)/"SHA256SUMS").write_text("".join("0"*64+"  "+name+"\n" for name in files))
             for tag, oid in (("v0.4.0", "verified"), ("v0.4.0-rc1", "verified"), ("v0.4.0", "moved")):
                 env = dict(GITHUB_REF_NAME=tag, GITHUB_REPOSITORY="owner/repo", TAG_OBJECT=oid)
@@ -230,7 +278,7 @@ gh() {
                     self.assertEqual(args[:3], ["release", "create", tag])
                     self.assertIn("--draft", args)
                     self.assertEqual("--prerelease" in args, "-rc" in tag)
-                    self.assertEqual(args[-4:], ["SHA256SUMS", *files])
+                    self.assertEqual(args[-5:], ["SHA256SUMS", *files])
 
 
 if __name__ == "__main__":

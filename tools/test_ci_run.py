@@ -119,6 +119,16 @@ class ExecutionTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "qemu-user")):
             ci.shell("check-dist-riscv64", Path("/tmp"), env)
 
+    def test_emulator_package_never_registers_itself(self):
+        for packages, rest in ((["git", "qemu-user", "zstd"], ["git", "zstd"]), (["qemu-user"], None), (["git"], ["git"])):
+            with self.subTest(packages=packages), patch.object(ci, "setup") as setup:
+                ci.install_packages(packages)
+            commands = [call.args for call in setup.call_args_list]
+            self.assertEqual(commands.pop(0), ("sudo", "-n", "apt-get", "update", "-qq"))
+            install = ("sudo", "-n", "apt-get", "install", "-qy", "--no-remove")
+            expected = [(*install, "--no-install-recommends", "qemu-user")] if "qemu-user" in packages else []
+            self.assertEqual(commands, expected + ([(*install, *rest)] if rest else []))
+
     def test_only_and_json_report_real_worker_failure(self):
         jobs = {
             "ok": ci.Job("ok", "echo OK | tee tests.log"),

@@ -69,6 +69,17 @@ def install_tool(name, flag, version, release, url, digest):
         folder.rename(destination)
 
 
+def install_packages(packages):
+    setup("sudo", "-n", "apt-get", "update", "-qq")
+    install = ("sudo", "-n", "apt-get", "install", "-qy", "--no-remove")
+    if "qemu-user" in packages:
+        # It recommends qemu-user-binfmt, whose setup registers emulators with Linux.
+        # A container shares that list with its host and every other container.
+        setup(*install, "--no-install-recommends", "qemu-user")
+    if rest := [name for name in packages if name != "qemu-user"]:
+        setup(*install, *rest)
+
+
 def bootstrap():
     """Install missing Ubuntu packages only on request. Keep existing cross compilers."""
     packages = []
@@ -90,8 +101,7 @@ def bootstrap():
             input=b"#include <stdio.h>\nint main(void) { return 0; }\n", capture_output=True).returncode:
         packages.append("gcc-multilib")
     if packages:
-        setup("sudo", "-n", "apt-get", "update", "-qq")
-        setup("sudo", "-n", "apt-get", "install", "-qy", "--no-remove", *packages)
+        install_packages(packages)
     install_tool("go", "version", r"\bgo1\.27\.", GO, f"https://go.dev/dl/{GO}.linux-amd64.tar.gz",
                  "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91")
     install_tool("node", "--version", r"^v24\.", NODE, f"https://nodejs.org/dist/{NODE[5:]}/{NODE}-linux-x64.tar.xz",

@@ -1,3 +1,5 @@
+# A checkout on Windows has the same bytes as one on Linux. Releases compare them.
+* text=auto eol=lf
 # The bootstrap manifest covers the exact UTF-8 source bytes.
 bootstrap/bridge/v*.* text eol=lf
 bootstrap/legacy/* text eol=lf
@@ -26,3 +28,5 @@ tools/ts/patches/*.patch text eol=lf -whitespace
 benchmarks/trials/** text eol=lf
 benchmarks/trials/**/*.xz binary
 benchmarks/trials/verifier.patch text eol=lf -whitespace
+# Microsoft's copy of the license has CRLF lines.
+apps/ts/LICENSE-TypeScript.txt -text

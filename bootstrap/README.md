@@ -48,6 +48,37 @@ The [byte searches](byte_search.h) and [`count_byte`](system.h) ask the processo
 
 A portable 64-bit RISC-V build includes both versions of each loop. [`rvv.h`](rvv.h) checks with Linux once: first via `riscv_hwprobe` to see whether the hardware has vectors, then via `prctl` to see whether this process is allowed to use them (since Linux can turn vectors off per process). Any `riscv_hwprobe` error falls back to scalar code. Vector instructions stay isolated in their own out-of-line functions, so the rest of the binary runs safely on any RV64GC processor. GCC 13, Clang 18, and older compilers emit only the scalar loops, and checked commands and libraries contain neither vector instructions nor the probe. The tests run a single baseline binary under QEMU both with and without vectors, and plant a bug in each vector loop to prove that only vector-enabled runs reach it.
 
+### Testing on Windows
+
+Use 64-bit Windows with PowerShell 7.4 or later and Python 3.12 or later. Install [Zig and Z3](../GUIDE.md#windows) in `.venv`, then build Slop with `./tools/windows.ps1`. The script verifies the seed against its manifest and confirms that two generations of the compiler emit identical C. Pass `-Optimize 2` for the slower release build.
+
+To run the full Windows test suite as well, use `./tools/test_windows.ps1 -Libraries FOLDER -Bundle LIBRARY.wasm`. `FOLDER` needs PCRE2 and zlib DLLs, which [MSYS2](https://www.msys2.org) provides in `C:\msys64\ucrt64\bin`. `LIBRARY.wasm` is the certified byte-search library built by the [Windows workflow](../.github/workflows/windows.yml) on Ubuntu. That workflow runs the script on Windows Server 2025 every week, on `v*` release tags, and on manual dispatch.
+
+#### Commands
+
+Slop starts each command directly—never through `cmd.exe`—and passes its arguments literally. It adds `.exe` only to an extensionless name without a dot, looks up bare commands on `PATH` (never in the working directory), and refuses `.bat` and `.cmd` files.
+
+A command and everything it starts run inside one [job object](win32_process.h). Everything in the job stops on a timeout, on cancellation, or when the parent exits. If a command in a process pool exits normally, child processes it started may keep running, just like on Linux and macOS. Exit codes above 255 become 255, and common crash codes are reported as signals.
+
+#### Files
+
+Paths can use `/` or `\`, and must either be relative or start with a drive letter; network shares (`\\server\share`) and device paths are refused. Slop never opens or creates a file through a junction or symbolic link, including through any ancestor folder. A directory walk lists links and follows them only when asked (for example, with `sfd -L`).
+
+Only your account and Windows itself get access to files that a Slop program stages and to `slopc.exe`'s private cache (as with any file, an administrator can still take ownership). Multiple compiler runs can share that cache safely; if another program holds a cache record open, the build still finishes normally, though it may skip saving its own record.
+
+#### Search libraries
+
+Ordinary patterns need no extra libraries. `sgrep -P` and patterns on non-ASCII text need PCRE2, and `sgrep -z` needs zlib or Zstandard. Put the DLL next to `sgrep.exe`; outside the program's own folder, Slop checks only `System32`—never the working directory or `PATH`.
+
+#### Not available on Windows
+
+These features fail cleanly with an error rather than weakening guarantees:
+
+- [Workers](#streams-files-and-workers), [supervised workers](#supervised-slop-workers), [copies of a program](#copies-of-a-program), and the [heap they share](#build-one-result-together)
+- [Durable file replacement](#durable-file-replacement) and reading the target of a [link](#inspect-files-and-links)
+- Saved compiler states (`SLOP_SAVED_STATE`) and the [cache shared by Python tools](../design/shared-cache.md)
+- Verification of Windows PE/COFF machine code in executables and DLLs (source proofs and WebAssembly proofs work)
+
 ### Earlier build results
 
 Eight earlier compiler versions from `d2a9950` through `a5b7ab2` upgraded without Python on the test machine. They produced the same final compiler C and core header as the clean build. Three additional Linux targets regenerated both outputs and passed twelve examples, `outline` and all five app smoke tests. We used Zig for static musl builds, ran 32-bit x86 directly and used QEMU for ARM64 and 64-bit RISC-V.
