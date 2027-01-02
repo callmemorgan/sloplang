@@ -4,7 +4,7 @@
 
 | Start here | What to try |
 | --- | --- |
-| [Next release: v0.5.5 · 0.5.5-M1 to 0.5.5-M4](#next-release-v055) | Delivered on `main`: Slop runs natively on 64-bit Windows, with all eight command-line tools, saved proofs, editor servers, and a relocatable ZIP release archive. |
+| [Shipped in v0.5.5 · 0.5.5-M1 to 0.5.5-M4](#shipped-in-v055) | Delivered in `v0.5.5`: Slop runs natively on 64-bit Windows, with all eight command-line tools, saved proofs, editor servers, and a relocatable ZIP release archive. |
 | [Shipped in v0.5.4 · 0.5.4-M1 to 0.5.4-M2](#shipped-in-v054) | Delivered in `v0.5.4`: faster 64-bit RISC-V text search using vector registers of any size, plus automatic runtime vector dispatch in static RISC-V release builds. |
 | [Shipped in v0.5.3 · 0.5.3-M1 to 0.5.3-M3](#shipped-in-v053) | Delivered in `v0.5.3`: native builds, checked machine code, and static release archives for 64-bit RISC-V Linux. |
 | [Shipped in v0.5.0 · 0.5-M1 to 0.5-M10](#shipped-in-v050) | Delivered in `v0.5.0`: full native-kernel checking, an independent Slop scalar question encoder, language uniformity and `std.sort`, transitive `slop.packages` and `slop pkg`, certified Wasm packages and binary-only component reuse, wider `--partial` proofs, compositional `V40` effects, Linux x86-64/ARM64 ELF slice libraries with `--header`, richer LSP/MCP workflows, and multi-seed `-O2`/ASan differential fuzzing. |
@@ -17,16 +17,16 @@
 | [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and catch a misclassified payload. |
 | [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link, and validate UTF-8 across read boundaries. |
 
-## Next release: v0.5.5
+## Shipped in v0.5.5
 
 This release adds 64-bit Windows support alongside Linux and macOS.
 
 | Milestone | Status | What it adds |
 | --- | --- | --- |
-| 0.5.5-M1 · Bootstrap on Windows | Delivered on `main` | [`tools/windows.ps1`](../tools/windows.ps1) builds the compiler from the checked C seed with Zig and reproduces both generated files. All 40 examples build (36 pass and four report that process isolation isn't supported), and `slop-verify.exe` verifies all 52 saved proofs without Python or Z3. |
-| 0.5.5-M2 · Files, commands, and tools on Windows | Delivered on `main` | Programs can run commands in job objects, walk folders with ignore rules, publish files atomically without replacing existing ones, and use all eight command-line tools. Junctions and symbolic links are [never followed unless requested](../bootstrap/README.md#testing-on-windows), and certified WebAssembly libraries verify without Python. |
-| 0.5.5-M3 · `slop.exe` | Delivered on `main` | The [native launcher](../tools/slop_win.c) replays saved proofs, verifies certified WebAssembly libraries, and runs the command-line tools without Python. With Python 3.12+, it also supports new source proofs, WebAssembly builds, tests, coverage, packages, edits, LSP, and MCP. Windows PE/COFF machine-code proofs aren't supported yet, so native builds need `--no-verify`. |
-| 0.5.5-M4 · Windows release archive | Delivered on `main` | Each release includes [`slop-VERSION-windows-x86_64.zip`](../docs/development.md#build-release-archives), which runs from any local folder and uses no symlinks. Releases now build seven archives across five runner types, and every runner must produce the exact same source archive byte for byte. |
+| 0.5.5-M1 · Bootstrap on Windows | Shipped in `v0.5.5` | [`tools/windows.ps1`](../tools/windows.ps1) builds the compiler from the checked C seed with Zig and reproduces both generated files. All 40 examples build (36 pass and four report that process isolation isn't supported), and `slop-verify.exe` verifies all 52 saved proofs without Python or Z3. |
+| 0.5.5-M2 · Files, commands, and tools on Windows | Shipped in `v0.5.5` | Programs can run commands in job objects, walk folders with ignore rules, publish files atomically without replacing existing ones, and use all eight command-line tools. Junctions and symbolic links are [never followed unless requested](../bootstrap/README.md#testing-on-windows), and certified WebAssembly libraries verify without Python. |
+| 0.5.5-M3 · `slop.exe` | Shipped in `v0.5.5` | The [native launcher](../tools/slop_win.c) replays saved proofs, verifies certified WebAssembly libraries, and runs the command-line tools without Python. With Python 3.12+, it also supports new source proofs, WebAssembly builds, tests, coverage, packages, edits, LSP, and MCP. Windows PE/COFF machine-code proofs aren't supported yet, so native builds need `--no-verify`. |
+| 0.5.5-M4 · Windows release archive | Shipped in `v0.5.5` | Each release includes [`slop-VERSION-windows-x86_64.zip`](../docs/development.md#build-release-archives), which runs from any local folder and uses no symlinks. Releases now build seven archives across five runner types, and every runner must produce the exact same source archive byte for byte. |
 
 ## Shipped in v0.5.4
 

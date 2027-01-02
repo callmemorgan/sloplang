@@ -16,7 +16,7 @@
 
 #define COUNT(a) (sizeof(a) / sizeof(*(a)))
 #define EQ(a, b) (wcscmp((a), L##b) == 0)
-#define VERSION "slop 0.5.4"
+#define VERSION "slop 0.5.5"
 #define MAX_LINE 32767
 #define CAPTURE_LIMIT (16u << 20)
 

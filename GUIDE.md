@@ -23,7 +23,7 @@ To start your own project, run `./slop init my-project` to create `main.slop`, `
 
 Run `slop COMMAND --help` for a single command, or `slop --help --all` for every option. For tab completion, run `source <(slop completions bash)` in Bash, `source <(slop completions zsh)` after `compinit` in Zsh, or `slop completions fish | source` in Fish.
 
-If you checked out a release tag, follow the guide that came with it. The [changelog](CHANGELOG.md) tracks what shipped in each release and what came after `v0.5.4`.
+If you checked out a release tag, follow the guide that came with it. The [changelog](CHANGELOG.md) tracks what shipped in each release and what came after `v0.5.5`.
 
 ### Apple Silicon
 
